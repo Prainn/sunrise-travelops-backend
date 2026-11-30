@@ -1,7 +1,17 @@
+import type { MenuNavigationGroup } from '../roles/menu-definitions';
 import { LoginScope } from '../users/user-identity.entity';
 export interface AuthenticatedUser {
   /** Verified access-token expiry in epoch milliseconds; never exposed as a token. */
   accessExpiresAt?: number;
+  formAccess?: {
+    viewAllWhatsapp: boolean;
+    assignSeriesOwner: boolean;
+    assignTourCollector: boolean;
+    delegateDirectLedger: boolean;
+    delegateShengxuLedger: boolean;
+  };
+  allowedRoutes?: string[];
+  navigation?: MenuNavigationGroup[];
   sessionId?: string;
   sessionVersion?: number;
   id: string;

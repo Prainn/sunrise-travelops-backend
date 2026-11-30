@@ -94,6 +94,11 @@ export const ADMIN_PERMISSIONS = [
 ] as const;
 
 export const PERMISSION_DEFINITIONS: Record<string, string> = {
+  'sys:account-link:list': '查看账号关联',
+  'whatsapp:integration:list': '查看通信接入状态',
+  'whatsapp:quick-reply:list': '查看快捷回复管理页',
+  'website:visit:confirm': '确认独立站访问记录',
+  'sys:identity-access:manage': '设置个人页面和操作权限',
   'sys:oss:list': '查看OSS资源',
   'sys:oss:create': '上传OSS资源',
   'sys:oss:update': '编辑OSS资源',
@@ -102,7 +107,7 @@ export const PERMISSION_DEFINITIONS: Record<string, string> = {
   'sys:notification:update': '配置通知开关',
   'mail:thread:list': '查看邮件会话',
   'mail:thread:update': '维护邮件客户资料',
-  'mail:thread:assign': '分配邮件会话',
+  'mail:thread:assign': '分配与改派邮件',
   'mail:message:send': '回复邮件',
   'mail:inquiry:create': '从邮件创建询盘',
   'whatsapp:conversation:list': '查看WhatsApp会话',
@@ -110,7 +115,7 @@ export const PERMISSION_DEFINITIONS: Record<string, string> = {
   'whatsapp:conversation:assign': '分配WhatsApp会话',
   'whatsapp:inquiry:create': '从会话新增询盘',
   'whatsapp:conversation:update': '管理WhatsApp咨询',
-  'whatsapp:integration:manage': '管理WhatsApp接入',
+  'whatsapp:integration:manage': '调整邮件和 WhatsApp 接入设置',
   'whatsapp:quick-reply:manage': '维护WhatsApp快捷回复',
   'sys:account-link:manage': '管理账号关联',
   'sys:business-group:list': '查看业务组',

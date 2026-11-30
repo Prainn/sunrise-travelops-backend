@@ -110,6 +110,9 @@ export interface WebsiteInquiryInput {
 }
 export interface WebsiteInquiry extends WebsiteInquiryInput {
   mailSource?: { threadId: string; messageId: string; mailbox: string } | null;
+  canEdit?: boolean;
+  canArchive?: boolean;
+  canCreateItinerary?: boolean;
   canTransfer?: boolean;
   canDelete: boolean;
   businessUnit: WebsiteBusinessUnit;
@@ -241,6 +244,9 @@ export interface WebsiteItineraryInput {
   vehiclePrices: WebsiteVehiclePriceInput[];
 }
 export interface WebsiteItinerary extends WebsiteItineraryInput {
+  canEditItinerary?: boolean;
+  canConfirmItinerary?: boolean;
+  canDownloadItinerary?: boolean;
   vehiclePrices: WebsiteVehiclePrice[];
   quotationOptions?: WebsiteQuotationOptions;
   businessUnit: WebsiteBusinessUnit;

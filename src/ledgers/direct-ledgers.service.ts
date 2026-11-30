@@ -1,10 +1,7 @@
 import { ToursService } from '../tours/tours.service';
 import { ConvertDirectLedgerDto } from './ledger.dto';
 import { DirectLedgerTourDto } from '../tours/tour.dto';
-import {
-  isFullAdministrator,
-  isHeadquartersBusinessAdmin,
-} from '../auth/account-access';
+import { isHeadquartersBusinessAdmin } from '../auth/account-access';
 import { LedgerNotificationsService } from './ledger-notifications.service';
 import { requireBusinessGroup } from '../users/coordinator-assignment';
 import { Injectable } from '@nestjs/common';
@@ -82,7 +79,7 @@ export class DirectLedgersService {
     requirePermission(actor, `ledger:direct:${action}`);
     if (actor.scope === 'headquarters') {
       if (
-        !isFullAdministrator(actor) &&
+        !isHeadquartersBusinessAdmin(actor) &&
         action !== 'list' &&
         !(action === 'create' && isHeadquartersBusinessAdmin(actor))
       )
@@ -91,7 +88,7 @@ export class DirectLedgersService {
   }
   private manageable(row: DirectRow, actor: AuthenticatedUser) {
     return (
-      isFullAdministrator(actor) ||
+      isHeadquartersBusinessAdmin(actor) ||
       (actor.scope === row.businessUnit &&
         (isManager(actor) ||
           row.creatorId === actor.id ||
@@ -116,14 +113,14 @@ export class DirectLedgersService {
           !row.operatedAt &&
           actor.permissions.includes('ledger:direct:delete'),
         canReview:
-          (isFullAdministrator(actor) ||
+          (isHeadquartersBusinessAdmin(actor) ||
             (actor.scope === row.businessUnit && isManager(actor))) &&
           row.loss &&
           !row.reviewedAt &&
           !row.operated &&
           actor.permissions.includes('ledger:direct:review'),
         canOperate:
-          (isFullAdministrator(actor) ||
+          (isHeadquartersBusinessAdmin(actor) ||
             (actor.scope === row.businessUnit &&
               actor.id === row.operatorId)) &&
           !row.operated &&
@@ -526,7 +523,7 @@ export class DirectLedgersService {
   }
   async review(id: string, version: number, actor: AuthenticatedUser) {
     this.access(actor, 'review');
-    if (!isManager(actor) && !isFullAdministrator(actor)) forbidden();
+    if (!isManager(actor) && !isHeadquartersBusinessAdmin(actor)) forbidden();
     return this.db.transaction(async (manager) => {
       const row = await this.row(manager, id, actor, true);
       assertVersion(row.version, version);
@@ -551,7 +548,7 @@ export class DirectLedgersService {
     this.access(actor, 'operate');
     return this.db.transaction(async (manager) => {
       const row = await this.row(manager, id, actor, true);
-      if (row.operatorId !== actor.id && !isFullAdministrator(actor))
+      if (row.operatorId !== actor.id && !isHeadquartersBusinessAdmin(actor))
         forbidden();
       assertVersion(row.version, input.version);
       if (row.operated || (row.loss && !row.reviewedAt))

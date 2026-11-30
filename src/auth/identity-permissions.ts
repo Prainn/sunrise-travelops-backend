@@ -116,10 +116,32 @@ const WEBSITE_ROLE_PERMISSIONS: Record<string, readonly string[]> = {
 export function effectivePermissions(
   scope: LoginScope,
   roles: string[],
+  duty: CoordinatorDuty | null = null,
+): string[] {
+  const permissions = rolePermissions(scope, roles, duty);
+  const reads = [
+    ['sys:account-link:manage', 'sys:account-link:list'],
+    ['whatsapp:integration:manage', 'whatsapp:integration:list'],
+    ['whatsapp:quick-reply:manage', 'whatsapp:quick-reply:list'],
+    ['website:visit:list', 'website:visit:confirm'],
+  ];
+  return [
+    ...new Set([
+      ...permissions,
+      ...reads
+        .filter(([action]) => permissions.includes(action))
+        .map(([, read]) => read),
+    ]),
+  ].sort();
+}
+
+function rolePermissions(
+  scope: LoginScope,
+  roles: string[],
   coordinatorDuty: CoordinatorDuty | null = null,
 ): string[] {
   if (isHeadquartersBoss({ scope, roles }))
-    return effectivePermissions(scope, ['ROOT'], coordinatorDuty).filter(
+    return rolePermissions(scope, ['ROOT'], coordinatorDuty).filter(
       (p) =>
         !p.startsWith('whatsapp:') &&
         !p.startsWith('mail:') &&

@@ -49,7 +49,7 @@ export class MailController {
   ) {}
   @Get('integration')
   @Header('Cache-Control', 'private, no-store')
-  @Permissions('whatsapp:integration:manage')
+  @Permissions('whatsapp:integration:list')
   integration(@CurrentUser() user: AuthenticatedUser) {
     return this.runtime.integration(user);
   }

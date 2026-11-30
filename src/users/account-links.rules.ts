@@ -15,8 +15,7 @@ export function linkError(
 export function assertLinkAdmin(actor: AuthenticatedUser) {
   if (
     actor.scope !== 'headquarters' ||
-    (!actor.roles.includes('ROOT') &&
-      (!actor.roles.includes('ADMIN') || actor.roles.includes('EXECUTIVE')))
+    !actor.permissions.includes('sys:account-link:list')
   )
     linkError(
       '仅总部超级管理员和系统管理员可管理账号关联',

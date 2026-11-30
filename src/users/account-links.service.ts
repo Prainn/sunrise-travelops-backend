@@ -199,6 +199,8 @@ export class AccountLinksService {
     remove = false,
   ) {
     assertLinkAdmin(actor);
+    if (!actor.permissions.includes('sys:account-link:manage'))
+      linkError('无账号关联管理权限', 'AUTH_FORBIDDEN', HttpStatus.FORBIDDEN);
     return this.db.transaction(async (manager) => {
       await lockAccountLinks(manager);
       const before = id ? await this.get(id, actor, manager) : null;

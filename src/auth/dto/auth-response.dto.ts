@@ -1,3 +1,4 @@
+import type { AuthenticatedUser } from '../auth.types';
 import { LoginScope } from '../../users/user-identity.entity';
 export class AuthTokensResponse {
   accessToken: string;
@@ -20,6 +21,9 @@ export class AuthenticatedUserResponse {
   roles: string[];
   permissions: string[];
   menuKeys: string[];
+  allowedRoutes: string[];
+  navigation: AuthenticatedUser['navigation'];
+  formAccess: AuthenticatedUser['formAccess'];
 }
 
 export class ProfileRoleResponse {

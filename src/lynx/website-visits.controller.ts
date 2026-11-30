@@ -49,7 +49,7 @@ export class WebsiteVisitsController {
   }
   @Post(':id/confirm')
   @HttpCode(200)
-  @Permissions('website:visit:list')
+  @Permissions('website:visit:confirm')
   confirm(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,

@@ -16,9 +16,12 @@ export function chatAdmin(
 ) {
   return isFullAdministrator(user);
 }
-export function chatManager(user: AuthenticatedUser) {
+export function chatManager(
+  user: Pick<AuthenticatedUser, 'scope' | 'roles' | 'permissions'>,
+) {
   return (
-    chatAdmin(user) ||
+    (user.scope === 'headquarters' &&
+      user.permissions.includes('whatsapp:conversation:list')) ||
     (user.scope === 'website' && user.roles.includes('BUSINESS_MANAGER'))
   );
 }
@@ -27,7 +30,7 @@ export function chatPermission(
   permission = 'whatsapp:conversation:list',
 ) {
   if (
-    (!chatAdmin(user) && user.scope !== 'website') ||
+    !['headquarters', 'website'].includes(user.scope) ||
     !user.permissions.includes(permission)
   )
     chatFail('AUTH_FORBIDDEN', '无WhatsApp工作台权限', 403);

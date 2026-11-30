@@ -1,7 +1,4 @@
-import {
-  isFullAdministrator,
-  isHeadquartersBusinessAdmin,
-} from '../auth/account-access';
+import { isHeadquartersBusinessAdmin } from '../auth/account-access';
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager, QueryFailedError } from 'typeorm';
 import { ErrorCode } from '../common/constants/error-code';
@@ -55,7 +52,7 @@ export class ShengxuLedgersService {
       actor.scope !== 'shengxu' &&
       !(
         actor.scope === 'headquarters' &&
-        (isFullAdministrator(actor) ||
+        (isHeadquartersBusinessAdmin(actor) ||
           action === 'list' ||
           (action === 'create' && isHeadquartersBusinessAdmin(actor)))
       )
@@ -64,7 +61,7 @@ export class ShengxuLedgersService {
   }
   private manageable(row: ShengxuRow, actor: AuthenticatedUser) {
     return (
-      isFullAdministrator(actor) ||
+      isHeadquartersBusinessAdmin(actor) ||
       (actor.scope === 'shengxu' &&
         (row.creatorId === actor.id || isManager(actor)))
     );

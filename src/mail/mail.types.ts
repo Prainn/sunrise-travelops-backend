@@ -2,7 +2,6 @@ import { HttpStatus } from '@nestjs/common';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { ErrorCodeValue } from '../common/constants/error-code';
 import { AuthenticatedUser } from '../auth/auth.types';
-import { isFullAdministrator } from '../auth/account-access';
 
 export const MAILBOX = 'biz@lynxtour.cn';
 export type MailAddress = { email: string; name?: string };
@@ -81,13 +80,14 @@ export function mailFail(
 }
 export function mailManager(user: AuthenticatedUser) {
   return (
-    isFullAdministrator(user) ||
+    (user.scope === 'headquarters' &&
+      user.permissions.includes('mail:thread:list')) ||
     (user.scope === 'website' && user.roles.includes('BUSINESS_MANAGER'))
   );
 }
 export function requireMail(user: AuthenticatedUser, permission: string) {
   if (
-    (!isFullAdministrator(user) && user.scope !== 'website') ||
+    !['headquarters', 'website'].includes(user.scope) ||
     !user.permissions.includes(permission)
   )
     mailFail('AUTH_FORBIDDEN', '无邮件收件箱操作权限', 403);

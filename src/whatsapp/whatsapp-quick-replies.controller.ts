@@ -78,11 +78,16 @@ const COLUMNS =
 @Injectable()
 export class WhatsappQuickReplies {
   constructor(private readonly db: DataSource) {}
-  async list(q: QuickReplyQuery, user: AuthenticatedUser) {
-    chatPermission(user);
+  async list(
+    q: QuickReplyQuery,
+    user: AuthenticatedUser,
+    permission = 'whatsapp:conversation:list',
+  ) {
+    chatPermission(user, permission);
     const params: unknown[] = [],
       clauses: string[] = [];
-    if (!chatManager(user)) clauses.push('enabled=true');
+    if (permission !== 'whatsapp:quick-reply:list' && !chatManager(user))
+      clauses.push('enabled=true');
     if (q.status)
       clauses.push(`enabled=${q.status === 'enabled' ? 'true' : 'false'}`);
     if (q.stage) clauses.push(`stage=$${params.push(q.stage)}`);
@@ -124,9 +129,7 @@ export class WhatsappQuickReplies {
     };
   }
   async detail(id: string, user: AuthenticatedUser) {
-    chatPermission(user, 'whatsapp:quick-reply:manage');
-    if (!chatManager(user))
-      chatFail('AUTH_FORBIDDEN', '只有主管可维护快捷回复', 403);
+    chatPermission(user, 'whatsapp:quick-reply:list');
     const [row] = await this.db.query<QuickReplyRecord[]>(
       `SELECT ${COLUMNS} FROM whatsapp_quick_replies WHERE id=$1`,
       [id],
@@ -140,8 +143,6 @@ export class WhatsappQuickReplies {
     id?: string,
   ) {
     chatPermission(user, 'whatsapp:quick-reply:manage');
-    if (!chatManager(user))
-      chatFail('AUTH_FORBIDDEN', '只有主管可维护快捷回复', 403);
     if (!id) {
       const [row] = await this.db.query<QuickReplyRecord[]>(
         `INSERT INTO whatsapp_quick_replies(stage,scenario,content,enabled,sort_order,created_by,updated_by) VALUES($1,$2,$3,$4,$5,$6,$6) RETURNING ${COLUMNS}`,
@@ -186,9 +187,9 @@ export class WhatsappQuickReplies {
 export class WhatsappQuickRepliesController {
   constructor(private readonly service: WhatsappQuickReplies) {}
   @Get('manage')
-  @Permissions('whatsapp:quick-reply:manage')
+  @Permissions('whatsapp:quick-reply:list')
   manage(@Query() q: QuickReplyQuery, @CurrentUser() u: AuthenticatedUser) {
-    return this.service.list(q, u);
+    return this.service.list(q, u, 'whatsapp:quick-reply:list');
   }
   @Get('options')
   @Permissions('whatsapp:conversation:list')
@@ -201,7 +202,7 @@ export class WhatsappQuickRepliesController {
     return this.service.list(q, u);
   }
   @Get(':id')
-  @Permissions('whatsapp:quick-reply:manage')
+  @Permissions('whatsapp:quick-reply:list')
   detail(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,

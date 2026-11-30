@@ -159,6 +159,21 @@ export class MailService {
        ORDER BY m.occurred_at,m.id`,
         [id, user.id],
       );
+      let canAssign =
+        !t.assignmentLocked && user.permissions.includes('mail:thread:assign');
+      if (canAssign && t.inquiryId) {
+        canAssign = await this.website.canTransferMailInquiry(
+          t.inquiryId,
+          user,
+          m,
+        );
+      } else if (canAssign) {
+        const pending = await m.query<unknown[]>(
+          "SELECT 1 FROM mail_messages WHERE thread_id=$1 AND state IN ('preparing','sending','unknown') LIMIT 1",
+          [id],
+        );
+        canAssign = pending.length === 0;
+      }
       const assignments = mailManager(user)
         ? await m.query<
             {
@@ -205,9 +220,7 @@ export class MailService {
           : outboundEnabled
             ? null
             : 'send_paused',
-        canAssign:
-          !t.assignmentLocked &&
-          user.permissions.includes('mail:thread:assign'),
+        canAssign,
         canCreateInquiry:
           canWrite &&
           !!t.ownerId &&

@@ -46,7 +46,7 @@ export async function digestParts(
   const parts: DigestPart[] = [];
   if (!openId || !items.length) return parts;
   const identities = await manager.query<Identity[]>(
-    `SELECT u.id,u.username,u.is_superuser AS superuser,i.scope,array_agg(DISTINCT r.code) AS roles
+    `SELECT u.id,u.username,(SELECT settings FROM identity_access_settings WHERE identity_id=i.id) AS settings,u.is_superuser AS superuser,i.scope,array_agg(DISTINCT r.code) AS roles
      FROM users u JOIN user_identities i ON i.user_id=u.id JOIN identity_roles ir ON ir.identity_id=i.id
      JOIN roles r ON r.id=ir.role_id AND r.is_enabled
      WHERE u.feishu_open_id=$1 AND u.status='enabled' AND u.deleted_at IS NULL GROUP BY u.id,i.id`,

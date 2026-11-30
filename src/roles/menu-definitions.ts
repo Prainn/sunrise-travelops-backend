@@ -35,7 +35,7 @@ export const MENU_DEFINITIONS = [
     key: 'mail-integration',
     title: 'mailIntegration',
     group: 'websiteInquiries',
-    permissions: ['whatsapp:integration:manage'],
+    permissions: ['whatsapp:integration:list'],
     scopes: ['headquarters'],
   },
   {
@@ -49,14 +49,14 @@ export const MENU_DEFINITIONS = [
     key: 'whatsapp-integration',
     title: 'whatsappIntegration',
     group: 'whatsappWorkbench',
-    permissions: ['whatsapp:integration:manage'],
+    permissions: ['whatsapp:integration:list'],
     scopes: ['headquarters'],
   },
   {
     key: 'whatsapp-quick-replies',
     title: 'whatsappQuickReplies',
     group: 'whatsappWorkbench',
-    permissions: ['whatsapp:quick-reply:manage'],
+    permissions: ['whatsapp:quick-reply:list'],
     scopes: ['headquarters', 'website'],
   },
   {
@@ -106,7 +106,7 @@ export const MENU_DEFINITIONS = [
     key: 'account-links',
     title: 'accountLinks',
     group: 'systemManagement',
-    permissions: ['sys:account-link:manage'],
+    permissions: ['sys:account-link:list'],
     scopes: ['headquarters'],
   },
   {
