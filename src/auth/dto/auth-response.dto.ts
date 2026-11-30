@@ -1,10 +1,22 @@
+import { ApiProperty } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth.types';
+import { MenuNavigationGroupResponse } from '../../roles/menu-navigation.dto';
 import { LoginScope } from '../../users/user-identity.entity';
 export class AuthTokensResponse {
   accessToken: string;
   refreshToken: string;
   tokenType: 'Bearer';
   expiresIn: number;
+}
+
+class FormAccessResponse implements NonNullable<
+  AuthenticatedUser['formAccess']
+> {
+  viewAllWhatsapp: boolean;
+  assignSeriesOwner: boolean;
+  assignTourCollector: boolean;
+  delegateDirectLedger: boolean;
+  delegateShengxuLedger: boolean;
 }
 
 export class AuthenticatedUserResponse {
@@ -22,7 +34,9 @@ export class AuthenticatedUserResponse {
   permissions: string[];
   menuKeys: string[];
   allowedRoutes: string[];
+  @ApiProperty({ type: [MenuNavigationGroupResponse] })
   navigation: AuthenticatedUser['navigation'];
+  @ApiProperty({ type: FormAccessResponse })
   formAccess: AuthenticatedUser['formAccess'];
 }
 
