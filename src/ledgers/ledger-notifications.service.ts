@@ -9,7 +9,7 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
-import { effectivePermissions } from '../auth/identity-permissions';
+import { notificationAccess } from '../notifications/identity-notifications';
 import { FeishuService } from '../feishu/feishu.service';
 import {
   formatLedgerReminder,
@@ -35,17 +35,6 @@ export function reminderKind(
   if (!row || row.operated) return null;
   if (row.loss && !row.reviewedAt) return 'review';
   return row.proposalSent && row.orderStatus === 'converted' ? 'operate' : null;
-}
-
-export function eligibleLedgerRecipient(
-  unit: LedgerReminderRow['businessUnit'],
-  kind: 'review' | 'operate',
-  roles: string[],
-) {
-  return (
-    (kind !== 'review' || roles.includes('BUSINESS_MANAGER')) &&
-    effectivePermissions(unit, roles).includes(`ledger:direct:${kind}`)
-  );
 }
 
 @Injectable()
@@ -85,9 +74,15 @@ export class LedgerNotificationsService
     kind: 'review' | 'operate',
   ) {
     const users = await manager.query<
-      { id: string; openId: string; roles: string[] }[]
+      {
+        id: string;
+        openId: string;
+        username: string;
+        settings: Record<string, boolean> | null;
+        roles: string[];
+      }[]
     >(
-      `SELECT u.id,u.feishu_open_id AS "openId",array_agg(DISTINCT r.code) AS roles
+      `SELECT u.id,u.username,(SELECT settings FROM identity_access_settings WHERE identity_id=i.id) AS settings,u.feishu_open_id AS "openId",array_agg(DISTINCT r.code) AS roles
        FROM users u JOIN user_identities i ON i.user_id=u.id
        JOIN identity_roles ir ON ir.identity_id=i.id JOIN roles r ON r.id=ir.role_id AND r.is_enabled
        WHERE i.scope=$1 AND u.status='enabled' AND u.deleted_at IS NULL
@@ -96,8 +91,13 @@ export class LedgerNotificationsService
        GROUP BY u.id,i.id`,
       [row.businessUnit, kind, row.operatorId],
     );
-    return users.filter((user) =>
-      eligibleLedgerRecipient(row.businessUnit, kind, user.roles),
+    return users.filter(
+      (user) =>
+        notificationAccess(
+          `${row.businessUnit}_ledger_${kind}`,
+          row.businessUnit,
+          user,
+        ).effective,
     );
   }
 

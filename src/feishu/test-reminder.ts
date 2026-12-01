@@ -1,18 +1,21 @@
 import type { NotificationType } from '../notifications/notification-settings';
 import { formatInquiryFollowUpReminder } from './inquiry-follow-up-reminder';
 import { simulatedLedgerReminder } from './ledger-reminder';
-import { formatMailUnassignedReminder } from './mail-reminder';
+import { formatMailReminder } from './mail-reminder';
 import { formatWhatsAppReminder } from './whatsapp-reminder';
 
 export function formatFeishuTestReminder(template: NotificationType): string {
   switch (template) {
+    case 'mail_assignment':
     case 'mail_unassigned':
       return [
         '【模拟提醒】',
-        formatMailUnassignedReminder(
+        formatMailReminder(
           '示例客户',
           '云南定制行程咨询',
           new Date('2026-01-15T01:30:00Z'),
+          undefined,
+          template === 'mail_assignment' ? '分配' : undefined,
         ),
         '以上为模拟会话数据，仅用于测试提醒，无需处理。',
       ].join('\n');

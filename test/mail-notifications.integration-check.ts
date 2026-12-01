@@ -35,9 +35,13 @@ async function main() {
   const feishu = h.get(FeishuService);
   Object.defineProperty(feishu, 'configured', { get: () => true });
   const sends: { openId: string; text: string; uuid: string }[] = [];
+  const assignedSends: typeof sends = [];
   let failure: Error | null = null;
   feishu.sendText = (openId, text, uuid) => {
-    sends.push({ openId, text, uuid });
+    const captured = openId.startsWith('ou_mail_coordinator')
+      ? assignedSends
+      : sends;
+    captured.push({ openId, text, uuid });
     if (failure) return Promise.reject(failure);
     return Promise.resolve({ messageId: `synthetic-${uuid}` });
   };
@@ -98,31 +102,34 @@ async function main() {
       'SELECT id,open_id,status,error_code,digest_at FROM mail_notification_deliveries WHERE thread_id=$1 ORDER BY open_id',
       [thread],
     );
-  const setting = async () => {
+  const setting = async (type = 'mail_unassigned') => {
     const rows = await h.call<
       { type: string; enabled: boolean; version: number }[]
     >(root, 'GET', '/system/notifications');
-    const row = rows.find((entry) => entry.type === 'mail_unassigned');
+    const row = rows.find((entry) => entry.type === type);
     assert(row);
     return row;
   };
-  const configure = async (body: {
-    enabled?: boolean;
-    sendWindow?: NotificationWindow | null;
-  }) => {
-    const { version, enabled } = await setting();
-    await h.call(root, 'PUT', '/system/notifications/mail_unassigned', {
+  const configure = async (
+    body: {
+      enabled?: boolean;
+      sendWindow?: NotificationWindow | null;
+    },
+    type = 'mail_unassigned',
+  ) => {
+    const { version, enabled } = await setting(type);
+    await h.call(root, 'PUT', `/system/notifications/${type}`, {
       version,
       enabled,
       ...body,
     });
   };
-  const assign = (thread: string) =>
+  const assign = (thread: string, ownerId = coordinator.id, version = 1) =>
     h.call(
-      manager,
+      root,
       'POST',
       `/mail/threads/${thread}/assign`,
-      { ownerId: coordinator.id, version: 1 },
+      { ownerId, version },
       201,
     );
 
@@ -146,9 +153,12 @@ async function main() {
   ]);
   await Promise.all([worker.drain(), worker.drain()]);
   assert.equal(sends.length, 1);
-  assert.match(sends[0].text, /【邮件待分配】[\s\S]*云南行程咨询/);
+  assert.match(
+    sends[0].text,
+    /^【邮件待分配】\n客户：测试客户\n邮件主题：云南行程咨询\n收到时间：[^\n]+\n查看邮件：https?:\/\/\S+$/,
+  );
   assert.doesNotMatch(sends[0].text, /Synthetic body/);
-  const url = new URL(sends[0].text.split('查看会话：')[1]);
+  const url = new URL(sends[0].text.split('查看邮件：')[1]);
   assert.equal(url.pathname, '/website-inquiries/mail');
   assert.equal(url.searchParams.get('mailbox'), MAILBOX);
   assert.equal(url.searchParams.get('thread'), fresh.threadId);
@@ -174,6 +184,20 @@ async function main() {
     'ASSIGNMENT_CHANGED',
   );
 
+  assert.equal(assignedSends.length, 1);
+  assert.match(assignedSends[0].text, /【邮件分配给你】/);
+  assert(assignedSends[0].text.includes(laterInbound.messageId));
+  const secondOwner = await h.actor('website');
+  await h.db.query(
+    "UPDATE users SET feishu_open_id='ou_mail_coordinator_2' WHERE id=$1",
+    [secondOwner.id],
+  );
+  await assign(laterInbound.threadId, secondOwner.id, 2);
+  await assign(laterInbound.threadId, coordinator.id, 3);
+  await Promise.all([worker.drain(), worker.drain()]);
+  assert.equal(assignedSends.length, 2);
+  assert.equal(assignedSends[1].openId, 'ou_mail_coordinator');
+  assert.match(assignedSends[1].text, /【邮件改派给你】/);
   const waiting = await ingest(remote('waiting'));
   await configure({ enabled: false });
   const disabled = remote('disabled');
@@ -212,6 +236,20 @@ async function main() {
   assert.equal((await deliveries(quietFirst.threadId))[0].status, 'sent');
   assert.equal((await deliveries(quietAssigned.threadId))[0].status, 'skipped');
 
+  await configure({ sendWindow: window }, 'mail_assignment');
+  await assign(laterInbound.threadId, secondOwner.id, 4);
+  await configure({ sendWindow: null }, 'mail_assignment');
+  await h.db.query(
+    "UPDATE feishu_notification_digests SET claimed_at=now()-interval '2 seconds' WHERE status='sent'",
+  );
+  await digest.drain();
+  assert.equal(assignedSends.at(-1)?.openId, 'ou_mail_coordinator_2');
+  assert.match(assignedSends.at(-1)!.text, /分配给你的邮件会话 1 个/);
+  await configure({ enabled: false }, 'mail_assignment');
+  await assign(laterInbound.threadId, coordinator.id, 5);
+  const countOff = assignedSends.length;
+  await worker.drain();
+  assert.equal(assignedSends.length, countOff);
   const retry = await ingest(remote('retry'));
   failure = new FeishuSendException(false);
   await worker.drain();
@@ -235,6 +273,72 @@ async function main() {
   await worker.drain();
   assert.equal((await deliveries(uncertain.threadId))[0].status, 'unknown');
   assert.equal(sends.length, attempts);
+  // Manage a separate identity through the real settings API, then recheck queued jobs.
+  failure = null;
+  const personal = await h.actor('website', 'BUSINESS_MANAGER');
+  const openId = 'ou_personal_mail';
+  await h.db.query('UPDATE users SET feishu_open_id=$2 WHERE id=$1', [
+    personal.id,
+    openId,
+  ]);
+  const accessPath = '/system/identity-access/' + personal.identityId;
+  const key = 'notification:mail_unassigned';
+  const readAccess = () =>
+    h.call<{
+      version: number;
+      settings: Record<string, boolean>;
+      notifications: { key: string; inherited: boolean; effective: boolean }[];
+    }>(root, 'GET', accessPath);
+  const changeNotice = async (value?: boolean) => {
+    const { version, settings } = await readAccess();
+    settings['mail:thread:assign'] = false;
+    if (value === undefined) delete settings[key];
+    else settings[key] = value;
+    await h.call(root, 'PUT', accessPath, { version, settings });
+    const result = await readAccess();
+    assert.equal(result.settings[key], value);
+    assert.equal(
+      result.notifications.find((n) => n.key === key)?.effective,
+      value ?? true,
+    );
+  };
+  const delivery = async (id: string) =>
+    (await deliveries(id)).find((d) => d.open_id === openId);
+  assert.equal(
+    (await readAccess()).notifications.find((n) => n.key === key)?.inherited,
+    true,
+  );
+  const queued = await ingest(remote('personal-direct-before-deny'));
+  assert.equal((await delivery(queued.threadId))?.status, 'pending');
+  await changeNotice(false);
+  assert.equal(
+    await delivery((await ingest(remote('personal-denied'))).threadId),
+    undefined,
+  );
+  await worker.drain();
+  assert.equal((await delivery(queued.threadId))?.status, 'skipped');
+  await changeNotice(true);
+  await configure({ sendWindow: window });
+  const delayed = await ingest(remote('personal-digest-before-deny'));
+  assert((await delivery(delayed.threadId))?.digest_at);
+  await changeNotice(false);
+  await configure({ sendWindow: null });
+  // One digest recipient per claim with a shared one-second send interval.
+  for (
+    let n = 0;
+    n < 3 && (await delivery(delayed.threadId))?.status === 'pending';
+    n++
+  ) {
+    await h.db.query(
+      "UPDATE feishu_notification_digests SET claimed_at=now()-interval '2 seconds' WHERE status='sent'",
+    );
+    await digest.drain();
+  }
+  assert.equal((await delivery(delayed.threadId))?.status, 'skipped');
+  await changeNotice();
+  const restored = await ingest(remote('personal-inherit'));
+  await worker.drain();
+  assert.equal((await delivery(restored.threadId))?.status, 'sent');
   console.log(
     'Mail Feishu notifications passed: migration, first inbound only, recipient scopes, links, assignment, switch, digest, retries and unknown outcomes.',
   );

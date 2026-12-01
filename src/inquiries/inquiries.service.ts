@@ -173,6 +173,25 @@ export class InquiriesService {
       hasActiveTour,
       ...(actor
         ? {
+            canEdit:
+              actor.permissions.includes('inquiry:update') &&
+              !['lost', 'archived'].includes(row.status) &&
+              (!hasActiveTour || row.isSeries),
+            canArchive:
+              actor.admin &&
+              actor.permissions.includes('inquiry:archive') &&
+              actor.permissions.includes('inquiry:update') &&
+              !hasActiveTour &&
+              !['lost', 'archived'].includes(row.status),
+            canTransfer:
+              actor.admin &&
+              actor.permissions.includes('inquiry:transfer') &&
+              (!hasActiveTour || row.isSeries),
+            canCreateItinerary:
+              actor.permissions.includes('itinerary:create') &&
+              actor.permissions.includes('inquiry:update') &&
+              !['lost', 'archived'].includes(row.status) &&
+              (!hasActiveTour || row.isSeries),
             canDelete:
               !hasActiveTour &&
               canDeleteInquiry(actor, row.ownerId, 'inquiry:delete'),
@@ -190,7 +209,12 @@ export class InquiriesService {
       version: row.version,
     };
   }
-  private itineraryResponse(row: ItineraryEntity, generatedAt = '') {
+  private itineraryResponse(
+    row: ItineraryEntity,
+    generatedAt = '',
+    actor?: Actor,
+    writable = false,
+  ) {
     return {
       ...row.data,
       id: row.id,
@@ -210,6 +234,19 @@ export class InquiriesService {
       ).length,
       endDate: dateAt(row.data.startDate, row.data.dailyPlans.length - 1),
       quoteGeneratedAt: generatedAt,
+      ...(actor
+        ? {
+            canEditItinerary:
+              writable &&
+              row.status === 'draft' &&
+              actor.permissions.includes('itinerary:update') &&
+              actor.permissions.includes('itinerary:price'),
+            canGeneratePdf:
+              writable &&
+              row.status === 'draft' &&
+              actor.permissions.includes('itinerary:pdf'),
+          }
+        : {}),
     };
   }
   async countByStatus(actor: Actor) {
@@ -676,13 +713,15 @@ export class InquiriesService {
     });
   }
   async itineraries(id: string, actor: Actor) {
-    await this.inquiry(id, actor);
+    const inquiry = await this.detail(id, actor);
     const rows = await this.db.manager.find(ItineraryEntity, {
       where: { inquiryId: id },
       order: { updatedAt: 'DESC', id: 'DESC' },
     });
     for (const row of rows) await loadItineraryData(this.db.manager, row);
-    return rows.map((row) => this.itineraryResponse(row));
+    return rows.map((row) =>
+      this.itineraryResponse(row, '', actor, inquiry.canEdit),
+    );
   }
   private async pair(
     id: string,
@@ -704,7 +743,8 @@ export class InquiriesService {
   }
   async itinerary(id: string, actor: Actor) {
     const { itinerary } = await this.pair(id, actor);
-    return this.itineraryResponse(itinerary);
+    const inquiry = await this.detail(itinerary.inquiryId, actor);
+    return this.itineraryResponse(itinerary, '', actor, inquiry.canEdit);
   }
   private async calculateQuote(
     data: ItineraryInput,
@@ -833,7 +873,7 @@ export class InquiriesService {
         { creationMode: 'new' },
       );
       await recordPriceAdjustments(manager, row.id, undefined, data, actor);
-      return this.itineraryResponse(row);
+      return this.itineraryResponse(row, '', actor, true);
     });
   }
   async saveItinerary(id: string, input: UpdateItineraryDto, actor: Actor) {
@@ -855,7 +895,8 @@ export class InquiriesService {
         inquiry.isSeries,
       );
       const changes = contextualChanges(itinerary.data, data);
-      if (!changes.length) return this.itineraryResponse(itinerary);
+      if (!changes.length)
+        return this.itineraryResponse(itinerary, '', actor, true);
       await recordPriceAdjustments(
         manager,
         itinerary.id,
@@ -877,7 +918,7 @@ export class InquiriesService {
         itinerary,
         changes,
       );
-      return this.itineraryResponse(itinerary);
+      return this.itineraryResponse(itinerary, '', actor, true);
     });
   }
   async copy(id: string, input: CopyItineraryDto, actor: Actor) {
@@ -946,7 +987,7 @@ export class InquiriesService {
           sourceCode: itinerary.code,
         },
       );
-      return this.itineraryResponse(row);
+      return this.itineraryResponse(row, '', actor, true);
     });
   }
   private async pdfSnapshot(

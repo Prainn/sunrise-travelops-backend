@@ -1,3 +1,4 @@
+import { websiteNotificationRecipients } from '../notifications/website-notification-recipients';
 import {
   Injectable,
   Logger,
@@ -11,7 +12,6 @@ import { formatWhatsAppReminder } from '../feishu/whatsapp-reminder';
 import { notificationPolicy } from '../notifications/notification-settings';
 import {
   NotificationConversation,
-  whatsappRecipients,
   WhatsappNotificationType,
 } from './whatsapp-notifications';
 interface Job {
@@ -120,7 +120,11 @@ export class WhatsappNotificationsService
         else if (c.owner_id !== batch.owner_id) reason = 'ASSIGNMENT_CHANGED';
         else if (!this.feishu.configured) reason = 'FEISHU_NOT_CONFIGURED';
         else {
-          const recipients = await whatsappRecipients(manager, c.owner_id);
+          const recipients = await websiteNotificationRecipients(
+            manager,
+            c.owner_id,
+            batch.type,
+          );
           // Same Open ID may belong to multiple eligible accounts; resolve it afresh without expanding the original audience.
           if (!recipients.some((row) => row.openId === job.open_id))
             reason = 'RECIPIENT_UNAVAILABLE';

@@ -172,7 +172,7 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
          JOIN mail_threads t ON t.id=d.thread_id
          WHERE t.mailbox=$5 AND d.actor_id IS NOT NULL AND d.state IN ('sending','unknown','sent')
          AND (original.internet_id=ANY($3::text[]) OR d.refs[cardinality(d.refs)]=ANY($3::text[]))
-         AND (d.id::text=$1 OR d.internet_id=$2 OR d.remote_draft_id=$4) FOR UPDATE OF d`,
+         AND (d.id::text=$1 OR d.internet_id=$2 OR d.remote_draft_id=$4) FOR UPDATE OF t`,
         [
           mail.marker ?? '',
           mail.internetId,
@@ -194,14 +194,14 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
         );
         await this.bind(m, local.threadId, keys);
         await m.query(
-          'UPDATE mail_threads SET last_at=greatest(last_at,$2) WHERE id=$1',
-          [local.threadId, mail.occurredAt],
+          'UPDATE mail_threads SET last_at=greatest(last_at,$2) WHERE id=$1 AND EXISTS(SELECT 1 FROM mail_messages WHERE id=$3 AND deleted_at IS NULL)',
+          [local.threadId, mail.occurredAt, local.id],
         );
         return;
       }
     }
     const [known] = await m.query<{ id: string }[]>(
-      `SELECT thread_id AS id FROM mail_thread_keys WHERE mailbox=$1 AND internet_id=ANY($2::text[]) ORDER BY array_position($2::text[],internet_id) DESC LIMIT 1`,
+      `SELECT t.id FROM mail_thread_keys k JOIN mail_threads t ON t.id=k.thread_id WHERE k.mailbox=$1 AND k.internet_id=ANY($2::text[]) ORDER BY array_position($2::text[],k.internet_id) DESC LIMIT 1 FOR UPDATE OF t`,
       [MAILBOX, keys],
     );
     if (!inbound && !known && !mail.refs.length) return;

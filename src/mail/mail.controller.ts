@@ -28,6 +28,7 @@ import { UpdateIntegrationRuntimeDto } from '../common/integration-runtime';
 import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import { AssignChatDto, CreateChatInquiryDto } from '../whatsapp/whatsapp.dto';
 import {
+  DeleteLocalMailDto,
   MailCustomerNotesDto,
   MailListQuery,
   MailVersionDto,
@@ -49,7 +50,7 @@ export class MailController {
   ) {}
   @Get('integration')
   @Header('Cache-Control', 'private, no-store')
-  @Permissions('whatsapp:integration:manage')
+  @Permissions('whatsapp:integration:list')
   integration(@CurrentUser() user: AuthenticatedUser) {
     return this.runtime.integration(user);
   }
@@ -106,6 +107,16 @@ export class MailController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.mail.assign(id, input, user);
+  }
+  @Delete('threads/:id/messages/:source')
+  @Permissions('mail:message:delete')
+  deleteMessage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('source', ParseUUIDPipe) source: string,
+    @Body() input: DeleteLocalMailDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.mail.deleteMessage(id, source, input, user);
   }
   @Get('threads/:id/messages/:source/customer-notes')
   @Permissions('mail:thread:list')

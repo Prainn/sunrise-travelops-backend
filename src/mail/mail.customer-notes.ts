@@ -28,13 +28,13 @@ async function loadMailCustomerNotes(
       first.id AS "firstMessageId",original.requirements AS "originalRequirements",
       coalesce(first.customer_requirements,original.requirements) AS requirements,
       t.internal_remark AS "internalRemark",t.customer_notes_updated_at AS "updatedAt"
-      FROM mail_threads t JOIN mail_messages m ON m.thread_id=t.id
+      FROM mail_threads t JOIN mail_messages m ON m.thread_id=t.id AND m.deleted_at IS NULL
       JOIN LATERAL (
         SELECT id,subject,sender,body,authored_body,occurred_at,customer_requirements FROM mail_messages
-        WHERE thread_id=t.id AND direction='inbound' ORDER BY occurred_at,id LIMIT 1
+        WHERE thread_id=t.id AND deleted_at IS NULL AND direction='inbound' ORDER BY occurred_at,id LIMIT 1
       ) first ON true
       LEFT JOIN LATERAL (
-        SELECT q.message_id,q.subject,q.body FROM mail_message_quotes q JOIN mail_messages carrier ON carrier.id=q.message_id
+        SELECT q.message_id,q.subject,q.body FROM mail_visible_quotes q JOIN mail_messages carrier ON carrier.id=q.message_id
         WHERE carrier.thread_id=t.id AND carrier.state IN ('received','sent')
           AND lower(trim(coalesce(substring(q.sender FROM '<([^<>]+@[^<>]+)>'),q.sender)))
             IN (lower(t.customer_email),lower(first.sender->>'email'))

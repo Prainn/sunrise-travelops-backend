@@ -3,11 +3,7 @@ import {
   notificationPolicy,
   NotificationType,
 } from '../notifications/notification-settings';
-import {
-  eligibleWebsiteNotificationRecipient,
-  NotificationRecipient,
-  websiteNotificationRecipients,
-} from '../notifications/website-notification-recipients';
+import { websiteNotificationRecipients } from '../notifications/website-notification-recipients';
 
 export type WhatsappNotificationType = Extract<
   NotificationType,
@@ -19,32 +15,6 @@ export interface NotificationConversation {
   state: string;
   version: number;
 }
-function whatsappRecipientPermission(ownerId: string | null) {
-  return ownerId ? 'whatsapp:message:send' : 'whatsapp:conversation:assign';
-}
-
-export function whatsappRecipients(
-  manager: EntityManager,
-  ownerId: string | null,
-): Promise<NotificationRecipient[]> {
-  return websiteNotificationRecipients(
-    manager,
-    ownerId,
-    whatsappRecipientPermission(ownerId),
-  );
-}
-
-export function eligibleWhatsappRecipient(
-  row: NotificationRecipient,
-  ownerId: string | null,
-) {
-  return eligibleWebsiteNotificationRecipient(
-    row,
-    ownerId,
-    whatsappRecipientPermission(ownerId),
-  );
-}
-
 export async function cancelWhatsappNotifications(
   manager: EntityManager,
   conversationId: string,
@@ -64,10 +34,15 @@ async function deliveries(
   manager: EntityManager,
   batchId: string,
   c: NotificationConversation,
+  type: WhatsappNotificationType,
   due: Date,
   digestAt: Date | null,
 ) {
-  const recipients = await whatsappRecipients(manager, c.owner_id);
+  const recipients = await websiteNotificationRecipients(
+    manager,
+    c.owner_id,
+    type,
+  );
   for (const recipient of recipients)
     await manager.query(
       `INSERT INTO whatsapp_notification_deliveries(batch_id,recipient_id,open_id,next_attempt_at,digest_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(batch_id,open_id) DO NOTHING`,
@@ -138,7 +113,7 @@ export async function enqueueWhatsappMessage(
     `INSERT INTO whatsapp_notification_batches(conversation_id,type,owner_id,message_count,first_message_id,latest_message_id,due_at) VALUES($1,$2,$3,1,$4,$4,$5) RETURNING id`,
     [conversationId, type, c.owner_id, messageId, window.due],
   );
-  await deliveries(manager, batch.id, c, window.due, digestAt);
+  await deliveries(manager, batch.id, c, type, window.due, digestAt);
 }
 
 /** Conversation row is locked; the resulting version deduplicates both assignment entry points. */
@@ -184,7 +159,14 @@ export async function enqueueWhatsappAssignment(
       message?.id ?? null,
     ],
   );
-  await deliveries(manager, batch.id, c, batch.due, policy.resume);
+  await deliveries(
+    manager,
+    batch.id,
+    c,
+    'whatsapp_assignment',
+    batch.due,
+    policy.resume,
+  );
   await manager.query(
     `INSERT INTO whatsapp_notification_windows(conversation_id,next_at,type,setting_version) SELECT $1,now()+interval '30 seconds',type,version FROM feishu_notification_settings WHERE type='whatsapp_message' ON CONFLICT(conversation_id) DO UPDATE SET next_at=EXCLUDED.next_at,type=EXCLUDED.type,setting_version=EXCLUDED.setting_version`,
     [c.id],

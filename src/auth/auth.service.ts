@@ -7,7 +7,11 @@ import {
   LoginScope,
   SCOPE_NAMES,
 } from '../users/user-identity.entity';
-import { effectiveAccountPermissions } from './identity-permissions';
+import { chatManager } from '../whatsapp/whatsapp.policy';
+import {
+  resolveIdentityAccess,
+  type AccessSettings,
+} from '../roles/identity-access';
 import { PERMISSION_DEFINITIONS } from './permissions';
 import { UserLoginRecordEntity } from './user-login-record.entity';
 import { DEPARTMENT_OPTIONS } from '../users/user-management.constants';
@@ -21,8 +25,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as argon2 from 'argon2';
-import { EntityManager, In, IsNull, Repository } from 'typeorm';
-import { PermissionEntity } from '../roles/permission.entity';
+import { EntityManager, IsNull, Repository } from 'typeorm';
 import { ErrorCode } from '../common/constants/error-code';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { UserEntity, UserStatus } from '../users/user.entity';
@@ -30,7 +33,10 @@ import type { AuditActor } from '../operation-logs/operation-log.interceptor';
 import { AuthenticatedUser, AuthTokens, JwtPayload } from './auth.types';
 import { MenuPermissionsService } from '../roles/menu-permissions.service';
 import { allowedMenuKeys, validMenuSnapshot } from '../roles/menu-definitions';
-import { isHeadquartersBoss } from './account-access';
+import {
+  isHeadquartersBoss,
+  isHeadquartersBusinessAdmin,
+} from './account-access';
 
 @Injectable()
 export class AuthService {
@@ -149,6 +155,7 @@ export class AuthService {
         payload.menuKeys,
         manager,
         { id: payload.sid!, version: payload.sv! },
+        session.accessSettings,
       );
     });
   }
@@ -159,8 +166,10 @@ export class AuthService {
   ) {
     if (!payload.sid || !Number.isInteger(payload.sv))
       throw this.invalidRefreshToken();
-    const [session] = await manager.query<{ refreshTokenHash: string }[]>(
-      `SELECT refresh_token_hash AS "refreshTokenHash" FROM auth_account_sessions WHERE id=$1 AND version=$2 AND user_id=$3 AND identity_id=$4 AND expires_at>now()`,
+    const [session] = await manager.query<
+      { refreshTokenHash: string; accessSettings: AccessSettings }[]
+    >(
+      `SELECT access_settings AS "accessSettings", refresh_token_hash AS "refreshTokenHash" FROM auth_account_sessions WHERE id=$1 AND version=$2 AND user_id=$3 AND identity_id=$4 AND expires_at>now()`,
       [payload.sid, payload.sv, payload.sub, payload.identityId],
     );
     if (!session) throw this.invalidRefreshToken();
@@ -238,13 +247,15 @@ export class AuthService {
     sessionVersion?: number,
   ): Promise<AuthenticatedUser> {
     if (!identityId || !scope) throw this.invalidRefreshToken();
+    let settings: AccessSettings;
     try {
-      await this.requireSession(this.users.manager, {
+      const session = await this.requireSession(this.users.manager, {
         sid: sessionId,
         sv: sessionVersion,
         sub: userId,
         identityId,
       });
+      settings = session.accessSettings;
     } catch (error) {
       if (!(error instanceof BusinessException)) throw error;
       throw new BusinessException({
@@ -271,15 +282,13 @@ export class AuthService {
       });
     }
     const roles = identity.roles.filter((r) => r.isEnabled).map((r) => r.code);
-    const permissions = effectiveAccountPermissions(
-      scope,
-      roles,
-      identity.coordinatorDuty,
-      user.username,
-    );
-    const bossMenus = isHeadquartersBoss({ scope, roles })
+    const allowed = isHeadquartersBoss({ scope, roles })
       ? new Set(allowedMenuKeys(scope, roles))
       : undefined;
+    const baseMenus = allowed
+      ? menuKeys.filter((key) => allowed.has(key))
+      : menuKeys;
+    const access = resolveIdentityAccess(identity, baseMenus, settings);
     return {
       id: user.id,
       username: user.username,
@@ -294,10 +303,29 @@ export class AuthService {
         DEPARTMENT_OPTIONS.find((d) => d.value === identity.deptId)?.label ??
         '',
       roles,
-      permissions,
-      menuKeys: bossMenus
-        ? menuKeys.filter((key) => bossMenus.has(key))
-        : menuKeys,
+      ...access,
+      formAccess: {
+        viewAllWhatsapp:
+          access.permissions.includes('whatsapp:conversation:list') &&
+          chatManager({ scope, roles, permissions: access.permissions }),
+        assignSeriesOwner:
+          access.permissions.includes('inquiry:create') &&
+          (isHeadquartersBusinessAdmin({ scope, roles }) ||
+            (scope === 'shengxu' &&
+              roles.includes('BUSINESS_MANAGER') &&
+              !roles.includes('COORDINATOR'))),
+        assignTourCollector:
+          (access.permissions.includes('tour:create') ||
+            access.permissions.includes('tour:update')) &&
+          (isHeadquartersBusinessAdmin({ scope, roles }) ||
+            roles.includes('BUSINESS_MANAGER')),
+        delegateDirectLedger:
+          isHeadquartersBusinessAdmin({ scope, roles }) &&
+          access.permissions.includes('ledger:direct:create'),
+        delegateShengxuLedger:
+          isHeadquartersBusinessAdmin({ scope, roles }) &&
+          access.permissions.includes('ledger:shengxu:create'),
+      },
     };
   }
 
@@ -418,10 +446,6 @@ export class AuthService {
     const roles = identity.roles
       .filter((role) => role.isEnabled && actor.roles.includes(role.code))
       .sort((left, right) => left.code.localeCompare(right.code));
-    const permissions = await this.users.manager.find(PermissionEntity, {
-      where: { code: In([...new Set(actor.permissions)]) },
-      order: { code: 'ASC' },
-    });
     const records = await this.loginRecords.find({
       where: { userId: actor.id },
       order: { time: 'DESC', id: 'DESC' },
@@ -429,9 +453,9 @@ export class AuthService {
     });
     return {
       roles: roles.map(({ code, name }) => ({ code, name })),
-      permissions: permissions.map(({ code, name }) => ({
+      permissions: [...new Set(actor.permissions)].sort().map((code) => ({
         code,
-        name: PERMISSION_DEFINITIONS[code] ?? name,
+        name: PERMISSION_DEFINITIONS[code],
       })),
       recentLogins: records.map(({ id, time, ip, userAgent }) => ({
         id,
@@ -448,6 +472,7 @@ export class AuthService {
     snapshot?: string[],
     manager = this.users.manager,
     session: { id: string; version: number } = { id: randomUUID(), version: 1 },
+    previousSettings?: AccessSettings,
   ): Promise<AuthTokens> {
     const menuKeys =
       snapshot ??
@@ -456,7 +481,17 @@ export class AuthService {
         identity.roles
           .filter((role) => role.isEnabled)
           .map((role) => role.code),
+        manager,
       ));
+    const settings =
+      previousSettings ??
+      (
+        await manager.query<{ settings: AccessSettings }[]>(
+          'SELECT settings FROM identity_access_settings WHERE identity_id=$1',
+          [identity.id],
+        )
+      )[0]?.settings ??
+      {};
     const accessPayload: JwtPayload = {
       sub: user.id,
       identityId: identity.id,
@@ -495,9 +530,9 @@ export class AuthService {
     const refreshHash = await argon2.hash(refreshToken);
     const refreshExpiry = this.jwt.decode<{ exp: number }>(refreshToken).exp;
     await manager.query(
-      `INSERT INTO auth_account_sessions(id,user_id,identity_id,version,refresh_token_hash,expires_at)
-      VALUES($1,$2,$3,$4,$5,to_timestamp($6)) ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id,identity_id=excluded.identity_id,
-      version=excluded.version,refresh_token_hash=excluded.refresh_token_hash,expires_at=excluded.expires_at`,
+      `INSERT INTO auth_account_sessions(id,user_id,identity_id,version,refresh_token_hash,expires_at,access_settings)
+      VALUES($1,$2,$3,$4,$5,to_timestamp($6),$7::jsonb) ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id,identity_id=excluded.identity_id,
+      version=excluded.version,refresh_token_hash=excluded.refresh_token_hash,expires_at=excluded.expires_at,access_settings=excluded.access_settings`,
       [
         session.id,
         user.id,
@@ -505,6 +540,7 @@ export class AuthService {
         session.version,
         refreshHash,
         refreshExpiry,
+        JSON.stringify(settings),
       ],
     );
 

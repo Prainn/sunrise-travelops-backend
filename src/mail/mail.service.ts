@@ -12,7 +12,12 @@ import {
   readMailCustomerNotes,
   writeMailCustomerNotes,
 } from './mail.customer-notes';
-import { MailCustomerNotesDto, MailListQuery } from './mail.dto';
+import { deleteLocalMail } from './mail.deletion';
+import {
+  DeleteLocalMailDto,
+  MailCustomerNotesDto,
+  MailListQuery,
+} from './mail.dto';
 import { orderMailReadingHistory, StoredReadingMessage } from './mail-reading';
 import { AliMailProvider } from './alimail.provider';
 import { MailRuntime } from './mail-runtime.service';
@@ -28,10 +33,14 @@ import {
 } from './mail.types';
 
 const columns = `t.id,t.mailbox,t.subject,t.customer_email AS "customerEmail",coalesce(t.manual_customer_name,t.customer_name) AS "customerName",t.last_at AS "lastAt",
- t.owner_id AS "ownerId",u.nickname AS "ownerName",t.inquiry_id AS "inquiryId",t.source_message_id AS "sourceMessageId",
- t.assignment_locked AS "assignmentLocked",t.version,(SELECT count(*)::int FROM mail_messages m WHERE m.thread_id=t.id AND m.direction='inbound' AND NOT m.is_read) AS "unreadCount"`;
+ t.owner_id AS "ownerId",u.nickname AS "ownerName",t.inquiry_id AS "inquiryId",(SELECT s.id FROM mail_messages s WHERE s.id=t.source_message_id AND s.deleted_at IS NULL) AS "sourceMessageId",
+ t.assignment_locked AS "assignmentLocked",t.version,(SELECT count(*)::int FROM mail_messages m WHERE m.thread_id=t.id AND m.direction='inbound' AND m.deleted_at IS NULL AND NOT m.is_read) AS "unreadCount"`;
 const threadFrom = 'FROM mail_threads t LEFT JOIN users u ON u.id=t.owner_id';
-export const messageColumns = `m.id,m.thread_id AS "threadId",m.direction,m.state,m.subject,m.sender,m.recipients,m.cc,m.reply_to AS "replyTo",m.body,m.occurred_at AS "occurredAt",
+export const messageColumns = `m.id,m.thread_id AS "threadId",m.direction,m.state,m.subject,m.sender,m.recipients,m.cc,m.reply_to AS "replyTo",
+ CASE WHEN m.authored_body IS NOT NULL AND EXISTS(
+   SELECT 1 FROM mail_message_quotes q JOIN mail_hidden_quotes h ON h.thread_id=m.thread_id
+     AND h.fingerprint=mail_quote_fingerprint(q.sender,q.sent_at_text,q.body) WHERE q.message_id=m.id)
+      AND m.state IN ('received','sent') THEN m.authored_body ELSE m.body END AS body,m.occurred_at AS "occurredAt",
  m.actor_id AS "actorId",m.original_id AS "originalId",m.signature,m.version,m.is_read AS "isRead",m.internet_id AS "internetId",m.refs,
  coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'fileName',a.file_name,'sizeBytes',a.size_bytes,'available',a.object_key IS NOT NULL) ORDER BY a.file_name,a.id)
  FROM mail_attachments a WHERE a.message_id=m.id AND a.removed_at IS NULL),'[]') AS attachments`;
@@ -52,12 +61,14 @@ export class MailService {
   ) {}
   private scope(user: AuthenticatedUser, params: unknown[]) {
     requireMail(user, 'mail:thread:list');
-    if (mailManager(user)) return 't.has_inbound';
     const owner = '$' + params.push(user.id);
+    const visible = `t.has_inbound AND EXISTS(SELECT 1 FROM mail_messages visible WHERE visible.thread_id=t.id
+      AND visible.deleted_at IS NULL AND (visible.state IN ('sent','received') OR visible.actor_id=${owner}))`;
+    if (mailManager(user)) return visible;
     // Explicit customer history follows the WhatsApp rule only once the older inquiry has formed a tour.
-    return `t.has_inbound AND (t.owner_id=${owner} OR (EXISTS(SELECT 1 FROM tours tour WHERE tour.source_module='website' AND tour.inquiry_id=t.inquiry_id)
+    return `${visible} AND (t.owner_id=${owner} OR (EXISTS(SELECT 1 FROM tours tour WHERE tour.source_module='website' AND tour.inquiry_id=t.inquiry_id)
        AND EXISTS(SELECT 1 FROM mail_threads current WHERE current.mailbox=t.mailbox AND current.customer_email=t.customer_email AND current.owner_id=${owner} AND current.id<>t.id
-       AND (SELECT min(occurred_at) FROM mail_messages WHERE thread_id=current.id AND direction='inbound') > (SELECT min(occurred_at) FROM mail_messages WHERE thread_id=t.id AND direction='inbound'))))`;
+       AND (SELECT min(occurred_at) FROM mail_messages WHERE thread_id=current.id AND deleted_at IS NULL AND direction='inbound') > (SELECT min(occurred_at) FROM mail_messages WHERE thread_id=t.id AND deleted_at IS NULL AND direction='inbound'))))`;
   }
   async thread(
     id: string,
@@ -100,7 +111,7 @@ export class MailService {
     const [result] = await this.db.query<{ unreadCount: number }[]>(
       `SELECT count(*)::int AS "unreadCount" FROM mail_messages m
        JOIN mail_threads t ON t.id=m.thread_id
-       WHERE m.direction='inbound' AND NOT m.is_read AND t.has_inbound${manager ? '' : ' AND t.owner_id=$1'}`,
+       WHERE m.direction='inbound' AND m.deleted_at IS NULL AND NOT m.is_read AND t.has_inbound${manager ? '' : ' AND t.owner_id=$1'}`,
       manager ? [] : [user.id],
     );
     return result;
@@ -135,9 +146,23 @@ export class MailService {
     );
     return { list, total, page: query.page, pageSize: query.pageSize };
   }
+  async deleteMessage(
+    id: string,
+    source: string,
+    input: DeleteLocalMailDto,
+    user: AuthenticatedUser,
+  ) {
+    requireMail(user, 'mail:message:delete');
+    return this.db.transaction(async (manager) => {
+      const thread = await this.thread(id, user, manager, true);
+      this.writable(thread, user, 'mail:message:delete');
+      mailVersion(thread.version, input.version);
+      return deleteLocalMail(manager, id, source, user.id, input.quotePosition);
+    });
+  }
   async original(m: EntityManager, id: string, source: string) {
     const [msg] = await m.query<MailMessage[]>(
-      `SELECT ${messageColumns} FROM mail_messages m WHERE m.thread_id=$1 AND m.id=$2 AND m.direction='inbound'`,
+      `SELECT ${messageColumns} FROM mail_messages m WHERE m.thread_id=$1 AND m.id=$2 AND m.deleted_at IS NULL AND m.direction='inbound'`,
       [id, source],
     );
     if (!msg) mailFail('NOT_FOUND', '所选来信不在此会话中', 404);
@@ -154,11 +179,26 @@ export class MailService {
           to_char(m.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS "occurredMinute",
           coalesce((SELECT jsonb_agg(jsonb_build_object('sourceMessageId',q.message_id,'position',q.position,
             'sender',q.sender,'sentAt',q.sent_at_text,'to',q.recipient_text,'cc',q.cc_text,'subject',q.subject,'body',q.body)
-            ORDER BY q.position) FROM mail_message_quotes q WHERE q.message_id=m.id AND m.state IN ('received','sent')), '[]') AS "quotedHistory"
-          FROM mail_messages m WHERE m.thread_id=$1 AND (m.state IN ('received','sent') OR m.actor_id=$2)
+            ORDER BY q.position) FROM mail_visible_quotes q WHERE q.message_id=m.id AND m.state IN ('received','sent')), '[]') AS "quotedHistory"
+          FROM mail_messages m WHERE m.thread_id=$1 AND m.deleted_at IS NULL AND (m.state IN ('received','sent') OR m.actor_id=$2)
        ORDER BY m.occurred_at,m.id`,
         [id, user.id],
       );
+      let canAssign =
+        !t.assignmentLocked && user.permissions.includes('mail:thread:assign');
+      if (canAssign && t.inquiryId) {
+        canAssign = await this.website.canTransferMailInquiry(
+          t.inquiryId,
+          user,
+          m,
+        );
+      } else if (canAssign) {
+        const pending = await m.query<unknown[]>(
+          "SELECT 1 FROM mail_messages WHERE thread_id=$1 AND state IN ('preparing','sending','unknown') LIMIT 1",
+          [id],
+        );
+        canAssign = pending.length === 0;
+      }
       const assignments = mailManager(user)
         ? await m.query<
             {
@@ -205,10 +245,9 @@ export class MailService {
           : outboundEnabled
             ? null
             : 'send_paused',
-        canAssign:
-          !t.assignmentLocked &&
-          mailManager(user) &&
-          user.permissions.includes('mail:thread:assign'),
+        canDeleteMessage:
+          canWrite && user.permissions.includes('mail:message:delete'),
+        canAssign,
         canCreateInquiry:
           canWrite &&
           !!t.ownerId &&
@@ -242,7 +281,7 @@ export class MailService {
       const t = await this.thread(id, user, m, true);
       if (t.ownerId === user.id || mailManager(user))
         await m.query(
-          "UPDATE mail_messages SET is_read=true WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND direction='inbound' AND NOT is_read",
+          "UPDATE mail_messages SET is_read=true WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND direction='inbound' AND deleted_at IS NULL AND NOT is_read",
           [id, messageIds],
         );
       return { id };
@@ -250,12 +289,10 @@ export class MailService {
   }
   owners(user: AuthenticatedUser) {
     requireMail(user, 'mail:thread:assign');
-    if (!mailManager(user)) mailFail('AUTH_FORBIDDEN', '只有主管可分配', 403);
     return this.website.owners(user, 'website');
   }
   async assign(id: string, input: AssignChatDto, user: AuthenticatedUser) {
     requireMail(user, 'mail:thread:assign');
-    if (!mailManager(user)) mailFail('AUTH_FORBIDDEN', '只有主管可分配', 403);
     return this.db.transaction(async (m) => {
       const initial = await this.thread(id, user, m);
       const [owner] = await m.query<{ id: string }[]>(
@@ -353,7 +390,7 @@ export class MailService {
     >(
       `SELECT a.object_key AS key,a.file_name AS name,a.size_bytes::float8 AS size
        FROM mail_attachments a JOIN mail_messages m ON m.id=a.message_id
-       WHERE m.thread_id=$1 AND a.id=$2 AND a.removed_at IS NULL
+       WHERE m.thread_id=$1 AND m.deleted_at IS NULL AND a.id=$2 AND a.removed_at IS NULL
          AND (m.state IN ('received','sent') OR ($4 AND m.actor_id=$3))`,
       [id, file, user.id, allowOwnDraft],
     );

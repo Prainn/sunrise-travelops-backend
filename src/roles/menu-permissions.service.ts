@@ -1,3 +1,4 @@
+import { accessNavigation } from './identity-access';
 import { isHeadquartersBoss } from '../auth/account-access';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -44,7 +45,7 @@ export class MenuPermissionsService {
   private assertRoot(actor: AuthenticatedUser, permission: string) {
     if (
       actor.scope !== 'headquarters' ||
-      !actor.roles.includes('ROOT') ||
+      (!actor.roles.includes('ROOT') && !isHeadquartersBoss(actor)) ||
       !actor.permissions.includes(permission)
     )
       throw new BusinessException({
@@ -84,34 +85,19 @@ export class MenuPermissionsService {
   }
 
   navigation(actor: AuthenticatedUser) {
-    const root =
-      !isHeadquartersBoss(actor) &&
-      actor.scope === 'headquarters' &&
-      actor.roles.includes('ROOT');
-    return {
-      groups: MENU_GROUPS.map((group) => ({
-        ...group,
-        children: group.children.filter(
-          (item) =>
-            item.scopes.includes(actor.scope) &&
-            (item.menuKey !== 'business-groups' ||
-              actor.scope === 'headquarters' ||
-              actor.roles.includes('BUSINESS_MANAGER')) &&
-            (root || actor.menuKeys.includes(item.menuKey)) &&
-            item.permissions.some((permission) =>
-              actor.permissions.includes(permission),
-            ),
-        ),
-      })).filter((group) => group.children.length > 0),
-    };
+    return { groups: actor.navigation ?? accessNavigation(actor).groups };
   }
 
-  async snapshot(scope: LoginScope, roles: string[]): Promise<string[]> {
+  async snapshot(
+    scope: LoginScope,
+    roles: string[],
+    manager = this.db.manager,
+  ): Promise<string[]> {
     const allowed = allowedMenuKeys(scope, roles);
     const boss = isHeadquartersBoss({ scope, roles });
     if (scope === 'headquarters' && !boss && roles.includes('ROOT'))
       return allowed;
-    const rows = await this.db.query<
+    const rows = await manager.query<
       Array<{ code: string; version: number; menuKeys: string[] }>
     >(
       'SELECT r.code,c.version,c.menu_keys AS "menuKeys" FROM role_menu_configs c JOIN roles r ON r.id=c.role_id WHERE r.code=ANY($1::text[]) AND r.is_enabled=true',

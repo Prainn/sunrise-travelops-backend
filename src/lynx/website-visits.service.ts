@@ -96,6 +96,7 @@ export class WebsiteVisitsService {
   }
   async confirm(id: string, user: AuthenticatedUser) {
     this.access(user);
+    this.access(user, 'website:visit:confirm');
     await this.source.row(id);
     await this.db.query(
       'INSERT INTO website_visit_confirmations(visit_id) VALUES($1) ON CONFLICT (visit_id) DO NOTHING',

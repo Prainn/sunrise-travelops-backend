@@ -214,7 +214,7 @@ export class InquiriesController {
     return moneyResponse(await this.service.itineraries(id, actor));
   }
   @Post(':id/itineraries')
-  @Permissions('itinerary:create')
+  @Permissions('itinerary:create', 'inquiry:update')
   async createPlan(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() input: ItineraryInput,
@@ -288,7 +288,7 @@ export class ItinerariesController {
     return moneyResponse(await this.service.previewQuote(id, input, actor));
   }
   @Post(':id/copy')
-  @Permissions('itinerary:create')
+  @Permissions('itinerary:create', 'inquiry:update')
   async copy(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() input: CopyItineraryDto,
