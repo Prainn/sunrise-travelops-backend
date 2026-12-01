@@ -1,3 +1,4 @@
+import { ReviewModule } from './ai-review/review.module';
 import { MailModule } from './mail/mail.module';
 import { WhatsappModule } from './whatsapp/whatsapp.module';
 import { Module } from '@nestjs/common';
@@ -49,6 +50,7 @@ import { InspectionAlertModule } from './inspection-alert/inspection-alert.modul
     WebsiteModule,
     WhatsappModule,
     MailModule,
+    ReviewModule,
     ToursModule,
     LedgersModule,
     DashboardModule,

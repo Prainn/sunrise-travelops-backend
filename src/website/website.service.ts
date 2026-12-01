@@ -2401,6 +2401,35 @@ export class WebsiteService {
     );
     return rows[0]?.snapshot ?? null;
   }
+  async reviewSource(
+    id: string,
+    user: AuthenticatedUser,
+    manager: EntityManager,
+    lock: boolean,
+  ) {
+    const { inquiry, itinerary } = await this.itinerary(
+      id,
+      user,
+      manager,
+      lock,
+    );
+    if (inquiry.businessUnit !== 'website')
+      fail('NOT_FOUND', '独立站行程不存在', 404);
+    if (lock)
+      await manager.query(
+        "SELECT id FROM website_config_current WHERE business_unit='website' FOR SHARE",
+      );
+    const preview =
+      itinerary.status === 'draft'
+        ? await this.previewData(manager, inquiry, itinerary)
+        : await this.frozen(manager, id);
+    const config = await this.config(
+      manager,
+      'website',
+      itinerary.configVersion,
+    );
+    return { inquiry, itinerary, preview, config };
+  }
   async preview(id: string, user: AuthenticatedUser) {
     const { inquiry, itinerary } = await this.itinerary(id, user);
     if (itinerary.status === 'quoted') {

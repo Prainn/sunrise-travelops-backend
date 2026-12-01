@@ -13,7 +13,10 @@ export interface InquiryDocumentFile {
   buffer: Buffer;
 }
 
-export async function parseInquiryDocument(file?: InquiryDocumentFile) {
+export async function parseInquiryDocument(
+  file?: InquiryDocumentFile,
+  maxBytes = 2 * 1024 * 1024,
+) {
   if (!file || !/\.(docx?|pdf)$/i.test(file.originalname)) {
     throw new BusinessException({
       code: ErrorCode.INQUIRY_DOCUMENT_INVALID_FORMAT,
@@ -22,10 +25,10 @@ export async function parseInquiryDocument(file?: InquiryDocumentFile) {
     });
   }
   const isPdf = /\.pdf$/i.test(file.originalname);
-  if (file.buffer.length > 2 * 1024 * 1024) {
+  if (file.buffer.length > maxBytes) {
     throw new BusinessException({
       code: ErrorCode.INQUIRY_DOCUMENT_TOO_LARGE,
-      message: '文档不能超过 2 MiB',
+      message: `文档不能超过 ${maxBytes / (1024 * 1024)} MiB`,
       status: HttpStatus.PAYLOAD_TOO_LARGE,
     });
   }
