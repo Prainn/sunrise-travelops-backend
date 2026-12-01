@@ -12,6 +12,7 @@ import type {
   WebsiteConfig,
   WebsitePreview,
 } from '../src/website/website.types';
+import type { UsageSummary } from '../src/ai-review/review-usage-summary';
 const h = new IsolationHarness({}, { aiReview: true });
 type Frame = {
   type: string;
@@ -63,6 +64,18 @@ async function main() {
     manager = await h.actor('website', 'BUSINESS_MANAGER'),
     owner = await h.actor('website'),
     other = await h.actor('website');
+  const summaryPath = '/website/ai-reviews/usage-summary';
+  const emptySummary = {
+    recordCount: 0,
+    totalTokens: 0,
+    estimatedCost: 0,
+    currency: 'CNY',
+    unknownTokenRecords: 0,
+    unknownCostRecords: 0,
+    repricedUsdRecords: 0,
+  };
+  assert.deepEqual(await h.call(manager, 'GET', summaryPath), emptySummary);
+  await h.call(owner, 'GET', summaryPath, undefined, 403, 'AUTH_FORBIDDEN');
   const settings = '/website/ai-reviews/settings';
   const s = await h.call<{
     version: number;
@@ -499,6 +512,55 @@ async function main() {
       2,
     );
     assert.equal(reviews, 2);
+    const summary = () => h.call<UsageSummary>(mango, 'GET', summaryPath);
+    assert.equal((await summary()).totalTokens, 236);
+    // One completed CNY review and one failed, billable USD review.
+    await h.db.query('UPDATE website_ai_reviews SET usage = $1 WHERE id = $2', [
+      { total: 4, currency: 'CNY', estimatedCost: 0.123456789 },
+      r.id,
+    ]);
+    await h.db.query(
+      "UPDATE website_ai_reviews SET model='deepseek-v4-pro', usage = $1 WHERE id = $2",
+      [
+        {
+          total: 150,
+          cacheHit: 50,
+          cacheMiss: 80,
+          output: 20,
+          currency: 'USD',
+          estimatedCost: 0.000187,
+          unitRatesPerMillion: [0.044, 1.32, 3.96],
+        },
+        stopped.id,
+      ],
+    );
+    assert.deepEqual(await summary(), {
+      ...emptySummary,
+      recordCount: 2,
+      totalTokens: 154,
+      estimatedCost: 0.124731789,
+      repricedUsdRecords: 1,
+    });
+    await h.db.query(
+      "UPDATE website_ai_reviews SET usage = usage - 'cacheHit' WHERE id=$1",
+      [stopped.id],
+    );
+    assert.deepEqual(await summary(), {
+      ...emptySummary,
+      recordCount: 2,
+      totalTokens: 154,
+      estimatedCost: 0.123456789,
+      unknownCostRecords: 1,
+    });
+    await h.db.query('UPDATE website_ai_reviews SET usage = NULL');
+    assert.deepEqual(await summary(), {
+      ...emptySummary,
+      recordCount: 2,
+      totalTokens: null,
+      estimatedCost: null,
+      unknownCostRecords: 2,
+      unknownTokenRecords: 2,
+    });
     console.log('AI review migration and HTTP checks passed:', h.requests);
   } finally {
     release();

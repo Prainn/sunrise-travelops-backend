@@ -51,6 +51,11 @@ export class ReviewController {
   list(@Query() q: ReviewListDto, @CurrentUser() u: AuthenticatedUser) {
     return this.reviews.list(q, u);
   }
+  @Get('ai-reviews/usage-summary')
+  @Permissions('website:ai-review:list')
+  usageSummary(@CurrentUser() u: AuthenticatedUser) {
+    return this.reviews.usageSummary(u);
+  }
   @Get('ai-reviews/:id')
   @Permissions('website:ai-review:list')
   record(
