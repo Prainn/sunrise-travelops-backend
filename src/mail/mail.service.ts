@@ -1,3 +1,10 @@
+import {
+  BusinessCandidateQuery,
+  LinkBusinessDto,
+  businessCandidates,
+  linkActions,
+  linkBusiness,
+} from '../website/inbox-business-links';
 import { canCreateLinkedWebsiteLedger } from '../ledgers/ledger-access';
 import { assertMailAssignable, recordMailAssignment } from './mail.assignment';
 import { Injectable } from '@nestjs/common';
@@ -168,6 +175,32 @@ export class MailService {
     if (!msg) mailFail('NOT_FOUND', '所选来信不在此会话中', 404);
     return msg;
   }
+  async businessCandidates(
+    id: string,
+    q: BusinessCandidateQuery,
+    user: AuthenticatedUser,
+  ) {
+    return businessCandidates(
+      'mail',
+      await this.thread(id, user),
+      q,
+      user,
+      this.db.manager,
+    );
+  }
+  async linkBusiness(
+    id: string,
+    input: LinkBusinessDto,
+    user: AuthenticatedUser,
+  ) {
+    return linkBusiness(
+      this.db,
+      'mail',
+      (m, lock) => this.thread(id, user, m, lock),
+      input,
+      user,
+    );
+  }
   async detail(id: string, user: AuthenticatedUser) {
     return this.db.transaction(async (m) => {
       const t = await this.thread(id, user, m);
@@ -230,6 +263,7 @@ export class MailService {
         messages: orderMailReadingHistory(messages),
         assignments,
         ledger: ledger ?? null,
+        ...linkActions('mail', t, user, !!ledger),
         canUpdateCustomer:
           canWrite && user.permissions.includes('mail:thread:update'),
         canCreateLedger:
