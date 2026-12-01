@@ -1,0 +1,351 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { IsolationHarness } from './business-isolation.harness';
+import { WEBSITE_PRICE_CATEGORIES } from '../src/website/website-price';
+import { saveWebsiteDetails } from '../src/website/website.persistence';
+import type {
+  WebsiteConfig,
+  WebsitePreview,
+} from '../src/website/website.types';
+const h = new IsolationHarness({}, { aiReview: true });
+async function main() {
+  const thread = randomUUID();
+  await h.start({
+    from: 1796256036000,
+    seed: async () => {
+      await h.db.query(
+        "INSERT INTO mail_threads(id,mailbox,subject,customer_email,has_inbound,last_at) VALUES($1,'biz@lynxtour.cn','Existing','client@example.test',true,now())",
+        [thread],
+      );
+    },
+  });
+  assert.equal((await h.db.runMigrations()).length, 0);
+  const mango = await h.actor('headquarters', 'ROOT', null, undefined, 'mango'),
+    manager = await h.actor('website', 'BUSINESS_MANAGER'),
+    owner = await h.actor('website'),
+    other = await h.actor('website');
+  const settings = '/website/ai-reviews/settings';
+  const s = await h.call<{
+    version: number;
+    enabled: boolean;
+    prompt: string;
+    model: string;
+    canManage: boolean;
+  }>(manager, 'GET', settings);
+  assert(!s.enabled && !s.canManage && s.prompt.includes('逐晚住宿'));
+  const cfg = {
+    version: s.version,
+    prompt: s.prompt,
+    model: s.model,
+    enabled: true,
+    apiKey: 'isolated-fixture',
+  };
+  await h.call(manager, 'PUT', settings, cfg, 403, 'AUTH_FORBIDDEN');
+  await h.call(other, 'GET', settings, undefined, 403, 'AUTH_FORBIDDEN');
+  const realFetch = global.fetch;
+  let reviews = 0;
+  let release: () => void = () => {};
+  const waiting = new Promise<void>((r) => {
+    release = r;
+  });
+  global.fetch = async (url, init) => {
+    if (url !== 'https://api.deepseek.com/chat/completions')
+      return realFetch(url, init);
+    assert(typeof init?.body === 'string');
+    const req = JSON.parse(init.body) as {
+      messages: { content: string }[];
+      response_format?: unknown;
+    };
+    const probe = !req.response_format;
+    if (!probe) {
+      reviews++;
+      assert(req.messages[1].content.includes('请安排双床'));
+      assert(!req.messages[1].content.includes('client@example.test'));
+      await waiting;
+    }
+    return Response.json({
+      choices: [
+        {
+          finish_reason: reviews > 1 && !probe ? 'length' : 'stop',
+          message: {
+            content: probe
+              ? 'OK'
+              : JSON.stringify({
+                  summary: '双床',
+                  coverage: '已查邮件',
+                  severe: [],
+                  medium: [],
+                  minor: [],
+                  warningNotes: ['D1 同一景点出现两次，建议核实安排。'],
+                }),
+          },
+        },
+      ],
+      usage: {
+        prompt_tokens: 110,
+        completion_tokens: 8,
+        total_tokens: 118,
+        prompt_cache_hit_tokens: 10,
+        prompt_cache_miss_tokens: 100,
+      },
+    });
+  };
+  try {
+    const probe = await h.call<{ ok: boolean; matchesSaved: boolean }>(
+      mango,
+      'POST',
+      '/website/ai-reviews/check-key',
+      { apiKey: cfg.apiKey, model: s.model },
+    );
+    assert(probe.ok && !probe.matchesSaved);
+    const saved = await h.call<{
+      version: number;
+      lastCheck: { matchesSaved: boolean };
+    }>(mango, 'PUT', settings, cfg);
+    assert(saved.lastCheck.matchesSaved);
+    assert(!JSON.stringify(saved).includes(cfg.apiKey));
+    const [{ id: countryItemId }] = await h.db.query<{ id: string }[]>(
+      "INSERT INTO system_business_dictionary_items(type_id,code,name,english_name) SELECT id,'ISO','隔离','Isolation' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id",
+    );
+    const inquiry = await h.call(
+      owner,
+      'POST',
+      '/website/inquiries',
+      {
+        countryItemId,
+        customerName: '隔离样例',
+        requirements: '轻松',
+        plannedDays: 1,
+      },
+      201,
+    );
+    const city = randomUUID(),
+      plan = randomUUID();
+    const [{ config }] = await h.db.query<{ config: WebsiteConfig }[]>(
+      "SELECT v.config FROM website_config_versions v JOIN website_config_current c ON c.version=v.version WHERE c.business_unit='website'",
+    );
+    config.cities = [
+      {
+        id: city,
+        status: 'enabled',
+        nameZh: '昆明',
+        nameEn: 'Kunming',
+        resourceId: null,
+      },
+    ];
+    for (const code of [
+      'peak-season',
+      'hotel-substitution',
+      'no-shopping',
+      'optional-not-included',
+      'included-service',
+    ])
+      if (!config.templates.some((t) => t.code === code))
+        config.templates.push({
+          id: randomUUID(),
+          name: code,
+          code,
+          status: 'enabled',
+          zh: '条款',
+          en: 'Terms',
+        });
+    await h.db.query(
+      'UPDATE website_config_versions SET config=$1 WHERE version=$2',
+      [JSON.stringify(config), config.version],
+    );
+    await h.db.query(
+      "INSERT INTO website_itineraries(id,inquiry_id,code,title,duration,config_version,business_unit,pax) VALUES($1,$2,'WIT-AI','独立站行程',1,$3,'website',2)",
+      [plan, inquiry.id, config.version],
+    );
+    const day = {
+      id: randomUUID(),
+      dayNumber: 1,
+      departCityId: city,
+      endCityId: city,
+      overnightCityId: null,
+      guideLanguage: '',
+      items: [1, 2].map(() => ({
+        id: randomUUID(),
+        attractionId: null,
+        nameZh: '公园',
+        nameEn: 'Park',
+        descriptionZh: '游览公园',
+        descriptionEn: 'Visit the park',
+        appears: true,
+        feeState: 'INCLUDED' as const,
+      })),
+      legs: [],
+      meals: [],
+      hotels: [],
+      services: [],
+    };
+    await saveWebsiteDetails(h.db.manager, plan, [day], []);
+    const endpoint = '/website/itineraries/' + plan + '/ai-review';
+    const state = () =>
+      h.call<{
+        eligible: boolean;
+        reasons: string[];
+        warnings: { code: string }[];
+        version: number;
+        inquiryVersion: number;
+      }>(owner, 'GET', endpoint);
+    const a = await state();
+    assert(a.reasons.some((r) => r.includes('未关联')));
+    assert(a.reasons.some((r) => r.includes('校验')));
+    await h.db.query(
+      'UPDATE mail_threads SET inquiry_id=$1,owner_id=$2 WHERE id=$3',
+      [inquiry.id, owner.id, thread],
+    );
+    await h.db.query(
+      `INSERT INTO mail_messages(thread_id,direction,state,subject,sender,body) VALUES($1,'inbound','received','Existing','{"email":"client@example.test"}','请安排双床 client@example.test')`,
+      [thread],
+    );
+    const dto = {
+      version: a.version,
+      inquiryVersion: a.inquiryVersion,
+      requestId: randomUUID(),
+      acknowledgedWarnings: [] as string[],
+    };
+    await h.call(owner, 'POST', endpoint, dto, 409, 'CONFLICT');
+    assert.equal(reviews, 0);
+    await saveWebsiteDetails(
+      h.db.manager,
+      plan,
+      [day],
+      [
+        {
+          vehicleType: null,
+          hotelTier: null,
+          unitPrice: '100.00',
+          priceComponents: WEBSITE_PRICE_CATEGORIES.map((category) => ({
+            category,
+            unitPrice: category === 'attraction' ? '100' : null,
+            showInPdf: false,
+          })),
+        },
+      ],
+    );
+    const preview = await h.call<WebsitePreview>(
+      owner,
+      'GET',
+      '/website/itineraries/' + plan + '/preview',
+    );
+    assert.deepEqual(
+      preview.issues.filter((i) => i.severity === 'ERROR'),
+      [],
+    );
+    const ready = await state();
+    assert(ready.eligible);
+    assert(ready.warnings.some((w) => w.code === 'VAL-W01'));
+    await h.call(
+      owner,
+      'POST',
+      endpoint,
+      { ...dto, acknowledgedWarnings: ['wrong'] },
+      400,
+      'PDF_NOT_READY',
+    );
+    dto.acknowledgedWarnings = [...new Set(ready.warnings.map((w) => w.code))];
+    const [r, dupe] = await Promise.all([
+      h.call(owner, 'POST', endpoint, dto, 202),
+      h.call(owner, 'POST', endpoint, { ...dto, requestId: randomUUID() }, 202),
+    ]);
+    assert.equal(r.id, dupe.id);
+    const detail = '/website/ai-reviews/' + r.id;
+    await h.call(
+      other,
+      'GET',
+      '/website/itinerary-ai-reviews/' + r.id,
+      undefined,
+      404,
+      'INQUIRY_NOT_FOUND',
+    );
+    release();
+    let record:
+      | {
+          status: string;
+          usage: { total: number };
+          model: string;
+          report: { summary: string };
+          failure?: string;
+        }
+      | undefined;
+    for (let i = 0; i < 80; i++) {
+      record = await h.call(manager, 'GET', detail);
+      if (record?.status !== 'running') break;
+      await delay(50);
+    }
+    assert.equal(record?.status, 'completed', record?.failure);
+    assert.equal(record.usage.total, 118);
+    assert.equal(record.report.summary, '双床');
+    assert.equal(reviews, 1);
+    const again = await h.call(owner, 'POST', endpoint, dto, 202);
+    assert.equal(again.id, r.id);
+    const stopped = await h.call(
+      owner,
+      'POST',
+      endpoint,
+      { ...dto, requestId: randomUUID() },
+      202,
+    );
+    let failure:
+      | { status: string; steps: { state: string }[]; usage: { total: number } }
+      | undefined;
+    for (let i = 0; i < 80; i++) {
+      failure = await h.call(
+        manager,
+        'GET',
+        '/website/ai-reviews/' + stopped.id,
+      );
+      if (failure?.status !== 'running') break;
+      await delay(50);
+    }
+    assert.equal(failure?.status, 'failed');
+    assert.equal(failure.usage.total, 118);
+    assert(failure.steps.some((s) => s.state === 'failed'));
+
+    await h.call(mango, 'PUT', settings, {
+      ...cfg,
+      version: saved.version,
+      enabled: false,
+      prompt: '新版审查规则',
+      model: 'deepseek-v4-pro',
+    });
+    const old = await h.call<{ prompt: string; model: string }>(
+      manager,
+      'GET',
+      detail,
+    );
+    assert.equal(old.prompt, s.prompt);
+    assert.equal(old.model, s.model);
+    assert.equal(
+      (
+        await h.call<{ total: number }>(
+          manager,
+          'GET',
+          '/website/ai-reviews?status=completed&ownerId=' + owner.id,
+        )
+      ).total,
+      1,
+    );
+    await h.call(
+      owner,
+      'POST',
+      endpoint,
+      { ...dto, requestId: randomUUID() },
+      409,
+      'CONFLICT',
+    );
+    console.log('AI review migration and HTTP checks passed:', h.requests);
+  } finally {
+    release();
+    global.fetch = realFetch;
+  }
+}
+void main()
+  .finally(() => h.close())
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });

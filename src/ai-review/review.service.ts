@@ -1,0 +1,322 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { DataSource, EntityManager } from 'typeorm';
+import type { AuthenticatedUser } from '../auth/auth.types';
+import { chatFail } from '../whatsapp/whatsapp.policy';
+import { WebsiteService } from '../website/website.service';
+import {
+  DeepSeek,
+  formatInstruction,
+  parseReport,
+  ReviewFailure,
+} from './deepseek';
+import { ReviewListDto, StartReviewDto } from './review.dto';
+import {
+  Material,
+  planMaterial,
+  ReviewMaterials,
+  scrub,
+} from './review-materials';
+import { ReviewSettings } from './review-settings.service';
+
+const columns = `r.id,r.itinerary_id AS "itineraryId",r.inquiry_id AS "inquiryId",r.inquiry_code AS "inquiryCode",r.version,r.inquiry_version AS "inquiryVersion",r.itinerary_title AS title,r.owner_id AS "ownerId",r.owner_name AS "ownerName",r.actor_name AS "actorName",r.actor_id AS "actorId",r.status,r.model,r.prompt_version AS "promptVersion",r.usage,r.failure,r.created_at AS "createdAt",r.updated_at AS "updatedAt",jsonb_build_object('severe',jsonb_array_length(r.report->'severe'),'medium',jsonb_array_length(r.report->'medium'),'minor',jsonb_array_length(r.report->'minor')) AS counts`;
+type ReviewRow = {
+  id: string;
+  inquiryId: string;
+  itineraryId: string;
+  materials: Material[];
+  steps: { title: string; state: string; note: string | null }[];
+  status: string;
+};
+type Context = Awaited<ReturnType<ReviewService['context']>>;
+const stages = [
+  '读取行程和双语报价',
+  '整理客户沟通与附件',
+  '核对人工确认警告与相关资源',
+  'AI 审查客户要求、行程与金额',
+  '整理审查建议',
+];
+function steps(current: number, notes: string[]) {
+  return stages.map((title, i) => ({
+    title,
+    state: i < current ? 'done' : i === current ? 'running' : 'pending',
+    note: notes[i] ?? null,
+  }));
+}
+@Injectable()
+export class ReviewService {
+  private readonly logger = new Logger(ReviewService.name);
+  constructor(
+    private readonly db: DataSource,
+    private readonly website: WebsiteService,
+    private readonly materials: ReviewMaterials,
+    private readonly settings: ReviewSettings,
+    private readonly provider: DeepSeek,
+  ) {}
+  private async expire(m: EntityManager) {
+    await m.query(
+      "UPDATE website_ai_reviews SET status='failed',failure='审查任务已中断，请手动重新审查',updated_at=now() WHERE status='running' AND updated_at<now()-interval '6 minutes'",
+    );
+  }
+  async context(
+    id: string,
+    user: AuthenticatedUser,
+    m: EntityManager,
+    lock: boolean,
+  ) {
+    const source = await this.website.reviewSource(id, user, m, lock);
+    const settings = await this.settings.current(m, lock ? 'share' : '');
+    const links = await this.materials.links(source.inquiry.id, user, m);
+    const { inquiry, itinerary, preview } = source;
+    const warnings =
+        preview?.issues.filter((i) => i.severity === 'WARNING') ?? [],
+      errors = preview?.issues.filter((i) => i.severity === 'ERROR') ?? [];
+    const reasons: string[] = [];
+    if (!user.permissions.includes('website:itinerary:update'))
+      reasons.push('无行程操作权限');
+    if (
+      itinerary.status !== 'draft' ||
+      inquiry.hasActiveTour ||
+      ['archived', 'lost'].includes(inquiry.status)
+    )
+      reasons.push('行程或询盘已锁定');
+    if (!links.mail.length && !links.whatsapp.length)
+      reasons.push('该询盘未关联可查看的 WhatsApp 或邮件，无法发起 AI 审查');
+    if (!settings.enabled) reasons.push('AI 审查已停用');
+    if (!settings.encrypted_key) reasons.push('未配置 DeepSeek API Key');
+    if (!preview || errors.length) reasons.push('当前版本未通过全部行程校验');
+    return { source, settings, links, warnings, reasons };
+  }
+  async availability(id: string, user: AuthenticatedUser) {
+    await this.expire(this.db.manager);
+    const ctx = await this.context(id, user, this.db.manager, false);
+    const records = await this.db.query<{ id: string; status: string }[]>(
+      'SELECT id,status FROM website_ai_reviews WHERE itinerary_id=$1 ORDER BY created_at DESC LIMIT 1',
+      [id],
+    );
+    return {
+      version: ctx.source.itinerary.version,
+      inquiryVersion: ctx.source.inquiry.version,
+      eligible: !ctx.reasons.length,
+      reasons: ctx.reasons,
+      warnings: ctx.warnings,
+      channels: {
+        mail: ctx.links.mail.length,
+        whatsapp: ctx.links.whatsapp.length,
+      },
+      latest: records[0] ?? null,
+    };
+  }
+  async start(id: string, input: StartReviewDto, user: AuthenticatedUser) {
+    const job = await this.db.transaction(async (m) => {
+      const ctx = await this.context(id, user, m, true);
+      const { source, settings, warnings, reasons } = ctx;
+      await this.expire(m);
+      const [prior] = await m.query<{ id: string; itinerary_id: string }[]>(
+        'SELECT r.id,r.itinerary_id FROM website_ai_requests k JOIN website_ai_reviews r ON r.id=k.review_id WHERE k.actor_id=$1 AND k.request_id=$2',
+        [user.id, input.requestId],
+      );
+      if (prior) {
+        if (prior.itinerary_id !== id)
+          chatFail('CONFLICT', '请求编号已用于其他行程', 409);
+        return { id: prior.id };
+      }
+      if (reasons.length) chatFail('CONFLICT', reasons.join('；'), 409);
+      if (
+        source.itinerary.version !== input.version ||
+        source.inquiry.version !== input.inquiryVersion
+      )
+        chatFail('CONFLICT', '行程或询盘已更新，请重新校验', 409);
+      if (
+        JSON.stringify([...new Set(warnings.map((w) => w.code))].sort()) !==
+        JSON.stringify([...input.acknowledgedWarnings].sort())
+      )
+        chatFail('PDF_NOT_READY', '请逐项确认本版本的全部警告', 400);
+      const [active] = await m.query<{ id: string }[]>(
+        "SELECT id FROM website_ai_reviews WHERE itinerary_id=$1 AND status='running'",
+        [id],
+      );
+      const remember = (reviewId: string) =>
+        m.query(
+          'INSERT INTO website_ai_requests(actor_id,request_id,review_id) VALUES($1,$2,$3)',
+          [user.id, input.requestId, reviewId],
+        );
+      if (active) {
+        await remember(active.id);
+        return { id: active.id };
+      }
+      const notes = [source.itinerary.duration + ' 个服务日，已取得中英文报价'];
+      const [row] = await m.query<{ id: string }[]>(
+        `INSERT INTO website_ai_reviews(itinerary_id,inquiry_id,version,inquiry_version,inquiry_code,itinerary_title,owner_id,owner_name,actor_id,actor_name,model,prompt_version,status,steps,warnings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'running',$13,$14) RETURNING id`,
+        [
+          id,
+          source.inquiry.id,
+          input.version,
+          input.inquiryVersion,
+          source.inquiry.code,
+          source.itinerary.title,
+          source.inquiry.ownerId,
+          source.inquiry.owner,
+          user.id,
+          user.nickname,
+          settings.model,
+          settings.prompt_version,
+          JSON.stringify(steps(1, notes)),
+          JSON.stringify(warnings),
+        ],
+      );
+      await remember(row.id);
+      return { id: row.id, ctx, notes };
+    });
+    if (job.ctx && job.notes)
+      void this.run(job.id, job.ctx, job.notes, user).catch(() =>
+        this.logger.error('AI 审查状态写入失败'),
+      );
+    return { id: job.id };
+  }
+  private async run(
+    id: string,
+    ctx: Context,
+    notes: string[],
+    user: AuthenticatedUser,
+  ) {
+    const beat = setInterval(() => {
+      void this.db
+        .query(
+          "UPDATE website_ai_reviews SET updated_at=now() WHERE id=$1 AND status='running'",
+          [id],
+        )
+        .catch(() => this.logger.warn('AI 审查进度更新时间失败'));
+    }, 30000);
+    beat.unref();
+    const update = async (stage: number) => {
+      await this.db.query(
+        "UPDATE website_ai_reviews SET steps=$2,updated_at=now() WHERE id=$1 AND status='running'",
+        [id, JSON.stringify(steps(stage, notes))],
+      );
+    };
+    try {
+      const sources = await this.materials.collect(
+        ctx.links,
+        ctx.source.inquiry.id,
+        user,
+      );
+      notes[1] = `邮件 ${sources.filter((m) => m.channel === 'email' && !m.fileName).length} 条，WhatsApp ${sources.filter((m) => m.channel === 'whatsapp' && !m.fileName).length} 条，附件 ${sources.filter((m) => m.fileName).length} 份；${sources.filter((m) => m.gap).length} 份无法读取`;
+      await this.db.query(
+        "UPDATE website_ai_reviews SET materials=$2 WHERE id=$1 AND status='running'",
+        [id, JSON.stringify(sources)],
+      );
+      await update(2);
+      const plan = planMaterial(ctx.source);
+      notes[2] = `${ctx.warnings.length} 条已确认警告；${plan.resources.attractions.length} 个相关景点、${plan.resources.hotels.length} 家酒店、${plan.resources.routes.length} 条交通路线`;
+      await update(3);
+      const data = JSON.stringify({ plan, sources }, (_key, v: unknown) =>
+        typeof v === 'string' ? scrub(v) : v,
+      );
+      await this.db.query(
+        "UPDATE website_ai_reviews SET plan=$2 WHERE id=$1 AND status='running'",
+        [
+          id,
+          JSON.stringify(plan, (_k, v: unknown) =>
+            typeof v === 'string' ? scrub(v) : v,
+          ),
+        ],
+      );
+      const result = await this.provider.complete(
+        this.settings.key(ctx.settings),
+        ctx.settings.model,
+        ctx.settings.prompt + '\n' + formatInstruction,
+        data,
+      );
+      await this.db.query(
+        "UPDATE website_ai_reviews SET usage=$2 WHERE id=$1 AND status='running'",
+        [id, JSON.stringify(result.usage)],
+      );
+      if (!result.finished)
+        throw new ReviewFailure('模型输出中断，未生成完整报告');
+      notes[3] = '模型已返回审查结果';
+      await update(4);
+      const report = parseReport(result.content, ctx.warnings.length);
+      notes[4] = '报告已保存';
+      await this.db.query(
+        "UPDATE website_ai_reviews SET status='completed',steps=$2,report=$3,updated_at=now() WHERE id=$1 AND status='running'",
+        [id, JSON.stringify(steps(5, notes)), JSON.stringify(report)],
+      );
+    } catch (e) {
+      await this.db.query(
+        "UPDATE website_ai_reviews SET status='failed',failure=$2,updated_at=now() WHERE id=$1 AND status='running'",
+        [
+          id,
+          e instanceof ReviewFailure
+            ? e.message
+            : '审查材料或服务暂不可用，请核对后重试',
+        ],
+      );
+    } finally {
+      clearInterval(beat);
+    }
+  }
+  async list(q: ReviewListDto, u: AuthenticatedUser) {
+    this.settings.assertManager(u);
+    await this.expire(this.db.manager);
+    const params: unknown[] = [],
+      terms = ['TRUE'];
+    const add = (expression: string, value: unknown) =>
+      terms.push(expression + '$' + params.push(value));
+    if (q.keyword) add('r.inquiry_code ILIKE ', '%' + q.keyword + '%');
+    if (q.ownerId) add('r.owner_id=', q.ownerId);
+    if (q.status) add('r.status=', q.status);
+    if (q.from) add('r.created_at>=', q.from);
+    if (q.to) add('r.created_at<', q.to);
+    const where = ' FROM website_ai_reviews r WHERE ' + terms.join(' AND ');
+    const [{ total }] = await this.db.query<{ total: number }[]>(
+      'SELECT count(*)::int AS total' + where,
+      params,
+    );
+    const list = await this.db.query<ReviewRow[]>(
+      'SELECT ' +
+        columns +
+        where +
+        ' ORDER BY r.created_at DESC,r.id LIMIT $' +
+        (params.length + 1) +
+        ' OFFSET $' +
+        (params.length + 2),
+      [...params, q.pageSize, (q.page - 1) * q.pageSize],
+    );
+    return { list, total, page: q.page, pageSize: q.pageSize };
+  }
+  async detail(id: string, u: AuthenticatedUser, management: boolean) {
+    if (management) this.settings.assertManager(u);
+    await this.expire(this.db.manager);
+    const [r] = await this.db.query<ReviewRow[]>(
+      'SELECT ' +
+        columns +
+        ',r.plan,r.report,r.steps,r.materials,r.warnings' +
+        (management ? ',p.prompt' : '') +
+        ' FROM website_ai_reviews r JOIN website_ai_prompts p ON p.version=r.prompt_version WHERE r.id=$1',
+      [id],
+    );
+    if (!r) chatFail('NOT_FOUND', '审查记录不存在', 404);
+    if (!management) {
+      await this.website.detail(r.inquiryId, u);
+      const visible = await this.materials.links(
+        r.inquiryId,
+        u,
+        this.db.manager,
+      );
+      if (
+        r.materials.some(
+          (m) =>
+            !(m.channel === 'email' ? visible.mail : visible.whatsapp).includes(
+              m.threadId,
+            ),
+        )
+      )
+        chatFail('NOT_FOUND', '审查材料不可访问', 404);
+    }
+    if (r.status === 'failed')
+      r.steps = r.steps.map((s) =>
+        s.state === 'running' ? { ...s, state: 'failed' } : s,
+      );
+    return r;
+  }
+}

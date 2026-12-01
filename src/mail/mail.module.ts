@@ -11,6 +11,7 @@ import { MailService } from './mail.service';
 import { MailSync } from './mail.sync';
 @Module({
   imports: [WebsiteModule, MediaModule, FeishuModule],
+  exports: [MailService],
   controllers: [MailController],
   providers: [
     AliMailProvider,

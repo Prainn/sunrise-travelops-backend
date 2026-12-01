@@ -193,6 +193,8 @@ function rolePermissions(
   if (scope === 'headquarters' && selected.includes('ROOT'))
     return [
       ...ROLE_PERMISSIONS.ROOT,
+      'website:ai-review:list',
+      'website:ai-review:manage',
       ...WHATSAPP_PERMISSIONS,
       ...MAIL_PERMISSIONS,
       ...WEBSITE_ROLE_PERMISSIONS.ROOT,
@@ -209,6 +211,9 @@ function rolePermissions(
       ...visitPermissions,
     ];
   return [
+    ...(scope === 'website' && selected.includes('BUSINESS_MANAGER')
+      ? ['website:ai-review:list']
+      : []),
     ...(scope === 'website' &&
     selected.some((role) => ['BUSINESS_MANAGER', 'COORDINATOR'].includes(role))
       ? MAIL_PERMISSIONS.filter((p) => p !== 'mail:thread:assign')
@@ -274,7 +279,11 @@ export function effectiveAccountPermissions(
     return Object.keys(PERMISSION_DEFINITIONS).sort();
   return effectivePermissions(scope, roles, coordinatorDuty).filter(
     (p) =>
-      (!p.startsWith('whatsapp:') && !p.startsWith('mail:')) ||
-      scope === 'website',
+      (!p.startsWith('website:ai-review:') ||
+        (scope === 'website' &&
+          roles.includes('BUSINESS_MANAGER') &&
+          p.endsWith(':list'))) &&
+      ((!p.startsWith('whatsapp:') && !p.startsWith('mail:')) ||
+        scope === 'website'),
   );
 }

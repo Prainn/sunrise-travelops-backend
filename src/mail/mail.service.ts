@@ -398,6 +398,34 @@ export class MailService {
     if (!row.key) mailFail('CONFLICT', '附件正在归档，请稍后再试', 409);
     return { ...row, key: row.key };
   }
+  async reviewAttachment(id: string, file: string, user: AuthenticatedUser) {
+    const { key, name, size } = await this.attachment(id, file, user, false);
+    if (
+      key !== `private/${this.media.environment}/email/${id}/${file}.bin` ||
+      size > 20 * 1024 * 1024
+    )
+      mailFail('CONFLICT', '附件暂不可读取', 409);
+    const { url } = await this.storage.signDocument(key, 'download', name);
+    return {
+      name,
+      bytes: Buffer.from(
+        await new Response(
+          await this.storage.openPrivateObject(key, url, size),
+        ).arrayBuffer(),
+      ),
+    };
+  }
+  async visibleReviewThreads(
+    inquiryId: string,
+    user: AuthenticatedUser,
+    m: EntityManager,
+  ) {
+    const params: unknown[] = [inquiryId];
+    return m.query<{ id: string }[]>(
+      `SELECT t.id FROM mail_threads t WHERE t.inquiry_id=$1 AND ${this.scope(user, params)} ORDER BY t.id`,
+      params,
+    );
+  }
   async download(id: string, file: string, user: AuthenticatedUser) {
     const { key, name } = await this.attachment(id, file, user, true);
     return this.storage.signDocument(key, 'download', name);

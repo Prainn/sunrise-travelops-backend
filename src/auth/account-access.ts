@@ -29,6 +29,8 @@ export function isHeadquartersBusinessAdmin(actor: AccessIdentity): boolean {
 }
 
 export const BOSS_DENIED_PERMISSIONS = [
+  'website:ai-review:list',
+  'website:ai-review:manage',
   'sys:oss:list',
   'sys:oss:create',
   'sys:oss:update',
