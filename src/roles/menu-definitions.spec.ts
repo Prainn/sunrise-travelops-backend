@@ -36,7 +36,7 @@ describe('website configuration menu scope', () => {
       .fn()
       .mockResolvedValue([{ menuKeys: ['website-config', 'inquiries'] }]);
     const menus = new MenuPermissionsService({
-      query,
+      manager: { query },
     } as unknown as DataSource);
     expect(await menus.snapshot('website', ['COORDINATOR'])).toContain(
       'website-config',
@@ -78,7 +78,7 @@ describe('separate direct ledger entries', () => {
     'restricts %s navigation by current business despite stored cross-business grants',
     async (role) => {
       const service = new MenuPermissionsService({
-        query: jest.fn().mockResolvedValue([{ menuKeys: keys }]),
+        manager: { query: jest.fn().mockResolvedValue([{ menuKeys: keys }]) },
       } as unknown as DataSource);
       for (const [scope, key] of [
         ['linxi', 'direct-ledger'],
@@ -109,7 +109,9 @@ describe('separate direct ledger entries', () => {
 
   it('keeps the ledger menus independently configurable and ordered', async () => {
     const service = new MenuPermissionsService({
-      query: jest.fn().mockResolvedValue([{ menuKeys: ['direct-ledger'] }]),
+      manager: {
+        query: jest.fn().mockResolvedValue([{ menuKeys: ['direct-ledger'] }]),
+      },
     } as unknown as DataSource);
     expect(await service.snapshot('website', ['COORDINATOR'])).not.toContain(
       'website-ledger',
@@ -142,6 +144,7 @@ describe('unified WhatsApp inbox', () => {
       [
         'whatsapp:conversation:list',
         'whatsapp:conversation:assign',
+        'whatsapp:integration:list',
         'whatsapp:integration:manage',
       ],
       ['WhatsappInbox', 'WhatsappIntegration'],
@@ -173,7 +176,7 @@ describe('unified WhatsApp inbox', () => {
       .fn()
       .mockResolvedValue([{ menuKeys: ['whatsapp-management'] }]);
     const service = new MenuPermissionsService({
-      query,
+      manager: { query },
     } as unknown as DataSource);
     expect(await service.snapshot('website', ['BUSINESS_MANAGER'])).toEqual([]);
     query.mockResolvedValue([
