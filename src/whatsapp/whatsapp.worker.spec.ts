@@ -24,7 +24,7 @@ const root: AuthenticatedUser = {
   deptName: '',
   roles: ['ROOT'],
   menuKeys: [],
-  permissions: ['whatsapp:integration:manage'],
+  permissions: ['whatsapp:integration:list'],
 };
 describe('WhatsApp current-process worker diagnostics', () => {
   let service: WhatsappService;
