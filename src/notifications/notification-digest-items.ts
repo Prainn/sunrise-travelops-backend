@@ -1,9 +1,8 @@
 import { EntityManager } from 'typeorm';
 import type { LoginScope } from '../users/user-identity.entity';
-import { eligibleWhatsappRecipient } from '../whatsapp/whatsapp-notifications';
+import { notificationAccess } from './identity-notifications';
 import { unreadWhatsappMessageSql } from '../whatsapp/whatsapp-unread';
 import {
-  eligibleLedgerRecipient,
   LedgerReminderRow,
   reminderKind,
 } from '../ledgers/ledger-notifications.service';
@@ -105,7 +104,8 @@ export async function digestParts(
       if (
         !identities.some(
           (i) =>
-            i.scope === 'website' && eligibleWhatsappRecipient(i, row.owner_id),
+            i.scope === 'website' &&
+            eligibleWebsiteNotificationRecipient(i, row.owner_id, row.type),
         )
       )
         continue;
@@ -122,7 +122,7 @@ export async function digestParts(
     identities.some(
       (i) =>
         i.scope === 'website' &&
-        eligibleWebsiteNotificationRecipient(i, null, 'mail:thread:list'),
+        eligibleWebsiteNotificationRecipient(i, null, 'mail_unassigned'),
     )
   ) {
     const rows = await manager.query<{ id: string }[]>(
@@ -149,7 +149,7 @@ export async function digestParts(
             eligibleWebsiteNotificationRecipient(
               i,
               row.recipient_id,
-              'mail:thread:list',
+              'mail_assignment',
             ),
         )
       )
@@ -181,7 +181,11 @@ export async function digestParts(
             i.id === row.recipient &&
             i.scope === row.businessUnit &&
             !i.superuser &&
-            eligibleLedgerRecipient(row.businessUnit, row.kind, i.roles),
+            notificationAccess(
+              `${row.businessUnit}_ledger_${row.kind}`,
+              i.scope,
+              i,
+            ).effective,
         )
       )
         add(row.job);
@@ -205,7 +209,7 @@ export async function digestParts(
           (i) =>
             i.id === row.owner_id &&
             i.scope === row.business_unit &&
-            i.roles.includes('COORDINATOR'),
+            notificationAccess('inquiry_follow_up', i.scope, i).effective,
         )
       )
         add(row.id);

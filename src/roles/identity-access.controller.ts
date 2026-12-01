@@ -1,3 +1,4 @@
+import { identityNotificationItems } from '../notifications/identity-notifications';
 import {
   Body,
   Controller,
@@ -97,7 +98,14 @@ export class IdentityAccessController {
       inherited: permissions.includes(key),
       effective: effective.permissions.includes(key),
     }));
-    const keys = new Set([...pages, ...actions].map((entry) => entry.key));
+    const notifications = identityNotificationItems(identity.scope, {
+      roles,
+      username: identity.username,
+      settings,
+    });
+    const keys = new Set(
+      [...pages, ...actions, ...notifications].map((entry) => entry.key),
+    );
     const visibleSettings = Object.fromEntries(
       Object.entries(expandInquirySettings(settings)).filter(([key]) =>
         keys.has(key),
@@ -108,6 +116,7 @@ export class IdentityAccessController {
       settings: visibleSettings,
       pages,
       actions,
+      notifications,
     };
   }
 
@@ -146,7 +155,9 @@ export class IdentityAccessController {
           message: '权限设置已更新，请重新打开',
         });
       const keys = new Set(
-        [...before.pages, ...before.actions].map((row) => row.key),
+        [...before.pages, ...before.actions, ...before.notifications].map(
+          (row) => row.key,
+        ),
       );
       if (
         Object.entries(input.settings).some(

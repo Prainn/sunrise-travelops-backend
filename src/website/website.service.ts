@@ -935,7 +935,7 @@ export class WebsiteService {
       const [source] = await this.db.query<
         { threadId: string; messageId: string; mailbox: string }[]
       >(
-        'SELECT id AS "threadId",source_message_id AS "messageId",mailbox FROM mail_threads WHERE inquiry_id=$1',
+        'SELECT id AS "threadId",source_message_id AS "messageId",mailbox FROM mail_threads t WHERE inquiry_id=$1 AND EXISTS(SELECT 1 FROM mail_messages m WHERE m.id=t.source_message_id AND m.deleted_at IS NULL)',
         [id],
       );
       return { ...inquiry, mailSource: source ?? null };

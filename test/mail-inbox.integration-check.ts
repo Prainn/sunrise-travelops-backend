@@ -964,9 +964,11 @@ async function main() {
       );
     assert.equal((await secondPage(mgr)).total, 0);
     await h.db.query(
-      `INSERT INTO mail_threads(mailbox,subject,customer_email,last_at,has_inbound,owner_id)
+      `WITH threads AS (INSERT INTO mail_threads(mailbox,subject,customer_email,last_at,has_inbound,owner_id)
        VALUES ($1,'Same subject','client@example.test',now(),true,$2),
-              ($1,'Same subject','client@example.test',now(),true,NULL)`,
+              ($1,'Same subject','client@example.test',now(),true,NULL) RETURNING id)
+       INSERT INTO mail_messages(thread_id,direction,state,subject,sender)
+       SELECT id,'inbound','received','Same subject','{"email":"client@example.test"}' FROM threads`,
       [secondMailbox, alice.id],
     );
     const first = await secondPage(mgr);

@@ -108,6 +108,7 @@ export const PERMISSION_DEFINITIONS: Record<string, string> = {
   'mail:thread:list': '查看邮件会话',
   'mail:thread:update': '维护邮件客户资料',
   'mail:thread:assign': '分配与改派邮件',
+  'mail:message:delete': '删除系统内邮件',
   'mail:message:send': '回复邮件',
   'mail:inquiry:create': '从邮件创建询盘',
   'whatsapp:conversation:list': '查看WhatsApp会话',

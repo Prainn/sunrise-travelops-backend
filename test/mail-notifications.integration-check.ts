@@ -273,6 +273,72 @@ async function main() {
   await worker.drain();
   assert.equal((await deliveries(uncertain.threadId))[0].status, 'unknown');
   assert.equal(sends.length, attempts);
+  // Manage a separate identity through the real settings API, then recheck queued jobs.
+  failure = null;
+  const personal = await h.actor('website', 'BUSINESS_MANAGER');
+  const openId = 'ou_personal_mail';
+  await h.db.query('UPDATE users SET feishu_open_id=$2 WHERE id=$1', [
+    personal.id,
+    openId,
+  ]);
+  const accessPath = '/system/identity-access/' + personal.identityId;
+  const key = 'notification:mail_unassigned';
+  const readAccess = () =>
+    h.call<{
+      version: number;
+      settings: Record<string, boolean>;
+      notifications: { key: string; inherited: boolean; effective: boolean }[];
+    }>(root, 'GET', accessPath);
+  const changeNotice = async (value?: boolean) => {
+    const { version, settings } = await readAccess();
+    settings['mail:thread:assign'] = false;
+    if (value === undefined) delete settings[key];
+    else settings[key] = value;
+    await h.call(root, 'PUT', accessPath, { version, settings });
+    const result = await readAccess();
+    assert.equal(result.settings[key], value);
+    assert.equal(
+      result.notifications.find((n) => n.key === key)?.effective,
+      value ?? true,
+    );
+  };
+  const delivery = async (id: string) =>
+    (await deliveries(id)).find((d) => d.open_id === openId);
+  assert.equal(
+    (await readAccess()).notifications.find((n) => n.key === key)?.inherited,
+    true,
+  );
+  const queued = await ingest(remote('personal-direct-before-deny'));
+  assert.equal((await delivery(queued.threadId))?.status, 'pending');
+  await changeNotice(false);
+  assert.equal(
+    await delivery((await ingest(remote('personal-denied'))).threadId),
+    undefined,
+  );
+  await worker.drain();
+  assert.equal((await delivery(queued.threadId))?.status, 'skipped');
+  await changeNotice(true);
+  await configure({ sendWindow: window });
+  const delayed = await ingest(remote('personal-digest-before-deny'));
+  assert((await delivery(delayed.threadId))?.digest_at);
+  await changeNotice(false);
+  await configure({ sendWindow: null });
+  // One digest recipient per claim with a shared one-second send interval.
+  for (
+    let n = 0;
+    n < 3 && (await delivery(delayed.threadId))?.status === 'pending';
+    n++
+  ) {
+    await h.db.query(
+      "UPDATE feishu_notification_digests SET claimed_at=now()-interval '2 seconds' WHERE status='sent'",
+    );
+    await digest.drain();
+  }
+  assert.equal((await delivery(delayed.threadId))?.status, 'skipped');
+  await changeNotice();
+  const restored = await ingest(remote('personal-inherit'));
+  await worker.drain();
+  assert.equal((await delivery(restored.threadId))?.status, 'sent');
   console.log(
     'Mail Feishu notifications passed: migration, first inbound only, recipient scopes, links, assignment, switch, digest, retries and unknown outcomes.',
   );

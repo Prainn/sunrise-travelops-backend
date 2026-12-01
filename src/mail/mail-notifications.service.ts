@@ -98,7 +98,7 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
           const recipients = await websiteNotificationRecipients(
             manager,
             thread.owner_id,
-            'mail:thread:list',
+            type,
           );
           if (!recipients.some((row) => row.openId === job.open_id))
             reason = 'RECIPIENT_UNAVAILABLE';

@@ -26,6 +26,9 @@ export class ReadMailDto {
 export class MailVersionDto {
   @IsInt() @Min(1) version: number;
 }
+export class DeleteLocalMailDto extends MailVersionDto {
+  @IsOptional() @IsInt() @Min(1) quotePosition?: number;
+}
 export class SaveMailDraftDto extends MailVersionDto {
   @IsArray() @IsEmail({}, { each: true }) to: string[];
   @IsArray() @IsEmail({}, { each: true }) cc: string[];

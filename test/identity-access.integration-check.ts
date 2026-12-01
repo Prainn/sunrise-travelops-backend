@@ -187,6 +187,11 @@ async function main() {
   const [thread] = await h.db.query<{ id: string }[]>(
     "INSERT INTO mail_threads(mailbox,subject,customer_email,last_at,has_inbound) VALUES('inbox@example.test','Access test','customer@example.test',now(),true) RETURNING id",
   );
+  await h.db.query(
+    `INSERT INTO mail_messages(thread_id,direction,state,subject,sender)
+     VALUES ($1,'inbound','received','Access test','{"email":"customer@example.test"}')`,
+    [thread.id],
+  );
   const threadPath = '/mail/threads/' + thread.id;
   await h.call(
     denied,

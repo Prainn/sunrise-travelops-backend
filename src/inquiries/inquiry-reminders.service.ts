@@ -1,3 +1,5 @@
+import type { LoginScope } from '../users/user-identity.entity';
+import { notificationAccess } from '../notifications/identity-notifications';
 import { notificationPolicy } from '../notifications/notification-settings';
 import {
   Injectable,
@@ -63,14 +65,26 @@ export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
     manager: EntityManager,
     inquiryId: string,
   ): Promise<Recipient | undefined> {
-    const [row] = await manager.query<Recipient[]>(
-      `SELECT u.id,u.feishu_open_id AS "openId" FROM inquiries q JOIN users u ON u.id=q.owner_id
-      WHERE q.id=$1 AND u.status='enabled' AND u.deleted_at IS NULL AND btrim(u.feishu_open_id)<>'' AND EXISTS(
-        SELECT 1 FROM user_identities i JOIN identity_roles ir ON ir.identity_id=i.id JOIN roles r ON r.id=ir.role_id
-        WHERE i.user_id=u.id AND i.scope=q.business_unit AND r.is_enabled AND r.code='COORDINATOR')`,
+    const rows = await manager.query<
+      (Recipient & {
+        scope: LoginScope;
+        roles: string[];
+        username: string;
+        settings: Record<string, boolean> | null;
+      })[]
+    >(
+      `SELECT u.id,u.username,u.feishu_open_id AS "openId",i.scope,array_agg(DISTINCT r.code) AS roles,
+        (SELECT settings FROM identity_access_settings WHERE identity_id=i.id) AS settings
+        FROM inquiries q JOIN users u ON u.id=q.owner_id JOIN user_identities i ON i.user_id=u.id AND i.scope=q.business_unit
+        JOIN identity_roles ir ON ir.identity_id=i.id JOIN roles r ON r.id=ir.role_id AND r.is_enabled
+        WHERE q.id=$1 AND u.status='enabled' AND u.deleted_at IS NULL AND btrim(u.feishu_open_id)<>''
+        GROUP BY u.id,i.id`,
       [inquiryId],
     );
-    return row;
+    return rows.find(
+      (row) =>
+        notificationAccess('inquiry_follow_up', row.scope, row).effective,
+    );
   }
   async drain() {
     // A persisted claim survives process death. Ambiguous deliveries are never automatically resent.

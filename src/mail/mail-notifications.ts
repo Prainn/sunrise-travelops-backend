@@ -22,7 +22,7 @@ export async function enqueueMailUnassigned(
   const recipients = await websiteNotificationRecipients(
     manager,
     null,
-    'mail:thread:list',
+    'mail_unassigned',
   );
   for (const recipient of recipients)
     await manager.query(
@@ -50,13 +50,13 @@ export async function enqueueMailAssignment(
   const [recipient] = await websiteNotificationRecipients(
     manager,
     ownerId,
-    'mail:thread:list',
+    'mail_assignment',
   );
   if (!recipient) return;
   await manager.query(
     `INSERT INTO mail_assignment_deliveries(assignment_id,thread_id,first_message_id,recipient_id,open_id,next_attempt_at,digest_at)
      SELECT $1,m.thread_id,m.id,$3,$4,coalesce($5::timestamptz,now()),$5
-     FROM mail_messages m WHERE m.thread_id=$2 AND m.direction='inbound'
+     FROM mail_messages m WHERE m.thread_id=$2 AND m.deleted_at IS NULL AND m.direction='inbound'
      ORDER BY m.occurred_at,m.id LIMIT 1 ON CONFLICT(assignment_id) DO NOTHING`,
     [assignmentId, threadId, ownerId, recipient.openId, policy.resume],
   );

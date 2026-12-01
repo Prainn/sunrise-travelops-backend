@@ -50,6 +50,10 @@ export function identityDefaults(identity: UserIdentityEntity) {
   } else if (scope === 'website' && roles.includes('BUSINESS_MANAGER')) {
     eligible.add('mail:thread:assign');
   }
+  if (scope === 'website' && username === 'houyue')
+    eligible.add('mail:message:delete');
+  else if (!isFullAdministrator({ scope, roles, username }))
+    eligible.delete('mail:message:delete');
   eligible.delete(MANAGE_IDENTITY_ACCESS);
   return { roles, permissions, eligible };
 }
