@@ -139,7 +139,7 @@ async function agency(name: string, owner: string, unit = 'shengxu') {
   const id = randomUUID(),
     contactId = randomUUID();
   await db.query(
-    `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,country_or_region,city) VALUES($1,next_business_code('AGY'),$2,$3,$4,'中国','杭州')`,
+    `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,city) VALUES($1,next_business_code('AGY'),$2,$3,$4,'杭州')`,
     [id, name, unit, owner],
   );
   await db.query(

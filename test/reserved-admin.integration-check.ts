@@ -241,7 +241,7 @@ async function run() {
   const agencyId = randomUUID(),
     contactId = randomUUID();
   await h.db.query(
-    `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,country_or_region,city) VALUES($1,next_business_code('AGY'),'Reserved admin check','shengxu',$2,'','')`,
+    `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id) VALUES($1,next_business_code('AGY'),'Reserved admin check','shengxu',$2)`,
     [agencyId, owner.id],
   );
   await h.db.query(
