@@ -31,7 +31,10 @@ RUN case "$SUNRISE_BUILD_CHECKS" in \
     if [ -f ops/whatsapp-backfill/main.cjs ]; then node ops/whatsapp-backfill/build.cjs; fi
 
 FROM node:24.22.1-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS runtime
-RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-chi_sim
+# Fetch the same signed Alpine branch from a mirror reachable by the ECS builder.
+RUN sed 's#https://dl-cdn.alpinelinux.org/alpine#https://mirrors.aliyun.com/alpine#g' /etc/apk/repositories > /tmp/ocr-repositories && \
+    apk --repositories-file /tmp/ocr-repositories add --no-cache tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-chi_sim && \
+    rm /tmp/ocr-repositories
 ENV NODE_ENV=production
 WORKDIR /app
 ENV OPERATION_LOG_RETRY_DIR=/var/lib/sunrise/operation-log-retry
