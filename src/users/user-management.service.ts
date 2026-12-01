@@ -590,6 +590,17 @@ export class UserManagementService {
       }
     });
   }
+  async forceLogout(id: string, actor: AuthenticatedUser): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      await lockAccountLinks(manager);
+      await this.requireUser(id, actor, manager, true);
+      await manager.query(
+        'DELETE FROM auth_account_sessions WHERE user_id=$1',
+        [id],
+      );
+    });
+  }
+
   async resetPassword(id: string, password: string, actor: AuthenticatedUser) {
     await this.dataSource.transaction(async (manager) => {
       await lockAccountLinks(manager);

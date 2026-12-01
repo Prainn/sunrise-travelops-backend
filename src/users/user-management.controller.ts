@@ -189,6 +189,18 @@ export class UserManagementController {
     return this.userManagement.testFeishu(id, input.template, user);
   }
 
+  @Post(':id/force-logout')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Permissions('sys:user:reset-password')
+  @ApiOperation({ summary: 'Sign a managed user out of all sessions' })
+  @ApiNoContentResponse()
+  forceLogout(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.userManagement.forceLogout(id, user);
+  }
+
   @Post(':id/reset-password')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('sys:user:reset-password')

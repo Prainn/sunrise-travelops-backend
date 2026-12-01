@@ -260,6 +260,7 @@ function actionFor(
       create: '新增用户',
       update: '编辑用户',
       delete: '删除用户',
+      forceLogout: '强制用户下线',
       resetPassword: '重置用户密码',
       testFeishu: '发送飞书测试消息',
       updateCoordinatorDuty: '设置计调分工',
