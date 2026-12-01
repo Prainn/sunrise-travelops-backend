@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { HttpAdapterHost } from '@nestjs/core';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { WebSocket } from 'ws';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { IsolationHarness } from './business-isolation.harness';
@@ -9,6 +13,40 @@ import type {
   WebsitePreview,
 } from '../src/website/website.types';
 const h = new IsolationHarness({}, { aiReview: true });
+type Frame = {
+  type: string;
+  status: string;
+  reviewId: string;
+  steps: { note: string | null; state: string; images?: { total: number } }[];
+};
+function watch(reviewId: string, accessToken: string, view = 'itinerary') {
+  const server = h.get(HttpAdapterHost).httpAdapter.getHttpServer() as Server;
+  const { port } = server.address() as AddressInfo;
+  const ws = new WebSocket(
+    'ws://127.0.0.1:' + port + '/api/website/ai-review-progress',
+  );
+  const frames: Frame[] = [];
+  let first!: () => void;
+  const received = new Promise<void>((resolve) => {
+    first = resolve;
+  });
+  const closed = new Promise<number>((resolve, reject) => {
+    const deadline = setTimeout(() => ws.terminate(), 12000);
+    ws.once('close', (code) => {
+      clearTimeout(deadline);
+      resolve(code);
+    });
+    ws.once('error', reject);
+  });
+  ws.on('message', (bytes: Buffer) => {
+    frames.push(JSON.parse(bytes.toString()) as Frame);
+    first();
+  });
+  ws.once('open', () =>
+    ws.send(JSON.stringify({ type: 'subscribe', reviewId, view, accessToken })),
+  );
+  return { ws, frames, closed, received: Promise.race([received, closed]) };
+}
 async function main() {
   const thread = randomUUID();
   await h.start({
@@ -268,7 +306,36 @@ async function main() {
       404,
       'INQUIRY_NOT_FOUND',
     );
+    for (const denied of [
+      watch(r.id, 'invalid'),
+      watch(r.id, other.token),
+      watch(r.id, owner.token, 'management'),
+    ]) {
+      assert([4401, 4403].includes(await denied.closed));
+      assert.equal(denied.frames.length, 0);
+    }
+    const live = watch(r.id, owner.token);
+    const adminLive = watch(r.id, manager.token, 'management');
+    await Promise.all([live.received, adminLive.received]);
+    assert.equal(live.frames[0].reviewId, r.id);
+    assert.equal(live.frames[0].status, 'running');
+    assert.equal(live.frames[0].steps[1].images?.total, 2);
+    assert.match(live.frames[0].steps[3].note ?? '', /报价金额/);
+    live.ws.close();
+    await live.closed;
+    const resumed = watch(r.id, owner.token);
+    await resumed.received;
     release();
+    for (const stream of [resumed, adminLive]) {
+      assert.equal(await stream.closed, 1000);
+      assert.equal(stream.frames.at(-1)?.status, 'completed');
+      assert.deepEqual(Object.keys(stream.frames[0]).sort(), [
+        'reviewId',
+        'status',
+        'steps',
+        'type',
+      ]);
+    }
     let record:
       | {
           status: string;
@@ -331,6 +398,10 @@ async function main() {
       await delay(50);
     }
     assert.equal(failure?.status, 'failed');
+    const failedStream = watch(stopped.id, manager.token, 'management');
+    assert.equal(await failedStream.closed, 1000);
+    assert.equal(failedStream.frames[0].status, 'failed');
+    assert(failedStream.frames[0].steps.some((s) => s.state === 'failed'));
     assert.equal(failure.usage.total, 118);
     assert(failure.steps.some((s) => s.state === 'failed'));
 

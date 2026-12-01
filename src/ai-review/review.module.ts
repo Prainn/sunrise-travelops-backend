@@ -1,3 +1,5 @@
+import { AuthModule } from '../auth/auth.module';
+import { ReviewSocket } from './review-socket';
 import { Module } from '@nestjs/common';
 import { WebsiteModule } from '../website/website.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
@@ -9,8 +11,14 @@ import { ReviewMaterials } from './review-materials';
 import { ReviewController } from './review.controller';
 import { DeepSeek } from './deepseek';
 @Module({
-  imports: [WebsiteModule, MailModule, WhatsappModule, MediaModule],
+  imports: [AuthModule, WebsiteModule, MailModule, WhatsappModule, MediaModule],
   controllers: [ReviewController],
-  providers: [ReviewMaterials, ReviewSettings, ReviewService, DeepSeek],
+  providers: [
+    ReviewMaterials,
+    ReviewSettings,
+    ReviewService,
+    DeepSeek,
+    ReviewSocket,
+  ],
 })
 export class ReviewModule {}

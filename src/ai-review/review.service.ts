@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { Injectable, Logger } from '@nestjs/common';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { DataSource, EntityManager } from 'typeorm';
@@ -40,6 +41,13 @@ function threadKeys(links: { mail: string[]; whatsapp: string[] }) {
     ...links.whatsapp.map((id) => 'whatsapp:' + id),
   ];
 }
+function displaySteps(r: Pick<ReviewRow, 'status' | 'steps'>) {
+  return r.status === 'failed'
+    ? r.steps.map((s) =>
+        s.state === 'running' ? { ...s, state: 'failed' } : s,
+      )
+    : r.steps;
+}
 function scrubbedJson(data: unknown) {
   return JSON.stringify(data, (_key, v: unknown) =>
     typeof v === 'string' ? scrub(v) : v,
@@ -71,6 +79,14 @@ export class ReviewService {
     private readonly settings: ReviewSettings,
     private readonly provider: DeepSeek,
   ) {}
+  // The review worker and its subscribers run in the same API process.
+  private readonly progressEvents = new EventEmitter().setMaxListeners(0);
+  onProgress(id: string, listener: () => void) {
+    this.progressEvents.on(id, listener);
+    return () => {
+      this.progressEvents.off(id, listener);
+    };
+  }
   private async expire(m: EntityManager) {
     await m.query(
       "UPDATE website_ai_reviews SET status='failed',failure='审查任务已中断，请手动重新审查',updated_at=now() WHERE status='running' AND updated_at<now()-interval '6 minutes'",
@@ -246,6 +262,7 @@ export class ReviewService {
         "UPDATE website_ai_reviews SET steps=$2,updated_at=now() WHERE id=$1 AND status='running'",
         [id, JSON.stringify(steps(stage, notes, images))],
       );
+      this.progressEvents.emit(id);
     };
     try {
       const inventory = await this.materials.inventory(
@@ -268,6 +285,7 @@ export class ReviewService {
       await update(2);
       const plan = planMaterial(ctx.source);
       notes[2] = `${ctx.warnings.length} 条已确认警告；${plan.resources.attractions.length} 个相关景点、${plan.resources.hotels.length} 家酒店、${plan.resources.routes.length} 条交通路线`;
+      notes[3] = '正在核对客户要求、行程安排与报价金额…';
       await update(3);
       const data = scrubbedJson({ plan, sources });
       await this.db.query(
@@ -306,6 +324,7 @@ export class ReviewService {
       );
     } finally {
       clearInterval(beat);
+      this.progressEvents.emit(id);
     }
   }
   async history(id: string, q: PaginationQueryDto, u: AuthenticatedUser) {
@@ -360,6 +379,42 @@ export class ReviewService {
     );
     return { list, total, page: q.page, pageSize: q.pageSize };
   }
+  private async assertVisible(
+    r: Pick<ReviewRow, 'inquiryId' | 'plan'> & {
+      materials: Pick<Material, 'channel' | 'threadId'>[];
+    },
+    u: AuthenticatedUser,
+  ) {
+    await this.website.detail(r.inquiryId, u);
+    const visible = await this.materials.links(r.inquiryId, u, this.db.manager);
+    if (
+      r.plan?.reviewThreads?.some(
+        (key) => !threadKeys(visible).includes(key),
+      ) ||
+      r.materials.some(
+        (m) =>
+          !(m.channel === 'email' ? visible.mail : visible.whatsapp).includes(
+            m.threadId,
+          ),
+      )
+    )
+      chatFail('NOT_FOUND', '审查材料不可访问', 404);
+  }
+  async progress(id: string, u: AuthenticatedUser, management: boolean) {
+    if (management) this.settings.assertManager(u);
+    await this.expire(this.db.manager);
+    const [r] = await this.db.query<ReviewRow[]>(
+      `SELECT id,inquiry_id AS "inquiryId",status,steps,
+      jsonb_build_object('reviewThreads',plan->'reviewThreads') AS plan,
+      (SELECT COALESCE(jsonb_agg(DISTINCT jsonb_build_object('channel',m->'channel','threadId',m->'threadId')),'[]'::jsonb)
+       FROM jsonb_array_elements(materials) m) AS materials
+      FROM website_ai_reviews WHERE id=$1`,
+      [id],
+    );
+    if (!r) chatFail('NOT_FOUND', '审查记录不存在', 404);
+    if (!management) await this.assertVisible(r, u);
+    return { status: r.status, steps: displaySteps(r) };
+  }
   async detail(id: string, u: AuthenticatedUser, management: boolean) {
     if (management) this.settings.assertManager(u);
     await this.expire(this.db.manager);
@@ -372,35 +427,13 @@ export class ReviewService {
       [id],
     );
     if (!r) chatFail('NOT_FOUND', '审查记录不存在', 404);
-    if (!management) {
-      await this.website.detail(r.inquiryId, u);
-      const visible = await this.materials.links(
-        r.inquiryId,
-        u,
-        this.db.manager,
-      );
-      if (
-        r.plan?.reviewThreads?.some(
-          (key) => !threadKeys(visible).includes(key),
-        ) ||
-        r.materials.some(
-          (m) =>
-            !(m.channel === 'email' ? visible.mail : visible.whatsapp).includes(
-              m.threadId,
-            ),
-        )
-      )
-        chatFail('NOT_FOUND', '审查材料不可访问', 404);
-    }
+    if (!management) await this.assertVisible(r, u);
     if (r.plan) {
       delete r.plan.reviewThreads;
       delete r.plan.communicationStamp;
       if (!Object.keys(r.plan).length) r.plan = null;
     }
-    if (r.status === 'failed')
-      r.steps = r.steps.map((s) =>
-        s.state === 'running' ? { ...s, state: 'failed' } : s,
-      );
+    r.steps = displaySteps(r);
     return r;
   }
 }

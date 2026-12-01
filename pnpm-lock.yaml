@@ -113,6 +113,9 @@ importers:
       word-extractor:
         specifier: ^1.0.4
         version: 1.0.4
+      ws:
+        specifier: 8.22.1
+        version: 8.22.1
       yauzl:
         specifier: ^3.4.0
         version: 3.4.0
@@ -159,6 +162,9 @@ importers:
       '@types/word-extractor':
         specifier: ^1.0.6
         version: 1.0.6
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
       '@types/yauzl':
         specifier: ^2.10.3
         version: 2.10.3
@@ -1325,6 +1331,9 @@ packages:
 
   '@types/word-extractor@1.0.6':
     resolution: {integrity: sha512-NDrvZXGJi7cTKXGr8GTP08HiqiueggR1wfHZvBj1sfL8e52qecBSlvl1rBWrvOY0LLkk1DISkKVlFqMTfipLbQ==}
+
+  '@types/ws@8.18.2':
+    resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
   '@types/xml2js@0.4.14':
     resolution: {integrity: sha512-4YnrRemBShWRO2QjvUin8ESA41rH+9nQGLUGZV/1IDhi3SL9OhdpNC/MrulTWuptXKwhx/aDxE7toV0f/ypIXQ==}
@@ -5488,6 +5497,10 @@ snapshots:
   '@types/validator@13.15.10': {}
 
   '@types/word-extractor@1.0.6':
+    dependencies:
+      '@types/node': 24.13.3
+
+  '@types/ws@8.18.2':
     dependencies:
       '@types/node': 24.13.3
 
