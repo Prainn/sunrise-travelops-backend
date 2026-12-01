@@ -1,3 +1,10 @@
+import {
+  BusinessCandidateQuery,
+  LinkBusinessDto,
+  businessCandidates,
+  linkActions,
+  linkBusiness,
+} from '../website/inbox-business-links';
 import { isHeadquartersBoss } from '../auth/account-access';
 import { canCreateLinkedWebsiteLedger } from '../ledgers/ledger-access';
 import { notifyWhatsappChange } from './whatsapp-changes';
@@ -235,6 +242,32 @@ export class WhatsappService {
       ledger: ledger ?? null,
     };
   }
+  async businessCandidates(
+    id: string,
+    q: BusinessCandidateQuery,
+    user: AuthenticatedUser,
+  ) {
+    return businessCandidates(
+      'whatsapp',
+      await this.conversation(id, user),
+      q,
+      user,
+      this.db.manager,
+    );
+  }
+  async linkBusiness(
+    id: string,
+    input: LinkBusinessDto,
+    user: AuthenticatedUser,
+  ) {
+    return linkBusiness(
+      this.db,
+      'whatsapp',
+      (m, lock) => this.conversation(id, user, m, lock),
+      input,
+      user,
+    );
+  }
   async detail(id: string, user: AuthenticatedUser) {
     const c = await this.conversation(id, user);
     const [related, [{ unreadCount }], { outboundEnabled }] = await Promise.all(
@@ -265,6 +298,9 @@ export class WhatsappService {
     return {
       ...c,
       ...related,
+      ledger: user.permissions.includes('ledger:direct:list')
+        ? related.ledger
+        : null,
       unreadCount,
       hasFormedTours: related.tours.length > 0,
       sendBlockedReason,
@@ -272,6 +308,7 @@ export class WhatsappService {
         ? new Date(c.lastInboundAt.getTime() + 86400000).toISOString()
         : null,
       capabilities: {
+        ...linkActions('whatsapp', c, user, !!related.ledger),
         canReply,
         canSendDocuments: canReply && this.documents.enabled,
         canAssign:
