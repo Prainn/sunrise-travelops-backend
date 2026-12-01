@@ -19,7 +19,8 @@ import { BusinessException } from '../common/exceptions/business.exception';
 import { MenuPermissionsService } from './menu-permissions.service';
 import { MENU_GROUPS } from './menu-definitions';
 import {
-  accessNavigation,
+  expandInquirySettings,
+  personalPageKey,
   identityDefaults,
   resolveIdentityAccess,
   type AccessSettings,
@@ -75,11 +76,6 @@ export class IdentityAccessController {
     const roleMenus = await this.menus.snapshot(identity.scope, roles, manager);
     const settings = stored?.settings ?? {};
     const effective = resolveIdentityAccess(identity, roleMenus, settings);
-    const routes = accessNavigation({
-      ...effective,
-      scope: identity.scope,
-      roles,
-    }).routes;
     const pages = MENU_GROUPS.flatMap((group) =>
       group.children
         .filter(
@@ -88,11 +84,11 @@ export class IdentityAccessController {
             node.permissions.some((code) => eligible.has(code)),
         )
         .map((node) => ({
-          key: 'page:' + node.menuKey,
+          key: personalPageKey(node),
           group: group.title,
           title: node.title,
           inherited: roleMenus.includes(node.menuKey),
-          effective: routes.includes(node.routeName),
+          effective: effective.allowedRoutes.includes(node.routeName),
         })),
     );
     const actions = [...eligible].map((key) => ({
@@ -103,7 +99,9 @@ export class IdentityAccessController {
     }));
     const keys = new Set([...pages, ...actions].map((entry) => entry.key));
     const visibleSettings = Object.fromEntries(
-      Object.entries(settings).filter(([key]) => keys.has(key)),
+      Object.entries(expandInquirySettings(settings)).filter(([key]) =>
+        keys.has(key),
+      ),
     );
     return {
       version: stored?.version ?? 0,

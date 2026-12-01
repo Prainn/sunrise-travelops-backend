@@ -9,7 +9,6 @@ import {
 } from '../users/user-identity.entity';
 import { chatManager } from '../whatsapp/whatsapp.policy';
 import {
-  accessNavigation,
   resolveIdentityAccess,
   type AccessSettings,
 } from '../roles/identity-access';
@@ -290,7 +289,6 @@ export class AuthService {
       ? menuKeys.filter((key) => allowed.has(key))
       : menuKeys;
     const access = resolveIdentityAccess(identity, baseMenus, settings);
-    const navigation = accessNavigation({ scope, roles, ...access });
     return {
       id: user.id,
       username: user.username,
@@ -328,8 +326,6 @@ export class AuthService {
           isHeadquartersBusinessAdmin({ scope, roles }) &&
           access.permissions.includes('ledger:shengxu:create'),
       },
-      allowedRoutes: navigation.routes,
-      navigation: navigation.groups,
     };
   }
 

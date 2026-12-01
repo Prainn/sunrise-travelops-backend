@@ -6,10 +6,32 @@ import { effectiveAccountPermissions } from '../auth/identity-permissions';
 import { PERMISSION_DEFINITIONS } from '../auth/permissions';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import type { UserIdentityEntity } from '../users/user-identity.entity';
-import { MENU_GROUPS } from './menu-definitions';
+import { MENU_GROUPS, type MenuNavigationItem } from './menu-definitions';
 
 export type AccessSettings = Record<string, boolean>;
 export const MANAGE_IDENTITY_ACCESS = 'sys:identity-access:manage';
+
+const ordinaryInquiryPage = 'page:ordinary-inquiries';
+const websiteInquiryPage = 'page:website-inquiries';
+
+export function personalPageKey(item: MenuNavigationItem) {
+  if (item.routeName === 'InquiryList') return ordinaryInquiryPage;
+  if (item.routeName === 'WebsiteInquiryList') return websiteInquiryPage;
+  return 'page:' + item.menuKey;
+}
+
+// Existing identity settings and live login snapshots can contain the former shared key.
+export function expandInquirySettings(
+  settings: AccessSettings,
+): AccessSettings {
+  const { 'page:inquiries': shared, ...individual } = settings;
+  if (shared === undefined) return settings;
+  return {
+    [ordinaryInquiryPage]: shared,
+    [websiteInquiryPage]: shared,
+    ...individual,
+  };
+}
 
 export function identityDefaults(identity: UserIdentityEntity) {
   const roles = identity.roles
@@ -39,16 +61,21 @@ export function resolveIdentityAccess(
 ) {
   const { roles, permissions, eligible } = identityDefaults(identity);
   const actions = new Set(permissions);
-  const menus = new Set(roleMenuKeys);
+  const personal = expandInquirySettings(settings);
+  const menus = new Set<string>();
+  const visiblePages = new Set<string>();
   const nodes = MENU_GROUPS.flatMap((group) => group.children).filter((item) =>
     item.scopes.includes(identity.scope),
   );
   for (const item of nodes) {
-    const value = settings['page:' + item.menuKey];
-    if (value === false) menus.delete(item.menuKey);
-    if (value !== true || !item.permissions.some((code) => eligible.has(code)))
+    const value = personal[personalPageKey(item)];
+    const granted =
+      value === true && item.permissions.some((code) => eligible.has(code));
+    if (value === false || (!granted && !roleMenuKeys.includes(item.menuKey)))
       continue;
     menus.add(item.menuKey);
+    visiblePages.add(item.routeName);
+    if (!granted) continue;
     // Page access can supply a read prerequisite only. Writes always need an action grant.
     for (const code of item.permissions)
       if (code.endsWith(':list') && eligible.has(code)) actions.add(code);
@@ -65,7 +92,12 @@ export function resolveIdentityAccess(
     })
   )
     actions.add(MANAGE_IDENTITY_ACCESS);
-  return { permissions: [...actions], menuKeys: [...menus] };
+  const access = { permissions: [...actions], menuKeys: [...menus] };
+  const { groups, routes } = accessNavigation(
+    { ...access, roles, scope: identity.scope },
+    visiblePages,
+  );
+  return { ...access, navigation: groups, allowedRoutes: routes };
 }
 
 export function accessNavigation(
@@ -73,13 +105,16 @@ export function accessNavigation(
     AuthenticatedUser,
     'permissions' | 'scope' | 'menuKeys' | 'roles'
   >,
+  visiblePages?: ReadonlySet<string>,
 ) {
   const groups = MENU_GROUPS.map((group) => ({
     ...group,
     children: group.children.filter(
       (item) =>
         item.scopes.includes(actor.scope) &&
-        actor.menuKeys.includes(item.menuKey) &&
+        (visiblePages
+          ? visiblePages.has(item.routeName)
+          : actor.menuKeys.includes(item.menuKey)) &&
         (item.menuKey !== 'business-groups' ||
           actor.scope === 'headquarters' ||
           actor.roles.includes('BUSINESS_MANAGER')) &&
