@@ -62,8 +62,8 @@ async function run() {
       [agency2, sx2.id, 'Agency B'],
     ]) {
       await h.db.query(
-        `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,country_or_region,city)
-        VALUES($1,next_business_code('AGY'),$2,'shengxu',$3,'CN','City')`,
+        `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,city)
+        VALUES($1,next_business_code('AGY'),$2,'shengxu',$3,'City')`,
         [id, name, owner],
       );
     }

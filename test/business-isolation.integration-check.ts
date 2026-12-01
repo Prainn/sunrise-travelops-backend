@@ -131,7 +131,7 @@ async function fixtures() {
       const agencyId = randomUUID(),
         contactId = randomUUID();
       await h.db.query(
-        `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,country_or_region,city,country_item_id) VALUES($1,next_business_code('AGY'),$2,$3,$4,'马来西亚','昆明',$5)`,
+        `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,city,country_item_id) VALUES($1,next_business_code('AGY'),$2,$3,$4,'昆明',$5)`,
         [agencyId, `agency-${actor.id}`, unit, actor.id, countryId],
       );
       await h.db.query(
@@ -1051,11 +1051,11 @@ async function agencyCountry() {
       });
       assert.equal(editedAgency.countryItemId, countryId);
       assert.equal(editedAgency.countryOrRegion, '马来西亚');
-      const [stored] = await h.db.query<{ legacyName: string }[]>(
-        'SELECT country_or_region AS "legacyName" FROM resource_agencies WHERE id=$1',
+      const [stored] = await h.db.query<{ countryItemId: string }[]>(
+        'SELECT country_item_id AS "countryItemId" FROM resource_agencies WHERE id=$1',
         [agency.id],
       );
-      assert.equal(stored.legacyName, '');
+      assert.equal(stored.countryItemId, countryId);
       const contact = await h.call(
         root,
         'POST',
