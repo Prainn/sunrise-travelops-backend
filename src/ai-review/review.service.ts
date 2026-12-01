@@ -19,6 +19,7 @@ import {
   ReviewMaterials,
   scrub,
 } from './review-materials';
+import { readUsageSummary } from './review-usage-summary';
 import { ReviewSettings } from './review-settings.service';
 
 const columns = `r.id,r.itinerary_id AS "itineraryId",r.inquiry_id AS "inquiryId",r.inquiry_code AS "inquiryCode",r.version,r.inquiry_version AS "inquiryVersion",r.itinerary_title AS title,r.owner_id AS "ownerId",r.owner_name AS "ownerName",r.actor_name AS "actorName",r.actor_id AS "actorId",r.status,r.model,r.prompt_version AS "promptVersion",r.usage,r.failure,r.created_at AS "createdAt",r.updated_at AS "updatedAt",jsonb_build_object('severe',jsonb_array_length(r.report->'severe'),'medium',jsonb_array_length(r.report->'medium'),'minor',jsonb_array_length(r.report->'minor')) AS counts`;
@@ -342,6 +343,10 @@ export class ReviewService {
         visibleThreads,
       [id, threadKeys(links)],
     );
+  }
+  usageSummary(u: AuthenticatedUser) {
+    this.settings.assertManager(u);
+    return readUsageSummary(this.db);
   }
   async list(q: ReviewListDto, u: AuthenticatedUser) {
     this.settings.assertManager(u);

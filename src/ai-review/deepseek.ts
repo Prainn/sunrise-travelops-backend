@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import type { Model } from './review.dto';
-const PRICES = {
-  'deepseek-flash': [0.003, 0.15, 0.6],
-  'deepseek-v4-pro': [0.022, 0.66, 1.98],
+// CNY per million tokens at off-peak rates: cache hit, cache miss, output.
+// https://api-docs.deepseek.com/zh-cn/quick_start/pricing/
+const CNY_RATES_PER_MILLION = {
+  'deepseek-flash': [0.02, 1, 4],
+  'deepseek-v4-pro': [0.15, 4.5, 13.5],
 } as const;
 interface ProviderResponse {
   choices?: { finish_reason: string; message?: { content?: string } }[];
@@ -26,7 +28,7 @@ export function reviewUsage(
     )
   )
     return null;
-  const [hit, miss, out] = PRICES[model],
+  const [hit, miss, out] = CNY_RATES_PER_MILLION[model],
     hour = at.getUTCHours(),
     day = at.getUTCDay();
   const possiblePeak =
@@ -48,7 +50,7 @@ export function reviewUsage(
     total: usage.total_tokens,
     cacheHit: hitCount,
     cacheMiss: missCount,
-    currency: 'USD',
+    currency: 'CNY',
     estimatedCost:
       cost === null ? null : Number((cost * (possiblePeak ? 2 : 1)).toFixed(9)),
     rateBasis: possiblePeak ? '工作日高峰估算，法定节假日按半价' : '非高峰估算',
