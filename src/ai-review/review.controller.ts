@@ -9,6 +9,7 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -65,6 +66,15 @@ export class ReviewController {
     @CurrentUser() u: AuthenticatedUser,
   ) {
     return this.reviews.availability(id, u);
+  }
+  @Get('itineraries/:id/ai-review/history')
+  @Permissions('website:itinerary:list')
+  history(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: PaginationQueryDto,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.reviews.history(id, query, u);
   }
   @Post('itineraries/:id/ai-review')
   @HttpCode(202)

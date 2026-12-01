@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import sharp from 'sharp';
 import { EntityManager } from 'typeorm';
@@ -22,6 +23,19 @@ export interface Material {
   gap?: string;
 }
 type Links = { mail: string[]; whatsapp: string[] };
+type Attachment = {
+  base: Material;
+  name: string;
+  image: boolean;
+  identity: string;
+  read: () => Promise<{ name: string; bytes: Buffer }>;
+};
+export interface ImageProgress {
+  total: number;
+  processed: number;
+  failed: number;
+  state: 'queued' | 'recognizing' | 'processed' | 'done';
+}
 export function scrub(s: string) {
   return s
     .replace(
@@ -156,11 +170,13 @@ export class ReviewMaterials {
       : [];
     return { mail: mail.map((t) => t.id), whatsapp };
   }
-  private async attachment(
-    base: Material,
-    name: string,
-    read: () => Promise<{ name: string; bytes: Buffer }>,
-  ): Promise<Material> {
+  private imageQueue: Promise<void> = Promise.resolve();
+  private async attachment({
+    base,
+    name,
+    read,
+    image,
+  }: Attachment): Promise<Material> {
     const item = {
       ...base,
       source: base.source + '/' + scrub(name),
@@ -169,7 +185,7 @@ export class ReviewMaterials {
     };
     try {
       const file = await read();
-      const text = /\.(pdf|docx?)$/i.test(file.name)
+      const text = !image
         ? (
             await parseInquiryDocument(
               { originalname: file.name, buffer: file.bytes },
@@ -187,8 +203,9 @@ export class ReviewMaterials {
       return { ...item, gap: '附件未能提取可核验文字，请人工核对' };
     }
   }
-  async collect(links: Links, inquiryId: string, user: AuthenticatedUser) {
+  async inventory(links: Links, inquiryId: string, user: AuthenticatedUser) {
     const rows: Material[] = [];
+    const files: Attachment[] = [];
     for (const id of links.mail) {
       const thread = await this.mail.detail(id, user);
       if (thread.inquiryId !== inquiryId) throw new Error('来源关联已变化');
@@ -221,11 +238,16 @@ export class ReviewMaterials {
             text: scrub(q.body),
           });
         for (const f of m.attachments)
-          rows.push(
-            await this.attachment(base, f.fileName, () =>
-              this.mail.reviewAttachment(id, f.id, user),
-            ),
-          );
+          files.push({
+            base,
+            name: f.fileName,
+            image:
+              /\.(?:jpe?g|jfif|png|webp|gif|tiff?|avif|bmp|heic|heif)$/i.test(
+                f.fileName,
+              ) || !f.fileName.includes('.'),
+            identity: JSON.stringify([f.id, f.sizeBytes, f.available]),
+            read: () => this.mail.reviewAttachment(id, f.id, user),
+          });
       }
     }
     for (const id of links.whatsapp) {
@@ -262,18 +284,24 @@ export class ReviewMaterials {
               typeof m.attachment?.fileName === 'string'
                 ? m.attachment.fileName
                 : '文档';
-            rows.push(
-              await this.attachment(base, name, () =>
-                this.docs.reviewAttachment(id, m.id),
-              ),
-            );
+            files.push({
+              base,
+              name,
+              image: false,
+              identity: m.id,
+              read: () => this.docs.reviewAttachment(id, m.id),
+            });
           }
           if (m.kind === 'image') {
             const asset = m.attachment?.media as
               | { originalUrl?: string; name?: string; size?: number }
               | undefined;
-            rows.push(
-              await this.attachment(base, asset?.name ?? '图片', async () => {
+            files.push({
+              base,
+              name: asset?.name ?? '图片',
+              image: true,
+              identity: JSON.stringify([m.id, asset?.originalUrl, asset?.size]),
+              read: async () => {
                 if (
                   !asset?.originalUrl ||
                   !this.media.publicOrigin ||
@@ -294,8 +322,8 @@ export class ReviewMaterials {
                   name: 'image',
                   bytes: Buffer.from(await res.arrayBuffer()),
                 };
-              }),
-            );
+              },
+            });
           }
         }
         if (list.length < 100) break;
@@ -304,6 +332,52 @@ export class ReviewMaterials {
           list[0].seq,
         );
       }
+    }
+    const entries = [
+      ...links.mail.map((id) => 'mail:' + id),
+      ...links.whatsapp.map((id) => 'whatsapp:' + id),
+      ...rows.map((row) => JSON.stringify(row)),
+      ...files.map((f) => JSON.stringify([f.base.source, f.name, f.identity])),
+    ].sort();
+    const stamp = createHash('sha256')
+      .update(JSON.stringify(entries))
+      .digest('hex');
+    return { rows, files, stamp };
+  }
+
+  async extract(
+    inventory: Awaited<ReturnType<ReviewMaterials['inventory']>>,
+    notify: (p: ImageProgress) => Promise<void>,
+  ) {
+    const { rows, files } = inventory;
+    const total = files.filter((f) => f.image).length;
+    let processed = 0,
+      failed = 0;
+    for (const file of files) {
+      if (!file.image) {
+        rows.push(await this.attachment(file));
+        continue;
+      }
+      await notify({ total, processed, failed, state: 'queued' });
+      // Reserve the FIFO slot before fetching the image bytes or decoding pixels.
+      const work = this.imageQueue.then(async () => {
+        await notify({ total, processed, failed, state: 'recognizing' });
+        return this.attachment(file);
+      });
+      this.imageQueue = work.then(
+        () => undefined,
+        () => undefined,
+      );
+      const material = await work;
+      rows.push(material);
+      processed++;
+      if (material.gap) failed++;
+      await notify({
+        total,
+        processed,
+        failed,
+        state: processed === total ? 'done' : 'processed',
+      });
     }
     return rows.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }

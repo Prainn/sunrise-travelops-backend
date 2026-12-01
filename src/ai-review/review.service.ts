@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { chatFail } from '../whatsapp/whatsapp.policy';
@@ -11,6 +12,7 @@ import {
 } from './deepseek';
 import { ReviewListDto, StartReviewDto } from './review.dto';
 import {
+  ImageProgress,
   Material,
   planMaterial,
   ReviewMaterials,
@@ -24,9 +26,25 @@ type ReviewRow = {
   inquiryId: string;
   itineraryId: string;
   materials: Material[];
+  plan: { reviewThreads?: string[]; communicationStamp?: string } | null;
   steps: { title: string; state: string; note: string | null }[];
   status: string;
 };
+// Older reports derive their access scope from the retained materials.
+const visibleThreads = `COALESCE(r.plan->'reviewThreads',
+  (SELECT COALESCE(jsonb_agg(DISTINCT (m->>'channel') || ':' || (m->>'threadId')), '[]'::jsonb)
+   FROM jsonb_array_elements(r.materials) m)) <@ to_jsonb($2::text[])`;
+function threadKeys(links: { mail: string[]; whatsapp: string[] }) {
+  return [
+    ...links.mail.map((id) => 'email:' + id),
+    ...links.whatsapp.map((id) => 'whatsapp:' + id),
+  ];
+}
+function scrubbedJson(data: unknown) {
+  return JSON.stringify(data, (_key, v: unknown) =>
+    typeof v === 'string' ? scrub(v) : v,
+  );
+}
 type Context = Awaited<ReturnType<ReviewService['context']>>;
 const stages = [
   '读取行程和双语报价',
@@ -35,11 +53,12 @@ const stages = [
   'AI 审查客户要求、行程与金额',
   '整理审查建议',
 ];
-function steps(current: number, notes: string[]) {
+function steps(current: number, notes: string[], images?: ImageProgress) {
   return stages.map((title, i) => ({
     title,
     state: i < current ? 'done' : i === current ? 'running' : 'pending',
     note: notes[i] ?? null,
+    ...(i === 1 && images ? { images } : {}),
   }));
 }
 @Injectable()
@@ -89,10 +108,41 @@ export class ReviewService {
   async availability(id: string, user: AuthenticatedUser) {
     await this.expire(this.db.manager);
     const ctx = await this.context(id, user, this.db.manager, false);
-    const records = await this.db.query<{ id: string; status: string }[]>(
-      'SELECT id,status FROM website_ai_reviews WHERE itinerary_id=$1 ORDER BY created_at DESC LIMIT 1',
-      [id],
+    const [last] = await this.db.query<
+      {
+        id: string;
+        status: string;
+        version: number;
+        inquiry_version: number;
+        stamp: string | null;
+        same_plan: boolean | null;
+      }[]
+    >(
+      `SELECT r.id,r.status,r.version,r.inquiry_version,r.plan->>'communicationStamp' AS stamp,
+       (r.plan - 'communicationStamp' - 'reviewThreads')=$3::jsonb AS same_plan
+       FROM website_ai_reviews r WHERE r.itinerary_id=$1 AND ${visibleThreads}
+       ORDER BY r.created_at DESC,r.id DESC LIMIT 1`,
+      [id, threadKeys(ctx.links), scrubbedJson(planMaterial(ctx.source))],
     );
+    let materialStatus: 'unknown' | 'changed' | 'unchanged' = 'unknown';
+    if (last && last.status !== 'running') {
+      if (
+        last.version !== ctx.source.itinerary.version ||
+        last.inquiry_version !== ctx.source.inquiry.version
+      )
+        materialStatus = 'changed';
+      else if (last.stamp) {
+        const current = await this.materials.inventory(
+          ctx.links,
+          ctx.source.inquiry.id,
+          user,
+        );
+        materialStatus =
+          last.same_plan && last.stamp === current.stamp
+            ? 'unchanged'
+            : 'changed';
+      }
+    }
     return {
       version: ctx.source.itinerary.version,
       inquiryVersion: ctx.source.inquiry.version,
@@ -103,7 +153,8 @@ export class ReviewService {
         mail: ctx.links.mail.length,
         whatsapp: ctx.links.whatsapp.length,
       },
-      latest: records[0] ?? null,
+      latest: last ? { id: last.id, status: last.status } : null,
+      materialStatus,
     };
   }
   async start(id: string, input: StartReviewDto, user: AuthenticatedUser) {
@@ -146,7 +197,7 @@ export class ReviewService {
       }
       const notes = [source.itinerary.duration + ' 个服务日，已取得中英文报价'];
       const [row] = await m.query<{ id: string }[]>(
-        `INSERT INTO website_ai_reviews(itinerary_id,inquiry_id,version,inquiry_version,inquiry_code,itinerary_title,owner_id,owner_name,actor_id,actor_name,model,prompt_version,status,steps,warnings) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'running',$13,$14) RETURNING id`,
+        `INSERT INTO website_ai_reviews(itinerary_id,inquiry_id,version,inquiry_version,inquiry_code,itinerary_title,owner_id,owner_name,actor_id,actor_name,model,prompt_version,status,steps,warnings,plan) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'running',$13,$14,$15) RETURNING id`,
         [
           id,
           source.inquiry.id,
@@ -162,6 +213,7 @@ export class ReviewService {
           settings.prompt_version,
           JSON.stringify(steps(1, notes)),
           JSON.stringify(warnings),
+          JSON.stringify({ reviewThreads: threadKeys(ctx.links) }),
         ],
       );
       await remember(row.id);
@@ -188,17 +240,25 @@ export class ReviewService {
         .catch(() => this.logger.warn('AI 审查进度更新时间失败'));
     }, 30000);
     beat.unref();
+    let images: ImageProgress | undefined;
     const update = async (stage: number) => {
       await this.db.query(
         "UPDATE website_ai_reviews SET steps=$2,updated_at=now() WHERE id=$1 AND status='running'",
-        [id, JSON.stringify(steps(stage, notes))],
+        [id, JSON.stringify(steps(stage, notes, images))],
       );
     };
     try {
-      const sources = await this.materials.collect(
+      const inventory = await this.materials.inventory(
         ctx.links,
         ctx.source.inquiry.id,
         user,
+      );
+      const sources = await this.materials.extract(
+        inventory,
+        async (progress) => {
+          images = progress;
+          await update(1);
+        },
       );
       notes[1] = `邮件 ${sources.filter((m) => m.channel === 'email' && !m.fileName).length} 条，WhatsApp ${sources.filter((m) => m.channel === 'whatsapp' && !m.fileName).length} 条，附件 ${sources.filter((m) => m.fileName).length} 份；${sources.filter((m) => m.gap).length} 份无法读取`;
       await this.db.query(
@@ -209,17 +269,10 @@ export class ReviewService {
       const plan = planMaterial(ctx.source);
       notes[2] = `${ctx.warnings.length} 条已确认警告；${plan.resources.attractions.length} 个相关景点、${plan.resources.hotels.length} 家酒店、${plan.resources.routes.length} 条交通路线`;
       await update(3);
-      const data = JSON.stringify({ plan, sources }, (_key, v: unknown) =>
-        typeof v === 'string' ? scrub(v) : v,
-      );
+      const data = scrubbedJson({ plan, sources });
       await this.db.query(
-        "UPDATE website_ai_reviews SET plan=$2 WHERE id=$1 AND status='running'",
-        [
-          id,
-          JSON.stringify(plan, (_k, v: unknown) =>
-            typeof v === 'string' ? scrub(v) : v,
-          ),
-        ],
+        "UPDATE website_ai_reviews SET plan=plan || $2::jsonb || jsonb_build_object('communicationStamp',$3::text) WHERE id=$1 AND status='running'",
+        [id, scrubbedJson(plan), inventory.stamp],
       );
       const result = await this.provider.complete(
         this.settings.key(ctx.settings),
@@ -239,7 +292,7 @@ export class ReviewService {
       notes[4] = '报告已保存';
       await this.db.query(
         "UPDATE website_ai_reviews SET status='completed',steps=$2,report=$3,updated_at=now() WHERE id=$1 AND status='running'",
-        [id, JSON.stringify(steps(5, notes)), JSON.stringify(report)],
+        [id, JSON.stringify(steps(5, notes, images)), JSON.stringify(report)],
       );
     } catch (e) {
       await this.db.query(
@@ -255,6 +308,22 @@ export class ReviewService {
       clearInterval(beat);
     }
   }
+  async history(id: string, q: PaginationQueryDto, u: AuthenticatedUser) {
+    const { inquiry } = await this.website.reviewSource(
+      id,
+      u,
+      this.db.manager,
+      false,
+    );
+    const links = await this.materials.links(inquiry.id, u, this.db.manager);
+    await this.expire(this.db.manager);
+    return this.page(
+      q,
+      ' FROM website_ai_reviews r WHERE r.itinerary_id=$1 AND ' +
+        visibleThreads,
+      [id, threadKeys(links)],
+    );
+  }
   async list(q: ReviewListDto, u: AuthenticatedUser) {
     this.settings.assertManager(u);
     await this.expire(this.db.manager);
@@ -263,11 +332,18 @@ export class ReviewService {
     const add = (expression: string, value: unknown) =>
       terms.push(expression + '$' + params.push(value));
     if (q.keyword) add('r.inquiry_code ILIKE ', '%' + q.keyword + '%');
+    if (q.itineraryId) add('r.itinerary_id=', q.itineraryId);
     if (q.ownerId) add('r.owner_id=', q.ownerId);
     if (q.status) add('r.status=', q.status);
     if (q.from) add('r.created_at>=', q.from);
     if (q.to) add('r.created_at<', q.to);
-    const where = ' FROM website_ai_reviews r WHERE ' + terms.join(' AND ');
+    return this.page(
+      q,
+      ' FROM website_ai_reviews r WHERE ' + terms.join(' AND '),
+      params,
+    );
+  }
+  private async page(q: PaginationQueryDto, where: string, params: unknown[]) {
     const [{ total }] = await this.db.query<{ total: number }[]>(
       'SELECT count(*)::int AS total' + where,
       params,
@@ -276,7 +352,7 @@ export class ReviewService {
       'SELECT ' +
         columns +
         where +
-        ' ORDER BY r.created_at DESC,r.id LIMIT $' +
+        ' ORDER BY r.created_at DESC,r.id DESC LIMIT $' +
         (params.length + 1) +
         ' OFFSET $' +
         (params.length + 2),
@@ -304,6 +380,9 @@ export class ReviewService {
         this.db.manager,
       );
       if (
+        r.plan?.reviewThreads?.some(
+          (key) => !threadKeys(visible).includes(key),
+        ) ||
         r.materials.some(
           (m) =>
             !(m.channel === 'email' ? visible.mail : visible.whatsapp).includes(
@@ -312,6 +391,11 @@ export class ReviewService {
         )
       )
         chatFail('NOT_FOUND', '审查材料不可访问', 404);
+    }
+    if (r.plan) {
+      delete r.plan.reviewThreads;
+      delete r.plan.communicationStamp;
+      if (!Object.keys(r.plan).length) r.plan = null;
     }
     if (r.status === 'failed')
       r.steps = r.steps.map((s) =>

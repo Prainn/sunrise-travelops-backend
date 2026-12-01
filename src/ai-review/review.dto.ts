@@ -27,6 +27,7 @@ export class StartReviewDto extends WebsiteConfirmDto {
   @IsUUID() requestId: string;
 }
 export class ReviewListDto extends PaginationQueryDto {
+  @IsOptional() @IsUUID() itineraryId?: string;
   @IsOptional() @IsUUID() ownerId?: string;
   @IsOptional() @IsIn(['running', 'completed', 'failed']) status?: string;
   @IsOptional() @IsISO8601() from?: string;

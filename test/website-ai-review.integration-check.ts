@@ -185,6 +185,8 @@ async function main() {
     const state = () =>
       h.call<{
         eligible: boolean;
+        materialStatus: string;
+        latest: { id: string } | null;
         reasons: string[];
         warnings: { code: string }[];
         version: number;
@@ -199,6 +201,11 @@ async function main() {
     );
     await h.db.query(
       `INSERT INTO mail_messages(thread_id,direction,state,subject,sender,body) VALUES($1,'inbound','received','Existing','{"email":"client@example.test"}','请安排双床 client@example.test')`,
+      [thread],
+    );
+    await h.db.query(
+      `INSERT INTO mail_attachments(message_id,file_name,size_bytes)
+      SELECT m.id,n,100 FROM mail_messages m CROSS JOIN (VALUES ('a.png'),('b.jpg')) f(n) WHERE m.thread_id=$1`,
       [thread],
     );
     const dto = {
@@ -280,6 +287,28 @@ async function main() {
     assert.equal(record.usage.total, 118);
     assert.equal(record.report.summary, '双床');
     assert.equal(reviews, 1);
+    const progress = await h.call<{
+      steps: {
+        images?: {
+          state: string;
+          total: number;
+          processed: number;
+          failed: number;
+        };
+      }[];
+    }>(owner, 'GET', '/website/itinerary-ai-reviews/' + r.id);
+    assert.deepEqual(progress.steps[1].images, {
+      state: 'done',
+      total: 2,
+      processed: 2,
+      failed: 2,
+    });
+    assert.equal((await state()).materialStatus, 'unchanged');
+    await h.db.query(
+      "UPDATE mail_messages SET body='请安排双床，新增接机' WHERE thread_id=$1",
+      [thread],
+    );
+    assert.equal((await state()).materialStatus, 'changed');
     const again = await h.call(owner, 'POST', endpoint, dto, 202);
     assert.equal(again.id, r.id);
     const stopped = await h.call(
@@ -337,6 +366,68 @@ async function main() {
       409,
       'CONFLICT',
     );
+    const history = endpoint + '/history';
+    const page = await h.call<{ total: number; list: { id: string }[] }>(
+      owner,
+      'GET',
+      history + '?pageSize=1&page=2',
+    );
+    assert.equal(page.total, 2);
+    assert.deepEqual(
+      page.list.map((x) => x.id),
+      [r.id],
+    );
+    assert.equal(
+      (
+        await h.call<{ total: number }>(
+          manager,
+          'GET',
+          '/website/ai-reviews?itineraryId=' + plan,
+        )
+      ).total,
+      2,
+    );
+    await h.call(other, 'GET', history, undefined, 404, 'INQUIRY_NOT_FOUND');
+    await h.db.query(
+      "UPDATE website_itineraries SET status='quoted' WHERE id=$1",
+      [plan],
+    );
+    assert.equal(
+      (await h.call<{ total: number }>(owner, 'GET', history)).total,
+      2,
+    );
+    assert(!(await state()).eligible);
+    await h.db.query(
+      "UPDATE website_ai_reviews SET plan=plan-'reviewThreads'-'communicationStamp' WHERE id=$1",
+      [r.id],
+    );
+    await h.db.query('UPDATE mail_threads SET inquiry_id=NULL WHERE id=$1', [
+      thread,
+    ]);
+    assert.equal(
+      (await h.call<{ total: number }>(owner, 'GET', history)).total,
+      0,
+    );
+    assert.equal((await state()).latest, null);
+    await h.call(
+      owner,
+      'GET',
+      '/website/itinerary-ai-reviews/' + r.id,
+      undefined,
+      404,
+      'NOT_FOUND',
+    );
+    assert.equal(
+      (
+        await h.call<{ total: number }>(
+          manager,
+          'GET',
+          '/website/ai-reviews?itineraryId=' + plan,
+        )
+      ).total,
+      2,
+    );
+    assert.equal(reviews, 2);
     console.log('AI review migration and HTTP checks passed:', h.requests);
   } finally {
     release();
