@@ -31,3 +31,33 @@ export async function enqueueMailUnassigned(
       [threadId, messageId, recipient.id, recipient.openId, policy.resume],
     );
 }
+
+export async function enqueueMailAssignment(
+  manager: EntityManager,
+  threadId: string,
+  assignmentId: string,
+  ownerId: string,
+) {
+  // Invalidate the previous event even if this thread later returns to the same owner.
+  await manager.query(
+    `UPDATE mail_assignment_deliveries SET status='skipped',error_code='ASSIGNMENT_CHANGED'
+     WHERE thread_id=$1 AND status IN ('pending','sending')
+       AND NOT EXISTS (SELECT 1 FROM feishu_notification_digests g WHERE g.id=digest_id AND g.status='sending')`,
+    [threadId],
+  );
+  const policy = await notificationPolicy(manager, 'mail_assignment');
+  if (!policy.enabled) return;
+  const [recipient] = await websiteNotificationRecipients(
+    manager,
+    ownerId,
+    'mail:thread:list',
+  );
+  if (!recipient) return;
+  await manager.query(
+    `INSERT INTO mail_assignment_deliveries(assignment_id,thread_id,first_message_id,recipient_id,open_id,next_attempt_at,digest_at)
+     SELECT $1,m.thread_id,m.id,$3,$4,coalesce($5::timestamptz,now()),$5
+     FROM mail_messages m WHERE m.thread_id=$2 AND m.direction='inbound'
+     ORDER BY m.occurred_at,m.id LIMIT 1 ON CONFLICT(assignment_id) DO NOTHING`,
+    [assignmentId, threadId, ownerId, recipient.openId, policy.resume],
+  );
+}

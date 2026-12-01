@@ -184,7 +184,7 @@ async function main() {
         before,
       );
       const upgraded = await settings();
-      assert.equal(upgraded.length, 9);
+      assert.equal(upgraded.length, 10);
       assert(upgraded.every((row) => row.sendWindow === null));
       assert.equal(
         upgraded.find((row) => row.type === 'linxi_ledger_operate')?.version,

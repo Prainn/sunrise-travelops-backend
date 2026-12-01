@@ -132,6 +132,29 @@ export async function digestParts(
     );
     for (const row of rows) add(row.id);
   }
+  const assigned = items
+    .filter((item) => item.type === 'mail_assignment')
+    .map((item) => item.id);
+  if (assigned.length) {
+    const rows = await manager.query<{ id: string; recipient_id: string }[]>(
+      `SELECT d.id,d.recipient_id FROM mail_assignment_deliveries d JOIN mail_threads t ON t.id=d.thread_id
+       WHERE d.id=ANY($1::uuid[]) AND d.open_id=$2 AND d.status='pending' AND t.owner_id=d.recipient_id`,
+      [assigned, openId],
+    );
+    for (const row of rows)
+      if (
+        identities.some(
+          (i) =>
+            i.scope === 'website' &&
+            eligibleWebsiteNotificationRecipient(
+              i,
+              row.recipient_id,
+              'mail:thread:list',
+            ),
+        )
+      )
+        add(row.id);
+  }
   const ledgers = items
     .filter((i) => i.type.includes('_ledger_'))
     .map((i) => i.id);

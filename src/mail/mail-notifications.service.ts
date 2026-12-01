@@ -7,7 +7,7 @@ import {
 import { DataSource } from 'typeorm';
 import { directDeliveryFailure } from '../feishu/direct-delivery-failure';
 import { FeishuService } from '../feishu/feishu.service';
-import { formatMailUnassignedReminder } from '../feishu/mail-reminder';
+import { formatMailReminder } from '../feishu/mail-reminder';
 import { notificationPolicy } from '../notifications/notification-settings';
 import { websiteNotificationRecipients } from '../notifications/website-notification-recipients';
 
@@ -18,6 +18,8 @@ interface MailDelivery {
   open_id: string;
   created_at: Date;
   first_message_id: string;
+  assignment_id?: string;
+  recipient_id: string;
 }
 
 @Injectable()
@@ -48,15 +50,24 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async drain() {
+    await this.drainType('mail_unassigned');
+    await this.drainType('mail_assignment');
+  }
+
+  private async drainType(type: 'mail_assignment' | 'mail_unassigned') {
+    const table =
+      type === 'mail_assignment'
+        ? 'mail_assignment_deliveries'
+        : 'mail_notification_deliveries';
     await this.db.query(
-      `UPDATE mail_notification_deliveries SET status='unknown',error_code='DELIVERY_OUTCOME_UNKNOWN'
+      `UPDATE ${table} SET status='unknown',error_code='DELIVERY_OUTCOME_UNKNOWN'
        WHERE status='sending' AND claimed_at<now()-interval '2 minutes'`,
     );
     for (let n = 0; n < 20; n++) {
       const [[job]] = await this.db.query<[MailDelivery[], number]>(
-        `WITH candidate AS (SELECT id FROM mail_notification_deliveries WHERE status='pending' AND digest_at IS NULL
+        `WITH candidate AS (SELECT id FROM ${table} WHERE status='pending' AND digest_at IS NULL
           AND next_attempt_at<=now() ORDER BY next_attempt_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-         UPDATE mail_notification_deliveries d SET status='sending',claimed_at=now(),attempts=attempts+1
+         UPDATE ${table} d SET status='sending',claimed_at=now(),attempts=attempts+1
          FROM candidate c WHERE d.id=c.id RETURNING d.*`,
       );
       if (!job) break;
@@ -69,24 +80,24 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
            FROM mail_threads WHERE id=$1 AND has_inbound FOR UPDATE`,
           [job.thread_id],
         );
-        const policy = await notificationPolicy(
-          manager,
-          'mail_unassigned',
-          job.created_at,
-        );
+        const policy = await notificationPolicy(manager, type, job.created_at);
         const [claimed] = await manager.query<{ id: string }[]>(
-          `SELECT id FROM mail_notification_deliveries WHERE id=$1 AND status='sending' FOR UPDATE`,
+          `SELECT id FROM ${table} WHERE id=$1 AND status='sending' FOR UPDATE`,
           [job.id],
         );
         if (!claimed) return;
         let reason: string | undefined;
         if (!policy.enabled) reason = 'NOTIFICATION_DISABLED';
-        else if (!thread || thread.owner_id) reason = 'ASSIGNMENT_CHANGED';
+        else if (
+          !thread ||
+          thread.owner_id !== (job.assignment_id ? job.recipient_id : null)
+        )
+          reason = 'ASSIGNMENT_CHANGED';
         else if (!this.feishu.configured) reason = 'FEISHU_NOT_CONFIGURED';
         else {
           const recipients = await websiteNotificationRecipients(
             manager,
-            null,
+            thread.owner_id,
             'mail:thread:list',
           );
           if (!recipients.some((row) => row.openId === job.open_id))
@@ -94,14 +105,14 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
         }
         if (reason) {
           await manager.query(
-            `UPDATE mail_notification_deliveries SET status='skipped',error_code=$2 WHERE id=$1`,
+            `UPDATE ${table} SET status='skipped',error_code=$2 WHERE id=$1`,
             [job.id, reason],
           );
           return;
         }
         if (policy.resume) {
           await manager.query(
-            `UPDATE mail_notification_deliveries SET status='pending',digest_at=$2,attempts=attempts-1,claimed_at=NULL WHERE id=$1`,
+            `UPDATE ${table} SET status='pending',digest_at=$2,attempts=attempts-1,claimed_at=NULL WHERE id=$1`,
             [job.id, policy.resume],
           );
           return;
@@ -111,7 +122,13 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
         >('SELECT subject,occurred_at FROM mail_messages WHERE id=$1', [
           job.first_message_id,
         ]);
-        const text = formatMailUnassignedReminder(
+        const [assignment] = job.assignment_id
+          ? await manager.query<{ previous_owner_id: string | null }[]>(
+              'SELECT previous_owner_id FROM mail_assignments WHERE id=$1',
+              [job.assignment_id],
+            )
+          : [];
+        const text = formatMailReminder(
           thread.name,
           first.subject,
           first.occurred_at,
@@ -120,11 +137,16 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
             job.thread_id,
             job.first_message_id,
           ),
+          assignment
+            ? assignment.previous_owner_id
+              ? '改派'
+              : '分配'
+            : undefined,
         );
         try {
           const result = await this.feishu.sendText(job.open_id, text, job.id);
           await manager.query(
-            `UPDATE mail_notification_deliveries SET status='sent',sent_at=now(),message_id=$2,error_code=NULL WHERE id=$1`,
+            `UPDATE ${table} SET status='sent',sent_at=now(),message_id=$2,error_code=NULL WHERE id=$1`,
             [job.id, result.messageId],
           );
         } catch (error) {
@@ -133,7 +155,7 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
             job.attempts,
           );
           await manager.query(
-            `UPDATE mail_notification_deliveries SET status=$2,error_code=$3,next_attempt_at=now()+($4::int*interval '1 second') WHERE id=$1`,
+            `UPDATE ${table} SET status=$2,error_code=$3,next_attempt_at=now()+($4::int*interval '1 second') WHERE id=$1`,
             [job.id, status, errorCode, retryAfter],
           );
         }
