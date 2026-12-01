@@ -36,8 +36,8 @@ async function create(
   const agencyId = randomUUID(),
     contactId = randomUUID();
   await h.db.query(
-    `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,country_or_region,city,country_item_id)
-    VALUES($1,next_business_code('AGY'),'Delete fixture','shengxu',$2,'Malaysia','Kunming',$3)`,
+    `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,city,country_item_id)
+    VALUES($1,next_business_code('AGY'),'Delete fixture','shengxu',$2,'Kunming',$3)`,
     [agencyId, owner.id, countryId],
   );
   await h.db.query(
