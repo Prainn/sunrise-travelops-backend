@@ -289,7 +289,17 @@ describe('WhatsApp configuration and permissions', () => {
         null,
         username,
       ).filter((p) => p.startsWith('whatsapp:')),
-    ).toHaveLength(7);
+    ).toEqual([
+      'whatsapp:conversation:assign',
+      'whatsapp:conversation:list',
+      'whatsapp:conversation:update',
+      'whatsapp:inquiry:create',
+      'whatsapp:integration:list',
+      'whatsapp:integration:manage',
+      'whatsapp:message:send',
+      'whatsapp:quick-reply:list',
+      'whatsapp:quick-reply:manage',
+    ]);
     expect(
       effectiveAccountPermissions(
         'linxi',

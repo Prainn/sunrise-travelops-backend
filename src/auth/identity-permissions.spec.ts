@@ -4,14 +4,18 @@ import { PERMISSION_DEFINITIONS, TOUR_PERMISSIONS } from './permissions';
 describe('headquarters permissions', () => {
   it('grants ROOT existing operations and ledger creation', () => {
     const permissions = effectivePermissions('headquarters', ['ROOT']);
+    const accountOnly = ['sys:identity-access:manage', 'mail:message:delete'];
+    for (const code of accountOnly) expect(permissions).not.toContain(code);
     expect(permissions).toEqual(
       expect.arrayContaining(
-        Object.keys(PERMISSION_DEFINITIONS).filter(
-          (p) =>
-            !p.startsWith('ledger:') ||
-            p.endsWith(':list') ||
-            p.endsWith(':create'),
-        ),
+        Object.keys(PERMISSION_DEFINITIONS)
+          .filter((p) => !accountOnly.includes(p))
+          .filter(
+            (p) =>
+              !p.startsWith('ledger:') ||
+              p.endsWith(':list') ||
+              p.endsWith(':create'),
+          ),
       ),
     );
   });

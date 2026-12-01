@@ -45,7 +45,7 @@ import {
 export class AccountLinksController {
   constructor(private readonly links: AccountLinksService) {}
   @Get()
-  @Permissions('sys:account-link:manage')
+  @Permissions('sys:account-link:list')
   @ApiOperation({ summary: 'List linked account groups' })
   @ApiPaginatedResponse(AccountLinkResponse)
   list(
@@ -55,7 +55,7 @@ export class AccountLinksController {
     return this.links.list(query, actor);
   }
   @Get('candidates')
-  @Permissions('sys:account-link:manage')
+  @Permissions('sys:account-link:list')
   @ApiOperation({ summary: 'List unlinked or current-group business accounts' })
   @ApiPaginatedResponse(LinkedAccountResponse)
   candidates(
@@ -65,7 +65,7 @@ export class AccountLinksController {
     return this.links.candidates(query, actor);
   }
   @Get(':id')
-  @Permissions('sys:account-link:manage')
+  @Permissions('sys:account-link:list')
   @ApiSuccessResponse({ type: AccountLinkResponse })
   get(
     @Param('id', new ParseUUIDPipe()) id: string,

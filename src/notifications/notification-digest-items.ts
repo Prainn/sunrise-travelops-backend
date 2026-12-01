@@ -1,9 +1,8 @@
 import { EntityManager } from 'typeorm';
 import type { LoginScope } from '../users/user-identity.entity';
-import { eligibleWhatsappRecipient } from '../whatsapp/whatsapp-notifications';
+import { notificationAccess } from './identity-notifications';
 import { unreadWhatsappMessageSql } from '../whatsapp/whatsapp-unread';
 import {
-  eligibleLedgerRecipient,
   LedgerReminderRow,
   reminderKind,
 } from '../ledgers/ledger-notifications.service';
@@ -46,7 +45,7 @@ export async function digestParts(
   const parts: DigestPart[] = [];
   if (!openId || !items.length) return parts;
   const identities = await manager.query<Identity[]>(
-    `SELECT u.id,u.username,u.is_superuser AS superuser,i.scope,array_agg(DISTINCT r.code) AS roles
+    `SELECT u.id,u.username,(SELECT settings FROM identity_access_settings WHERE identity_id=i.id) AS settings,u.is_superuser AS superuser,i.scope,array_agg(DISTINCT r.code) AS roles
      FROM users u JOIN user_identities i ON i.user_id=u.id JOIN identity_roles ir ON ir.identity_id=i.id
      JOIN roles r ON r.id=ir.role_id AND r.is_enabled
      WHERE u.feishu_open_id=$1 AND u.status='enabled' AND u.deleted_at IS NULL GROUP BY u.id,i.id`,
@@ -105,7 +104,8 @@ export async function digestParts(
       if (
         !identities.some(
           (i) =>
-            i.scope === 'website' && eligibleWhatsappRecipient(i, row.owner_id),
+            i.scope === 'website' &&
+            eligibleWebsiteNotificationRecipient(i, row.owner_id, row.type),
         )
       )
         continue;
@@ -122,7 +122,7 @@ export async function digestParts(
     identities.some(
       (i) =>
         i.scope === 'website' &&
-        eligibleWebsiteNotificationRecipient(i, null, 'mail:thread:assign'),
+        eligibleWebsiteNotificationRecipient(i, null, 'mail_unassigned'),
     )
   ) {
     const rows = await manager.query<{ id: string }[]>(
@@ -131,6 +131,29 @@ export async function digestParts(
       [mails, openId],
     );
     for (const row of rows) add(row.id);
+  }
+  const assigned = items
+    .filter((item) => item.type === 'mail_assignment')
+    .map((item) => item.id);
+  if (assigned.length) {
+    const rows = await manager.query<{ id: string; recipient_id: string }[]>(
+      `SELECT d.id,d.recipient_id FROM mail_assignment_deliveries d JOIN mail_threads t ON t.id=d.thread_id
+       WHERE d.id=ANY($1::uuid[]) AND d.open_id=$2 AND d.status='pending' AND t.owner_id=d.recipient_id`,
+      [assigned, openId],
+    );
+    for (const row of rows)
+      if (
+        identities.some(
+          (i) =>
+            i.scope === 'website' &&
+            eligibleWebsiteNotificationRecipient(
+              i,
+              row.recipient_id,
+              'mail_assignment',
+            ),
+        )
+      )
+        add(row.id);
   }
   const ledgers = items
     .filter((i) => i.type.includes('_ledger_'))
@@ -158,7 +181,11 @@ export async function digestParts(
             i.id === row.recipient &&
             i.scope === row.businessUnit &&
             !i.superuser &&
-            eligibleLedgerRecipient(row.businessUnit, row.kind, i.roles),
+            notificationAccess(
+              `${row.businessUnit}_ledger_${row.kind}`,
+              i.scope,
+              i,
+            ).effective,
         )
       )
         add(row.job);
@@ -182,7 +209,7 @@ export async function digestParts(
           (i) =>
             i.id === row.owner_id &&
             i.scope === row.business_unit &&
-            i.roles.includes('COORDINATOR'),
+            notificationAccess('inquiry_follow_up', i.scope, i).effective,
         )
       )
         add(row.id);

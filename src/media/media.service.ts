@@ -85,8 +85,6 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
   admin(user: AuthenticatedUser, action: string) {
     if (
       user.scope !== 'headquarters' ||
-      user.roles.includes('BOSS') ||
-      !user.roles.some((r) => ['ROOT', 'ADMIN'].includes(r)) ||
       !user.permissions.includes('sys:oss:' + action)
     )
       chatFail('AUTH_FORBIDDEN', '无OSS管理权限', 403);

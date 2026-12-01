@@ -1,4 +1,5 @@
 import { EntityManager } from 'typeorm';
+import { enqueueMailAssignment } from './mail-notifications';
 import { mailFail } from './mail.types';
 
 export async function assertMailAssignable(
@@ -25,8 +26,9 @@ export async function recordMailAssignment(
     'UPDATE mail_threads SET owner_id=$2,version=version+1 WHERE id=$1',
     [id, owner],
   );
-  await manager.query(
-    'INSERT INTO mail_assignments(thread_id,previous_owner_id,owner_id,reason,actor_id) VALUES($1,$2,$3,$4,$5)',
+  const [assignment] = await manager.query<{ id: string }[]>(
+    'INSERT INTO mail_assignments(thread_id,previous_owner_id,owner_id,reason,actor_id) VALUES($1,$2,$3,$4,$5) RETURNING id',
     [id, previous, owner, reason, actor],
   );
+  await enqueueMailAssignment(manager, id, assignment.id, owner);
 }

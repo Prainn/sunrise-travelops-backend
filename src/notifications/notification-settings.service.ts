@@ -105,10 +105,10 @@ export class NotificationSettingsService {
         FROM whatsapp_notification_batches b WHERE b.id=j.batch_id AND b.type=$1 AND j.status='pending' AND j.digest_id IS NULL`,
         args,
       );
-    else if (type === 'mail_unassigned')
+    else if (type === 'mail_unassigned' || type === 'mail_assignment')
       await manager.query(
-        `UPDATE mail_notification_deliveries j SET digest_at=${deadline('least(j.next_attempt_at,statement_timestamp())')}
-        WHERE $1::text='mail_unassigned' AND j.status='pending' AND j.digest_id IS NULL`,
+        `UPDATE ${type === 'mail_assignment' ? 'mail_assignment_deliveries' : 'mail_notification_deliveries'} j SET digest_at=${deadline('least(j.next_attempt_at,statement_timestamp())')}
+        WHERE $1::text IN ('mail_unassigned','mail_assignment') AND j.status='pending' AND j.digest_id IS NULL`,
         args,
       );
     else if (type === 'inquiry_follow_up')

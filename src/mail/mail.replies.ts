@@ -38,7 +38,7 @@ export class MailReplies {
     const t = await this.mail.thread(thread, user, m, lock);
     this.mail.writable(t, user, 'mail:message:send');
     const [row] = await m.query<MailMessage[]>(
-      `SELECT ${messageColumns} FROM mail_messages m WHERE m.id=$1 AND m.thread_id=$2 AND m.actor_id=$3 AND m.direction='outbound'${lock ? ' FOR UPDATE OF m' : ''}`,
+      `SELECT ${messageColumns} FROM mail_messages m WHERE m.id=$1 AND m.thread_id=$2 AND m.deleted_at IS NULL AND m.actor_id=$3 AND m.direction='outbound'${lock ? ' FOR UPDATE OF m' : ''}`,
       [id, thread, user.id],
     );
     if (!row) mailFail('NOT_FOUND', '回复草稿不存在或不可访问', 404);
@@ -49,7 +49,12 @@ export class MailReplies {
       mailFail('CONFLICT', '当前回复不能编辑或重复发送', 409);
     mailVersion(row.version, version);
   }
-  private async replySource(m: EntityManager, thread: string, id: string) {
+  private async replySource(
+    m: EntityManager,
+    thread: string,
+    id: string,
+    existingDraft = false,
+  ) {
     // Older locally sent messages kept their parent ID but not its References.
     const [source] = await m.query<
       Pick<
@@ -67,8 +72,8 @@ export class MailReplies {
         CASE WHEN cardinality(m.refs)=0 AND parent.internet_id IS NOT NULL THEN array_append(parent.refs,parent.internet_id)
              ELSE m.refs END AS refs
         FROM mail_messages m LEFT JOIN mail_messages parent ON parent.id=m.original_id AND parent.thread_id=m.thread_id
-        WHERE m.thread_id=$1 AND m.id=$2 AND ((m.direction='inbound' AND m.state='received') OR (m.direction='outbound' AND m.state='sent'))`,
-      [thread, id],
+        WHERE m.thread_id=$1 AND m.id=$2 AND (m.deleted_at IS NULL OR $3) AND ((m.direction='inbound' AND m.state='received') OR (m.direction='outbound' AND m.state='sent'))`,
+      [thread, id, existingDraft],
     );
     if (!source) mailFail('NOT_FOUND', '所选邮件不是此会话的已收发邮件', 404);
     const { internetId } = source;
@@ -252,7 +257,12 @@ export class MailReplies {
         (!draft.body.trim() && !draft.attachments.length)
       )
         mailFail('VALIDATION_ERROR', '请补全收件人及回复内容', 400);
-      const original = await this.replySource(m, thread, draft.originalId!);
+      const original = await this.replySource(
+        m,
+        thread,
+        draft.originalId!,
+        true,
+      );
       const [{ name, mailbox }] = await m.query<
         { name: string; mailbox: string }[]
       >(

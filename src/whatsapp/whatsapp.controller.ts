@@ -288,7 +288,7 @@ export class WhatsappController {
     return this.service.confirmFailed(id, messageId, user);
   }
   @Get('integration')
-  @Permissions('whatsapp:integration:manage')
+  @Permissions('whatsapp:integration:list')
   integration(@CurrentUser() user: AuthenticatedUser) {
     return this.service.integration(user);
   }
@@ -301,7 +301,7 @@ export class WhatsappController {
     return this.service.updateRuntime(input, user);
   }
   @Get('integration/failed-events')
-  @Permissions('whatsapp:integration:manage')
+  @Permissions('whatsapp:integration:list')
   failedEvents(
     @Query() query: PaginationQueryDto,
     @CurrentUser() user: AuthenticatedUser,

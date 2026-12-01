@@ -1,3 +1,4 @@
+import { isHeadquartersBoss } from '../auth/account-access';
 import { canCreateLinkedWebsiteLedger } from '../ledgers/ledger-access';
 import { notifyWhatsappChange } from './whatsapp-changes';
 import { unreadWhatsappMessageSql } from './whatsapp-unread';
@@ -1205,8 +1206,8 @@ export class WhatsappService {
     if (batchFingerprint) attachment = { ...attachment, batchFingerprint };
     const messageId = randomUUID();
     await manager.query(
-      `INSERT INTO whatsapp_messages(id,account_id,conversation_id,task_id,client_request_id,retry_of,direction,source,kind,text,status,actor_id,actor_identity_id,occurred_at,attachment)
-    VALUES($1::uuid,$2,$3,$1::text,$4,$5,'outbound','system',$9,$6,'queued',$7,$8,now(),$10::jsonb)`,
+      `INSERT INTO whatsapp_messages(id,account_id,conversation_id,task_id,client_request_id,retry_of,direction,source,kind,text,status,actor_id,actor_identity_id,occurred_at,attachment,sender_permission_override)
+    VALUES($1::uuid,$2,$3,$1::text,$4,$5,'outbound','system',$9,$6,'queued',$7,$8,now(),$10::jsonb,(SELECT (access_settings->>'whatsapp:message:send')::boolean FROM auth_account_sessions WHERE id=$11 AND identity_id=$8 AND version=$12))`,
       [
         messageId,
         c.accountId,
@@ -1218,6 +1219,8 @@ export class WhatsappService {
         user.identityId,
         kind,
         attachment ? JSON.stringify(attachment) : null,
+        user.sessionId ?? null,
+        user.sessionVersion ?? null,
       ],
     );
     await manager.query(
@@ -1552,14 +1555,22 @@ export class WhatsappService {
     ownerId: string | null,
   ) {
     const [actor] = await manager.query<
-      { id: string; username: string; scope: LoginScope; roles: string[] }[]
+      {
+        id: string;
+        username: string;
+        scope: LoginScope;
+        roles: string[];
+        senderOverride: boolean | null;
+      }[]
     >(
-      `SELECT u.id,u.username,i.scope,array_agg(r.code) AS roles FROM users u JOIN user_identities i ON i.user_id=u.id
+      `SELECT u.id,u.username,i.scope,(SELECT sender_permission_override FROM whatsapp_messages WHERE id=$3) AS "senderOverride",array_agg(r.code) AS roles FROM users u JOIN user_identities i ON i.user_id=u.id
        JOIN identity_roles ir ON ir.identity_id=i.id JOIN roles r ON r.id=ir.role_id
        WHERE u.id=$1 AND i.id=$2 AND u.status='enabled' AND u.deleted_at IS NULL AND r.is_enabled=true GROUP BY u.id,i.scope`,
-      [message.actorId, message.actorIdentityId],
+      [message.actorId, message.actorIdentityId, message.id],
     );
     if (!actor) return false;
+    if (actor.senderOverride === false) return false;
+    if (actor.senderOverride && isHeadquartersBoss(actor)) return true;
     const grants = effectiveAccountPermissions(
       actor.scope,
       actor.roles,
@@ -1603,13 +1614,16 @@ export class WhatsappService {
       return { messageId: m.id };
     });
   }
-  private integrationPermission(user: AuthenticatedUser) {
-    chatPermission(user, 'whatsapp:integration:manage');
-    if (!chatAdmin(user))
+  private integrationPermission(
+    user: AuthenticatedUser,
+    permission = 'whatsapp:integration:manage',
+  ) {
+    chatPermission(user, permission);
+    if (user.scope !== 'headquarters')
       chatFail('AUTH_FORBIDDEN', '仅管理员可查看接入状态', 403);
   }
   async integration(user: AuthenticatedUser) {
-    this.integrationPermission(user);
+    this.integrationPermission(user, 'whatsapp:integration:list');
     const runtime = await this.runtime.state();
     const [summary] = await this.db.query<
       Record<string, unknown>[]
@@ -1649,7 +1663,7 @@ export class WhatsappService {
     return this.runtime.update(input);
   }
   async failedEvents(query: PaginationQueryDto, user: AuthenticatedUser) {
-    this.integrationPermission(user);
+    this.integrationPermission(user, 'whatsapp:integration:list');
     const [count] = await this.db.query<{ total: string }[]>(
       `SELECT count(*)::text total FROM whatsapp_events WHERE state='failed'`,
     );
@@ -1678,6 +1692,8 @@ export class WhatsappService {
     query: PaginationQueryDto,
     user: AuthenticatedUser,
   ) {
+    if (!chatManager(user))
+      chatFail('AUTH_FORBIDDEN', '没有查看会话分配记录权限', 403);
     await this.conversation(id, user);
     const [count] = await this.db.query<{ total: string }[]>(
       'SELECT count(*)::text total FROM whatsapp_actions WHERE conversation_id=$1',

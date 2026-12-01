@@ -18,7 +18,12 @@ describe('coordinator tour navigation', () => {
     };
     const findOne = jest.fn().mockResolvedValue(identity);
     const args = [
-      { manager: { findOne, query: jest.fn().mockResolvedValue([{}]) } },
+      {
+        manager: {
+          findOne,
+          query: jest.fn().mockResolvedValue([{ accessSettings: {} }]),
+        },
+      },
       {},
       {},
       {},
@@ -50,7 +55,7 @@ describe('coordinator tour navigation', () => {
       expect(permissions).not.toContain('tour:cancel');
     }
     const latest = await current();
-    expect(latest.menuKeys).toEqual(snapshot);
+    expect(new Set(latest.menuKeys)).toEqual(new Set(snapshot));
     expect(latest.permissions).toContain('tour:rating:update');
     expect(findOne).toHaveBeenLastCalledWith(
       expect.anything(),

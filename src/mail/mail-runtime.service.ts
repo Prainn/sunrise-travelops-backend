@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
-import { isFullAdministrator } from '../auth/account-access';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import {
   integrationEnvironment,
@@ -85,14 +84,17 @@ export class MailRuntime {
     return this.present(row);
   }
 
-  private requireAdministrator(user: AuthenticatedUser) {
-    requireMail(user, 'whatsapp:integration:manage');
-    if (!isFullAdministrator(user))
+  private requireAdministrator(
+    user: AuthenticatedUser,
+    permission = 'whatsapp:integration:manage',
+  ) {
+    requireMail(user, permission);
+    if (user.scope !== 'headquarters')
       mailFail('AUTH_FORBIDDEN', '仅管理员可查看接入状态', 403);
   }
 
   async integration(user: AuthenticatedUser) {
-    this.requireAdministrator(user);
+    this.requireAdministrator(user, 'whatsapp:integration:list');
     const [runtime, rows] = await Promise.all([
       this.state(),
       this.db.query<(SyncActivity & { mailbox: string; folder: string })[]>(

@@ -282,13 +282,47 @@ export class WebsiteService {
         { currentVersion: itinerary.version },
       );
   }
-  private async inquiry(
+  private transferColumn(offset: number) {
+    return `($${offset + 1}::boolean AND NOT EXISTS(
+          SELECT 1 FROM mail_threads mt WHERE mt.inquiry_id=i.id AND
+          (NOT $${offset + 2}::boolean OR mt.assignment_locked OR EXISTS(SELECT 1 FROM mail_messages mm WHERE mm.thread_id=mt.id AND mm.state IN ('preparing','sending','unknown')))
+        ) AND NOT EXISTS(
+          SELECT 1 FROM whatsapp_conversations wc WHERE wc.inquiry_id=i.id AND
+          (NOT $${offset + 3}::boolean OR wc.assignment_locked_at IS NOT NULL OR wc.state='archived'
+           OR EXISTS(SELECT 1 FROM direct_ledgers dl WHERE dl.website_inquiry_id=i.id)
+           OR EXISTS(SELECT 1 FROM tours t WHERE t.source_module='website' AND t.inquiry_id=i.id))
+        ))`;
+  }
+
+  private transferFlags(user: AuthenticatedUser) {
+    return [
+      user.permissions.includes('website:inquiry:transfer'),
+      user.permissions.includes('mail:thread:assign'),
+      chatManager(user) &&
+        user.permissions.includes('whatsapp:conversation:assign'),
+    ];
+  }
+
+  async canTransferMailInquiry(
+    id: string,
+    user: AuthenticatedUser,
+    manager: EntityManager,
+  ) {
+    if (
+      !user.permissions.includes('website:inquiry:list') ||
+      !user.permissions.includes('website:inquiry:transfer')
+    )
+      return false;
+    const row = await this.findInquiry(id, user, manager);
+    return row ? this.inquiryResponse(row, user).canTransfer === true : false;
+  }
+
+  private async findInquiry(
     id: string,
     user: AuthenticatedUser,
     manager = this.db.manager,
     lock = false,
-  ): Promise<WebsiteInquiry> {
-    this.permission(user, 'website:inquiry:list');
+  ) {
     const params: unknown[] = [id];
     let scope =
       user.scope === 'headquarters'
@@ -297,13 +331,24 @@ export class WebsiteService {
     if (!this.allInquiries(user))
       scope += ` AND i.owner_id=$${params.push(user.id)}`;
     const rows = await manager.query<WebsiteInquiry[]>(
-      `SELECT ${inquiryColumns} FROM website_inquiries i
+      `SELECT ${inquiryColumns},${this.transferColumn(params.length)} AS "canTransfer" FROM website_inquiries i
       WHERE i.deleted_at IS NULL AND i.id=$1${scope}${lock ? ' FOR UPDATE OF i' : ''}`,
-      params,
+      [...params, ...this.transferFlags(user)],
     );
-    if (!rows[0])
+    return rows[0];
+  }
+
+  private async inquiry(
+    id: string,
+    user: AuthenticatedUser,
+    manager = this.db.manager,
+    lock = false,
+  ): Promise<WebsiteInquiry> {
+    this.permission(user, 'website:inquiry:list');
+    const row = await this.findInquiry(id, user, manager, lock);
+    if (!row)
       fail('INQUIRY_NOT_FOUND', '独立站询盘不存在', HttpStatus.NOT_FOUND);
-    return this.inquiryResponse(rows[0], user);
+    return this.inquiryResponse(row, user);
   }
   private inquiryResponse(
     row: WebsiteInquiry,
@@ -311,6 +356,23 @@ export class WebsiteService {
   ): WebsiteInquiry {
     return {
       ...row,
+      canCreateItinerary:
+        user.permissions.includes('website:itinerary:create') &&
+        !row.hasActiveTour &&
+        !['archived', 'lost'].includes(row.status),
+      canEdit:
+        !row.hasActiveTour &&
+        !['archived', 'lost'].includes(row.status) &&
+        user.permissions.includes('website:inquiry:update'),
+      canArchive:
+        !row.hasActiveTour &&
+        !['archived', 'lost'].includes(row.status) &&
+        user.permissions.includes('website:inquiry:archive'),
+      canTransfer:
+        user.permissions.includes('website:inquiry:transfer') &&
+        Boolean(row.canTransfer) &&
+        !row.hasActiveTour &&
+        !['archived', 'lost'].includes(row.status),
       canDelete:
         !row.hasActiveTour &&
         canDeleteInquiry(user, row.ownerId, 'website:inquiry:delete'),
@@ -851,9 +913,9 @@ export class WebsiteService {
       (query.page - 1) * query.pageSize,
     ];
     const list = await this.db.manager.query<WebsiteInquiry[]>(
-      `SELECT ${inquiryColumns} FROM website_inquiries i${where}
+      `SELECT ${inquiryColumns},${this.transferColumn(params.length + 2)} AS "canTransfer" FROM website_inquiries i${where}
       ORDER BY i.created_at DESC,i.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-      paging,
+      [...paging, ...this.transferFlags(user)],
     );
     return {
       list: list.map((row) => this.inquiryResponse(row, user)),
@@ -873,7 +935,7 @@ export class WebsiteService {
       const [source] = await this.db.query<
         { threadId: string; messageId: string; mailbox: string }[]
       >(
-        'SELECT id AS "threadId",source_message_id AS "messageId",mailbox FROM mail_threads WHERE inquiry_id=$1',
+        'SELECT id AS "threadId",source_message_id AS "messageId",mailbox FROM mail_threads t WHERE inquiry_id=$1 AND EXISTS(SELECT 1 FROM mail_messages m WHERE m.id=t.source_message_id AND m.deleted_at IS NULL)',
         [id],
       );
       return { ...inquiry, mailSource: source ?? null };
@@ -1156,12 +1218,6 @@ export class WebsiteService {
       );
       if (mail) {
         requireMail(user, 'mail:thread:assign');
-        if (!mailManager(user))
-          fail(
-            'AUTH_FORBIDDEN',
-            '只有主管可改派邮件询盘',
-            HttpStatus.FORBIDDEN,
-          );
         await assertMailAssignable(manager, mail);
       }
       await this.mutable(old, manager);
@@ -1386,25 +1442,32 @@ export class WebsiteService {
 
   async itineraries(inquiryId: string, user: AuthenticatedUser) {
     this.permission(user, 'website:itinerary:list');
-    await this.inquiry(inquiryId, user);
+    const inquiry = await this.inquiry(inquiryId, user);
     const rows = await this.db.manager.query<ItineraryRow[]>(
       `SELECT ${itineraryColumns} FROM website_itineraries WHERE inquiry_id=$1 ORDER BY created_at DESC,id DESC`,
       [inquiryId],
     );
     return Promise.all(
       rows.map(async (row) =>
-        this.itineraryResponse({
-          ...row,
-          ...(await loadWebsiteDetails(this.db.manager, row.id)),
-        }),
+        this.itineraryResponse(
+          {
+            ...row,
+            ...(await loadWebsiteDetails(this.db.manager, row.id)),
+          },
+          inquiry,
+          user,
+        ),
       ),
     );
   }
   async itineraryDetail(id: string, user: AuthenticatedUser) {
-    return this.itineraryResponse((await this.itinerary(id, user)).itinerary);
+    const { inquiry, itinerary } = await this.itinerary(id, user);
+    return this.itineraryResponse(itinerary, inquiry, user);
   }
   private async itineraryResponse(
     itinerary: WebsiteItinerary,
+    inquiry: WebsiteInquiry,
+    user: AuthenticatedUser,
     manager = this.db.manager,
   ): Promise<WebsiteItineraryResponse> {
     const config = await this.config(
@@ -1412,8 +1475,19 @@ export class WebsiteService {
       itinerary.businessUnit,
       itinerary.configVersion,
     );
+    const mutable =
+      itinerary.status === 'draft' &&
+      !inquiry.hasActiveTour &&
+      !['archived', 'lost'].includes(inquiry.status);
     return {
       ...itinerary,
+      canEditItinerary:
+        mutable && user.permissions.includes('website:itinerary:update'),
+      canConfirmItinerary:
+        mutable && user.permissions.includes('website:itinerary:confirm'),
+      canDownloadItinerary: user.permissions.includes(
+        'website:itinerary:download',
+      ),
       attractionPriceReference: websiteAttractionPriceReference(
         itinerary.days,
         config,
@@ -1859,7 +1933,12 @@ export class WebsiteService {
       saved.itinerary,
       { metadata },
     );
-    return this.itineraryResponse(saved.itinerary, manager);
+    return this.itineraryResponse(
+      saved.itinerary,
+      saved.inquiry,
+      user,
+      manager,
+    );
   }
   async createItinerary(
     inquiryId: string,
@@ -1920,7 +1999,12 @@ export class WebsiteService {
       itinerary,
       saved.itinerary,
     );
-    return this.itineraryResponse(saved.itinerary, manager);
+    return this.itineraryResponse(
+      saved.itinerary,
+      saved.inquiry,
+      user,
+      manager,
+    );
   }
   async saveItinerary(
     id: string,
