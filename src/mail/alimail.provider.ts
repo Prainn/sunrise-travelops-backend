@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   MAILBOX,
+  outboundAttachmentType,
+  mailFail,
   MailAddress,
   headerIds,
   readableText,
@@ -256,19 +258,9 @@ export class AliMailProvider {
     };
   }
   async upload(mailbox: string, id: string, name: string, bytes: Buffer) {
-    const types: Record<string, string> = {
-      pdf: 'application/pdf',
-      doc: 'application/msword',
-      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      png: 'image/png',
-      gif: 'image/gif',
-      webp: 'image/webp',
-    };
-    const contentType =
-      types[name.split('.').at(-1)?.toLowerCase() ?? ''] ??
-      'application/octet-stream';
+    const contentType = outboundAttachmentType(name);
+    if (!contentType)
+      mailFail('VALIDATION_ERROR', '仅支持发送 PDF 和图片附件', 400);
     const { uploadUrl } = await this.json<{ uploadUrl: string }>(
       this.messagePath(mailbox, id) + '/attachments/createUploadSession',
       'POST',

@@ -131,6 +131,8 @@ async function main() {
           : 'SUCCESS',
     );
   };
+  await upload(pdf, 'trip.DOCX', 400);
+  await upload(pdf, 'trip.doc', 400);
   await upload(Buffer.from('plain text'), 'spoof.pdf', 400);
   await upload(Buffer.alloc(MAX_DOCUMENT_BYTES + 1), 'oversize.pdf', 413);
   const draft = await upload();
@@ -182,6 +184,14 @@ async function main() {
     await h.call<Page<ChatMessage>>(manager, 'GET', path + '/messages')
   ).list[0];
   assert.equal(conflict.text, 'ZZ.doctest');
+  const setStoredType = (extension: string) =>
+    h.db.query('UPDATE whatsapp_documents SET extension=$1 WHERE id=$2', [
+      extension,
+      draft.id,
+    ]);
+  await setStoredType('docx');
+  await h.call(manager, 'POST', send, request, 400, 'VALIDATION_ERROR');
+  await setStoredType('pdf');
   const { messages } = await h.call<Batch>(manager, 'POST', send, request, 201);
   assert.deepEqual(
     messages.map((m) => [m.kind, m.text, m.status]),
@@ -358,6 +368,16 @@ async function main() {
     globalThis.fetch = originalFetch;
   }
   assert.deepEqual(order, ['行程.PDF', '附上您的行程。']);
+  await setStoredType('doc');
+  await h.call(
+    manager,
+    'POST',
+    path + '/messages/' + messages[0].id + '/retry',
+    { clientRequestId: randomUUID() },
+    400,
+    'VALIDATION_ERROR',
+  );
+  await setStoredType('pdf');
   const retried = await h.call<ChatMessage>(
     manager,
     'POST',

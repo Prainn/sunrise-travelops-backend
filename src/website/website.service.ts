@@ -2424,6 +2424,7 @@ export class WebsiteService {
     user: AuthenticatedUser,
     manager: EntityManager,
     lock: boolean,
+    includeNoShopping = true,
   ) {
     const { inquiry, itinerary } = await this.itinerary(
       id,
@@ -2439,7 +2440,9 @@ export class WebsiteService {
       );
     const preview =
       itinerary.status === 'draft'
-        ? await this.previewData(manager, inquiry, itinerary)
+        ? await this.previewData(manager, inquiry, itinerary, {
+            includeNoShopping,
+          })
         : await this.frozen(manager, id);
     const config = await this.config(
       manager,
