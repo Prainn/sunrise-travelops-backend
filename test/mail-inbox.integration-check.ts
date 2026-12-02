@@ -318,6 +318,7 @@ async function main() {
         MailThread & {
           messages: MailReadingMessage[];
           canAssign: boolean;
+          assignmentBlockedReason: string | null;
           canUpdateCustomer: boolean;
           ledger: { id: string; orderNo: string } | null;
           canCreateLedger: boolean;
@@ -364,8 +365,12 @@ async function main() {
       403,
       'AUTH_FORBIDDEN',
     );
-    assert.equal((await detail()).canAssign, false);
-    assert.equal((await detail(admin)).canAssign, true);
+    const managerDetail = await detail();
+    assert.equal(managerDetail.canAssign, false);
+    assert.equal(managerDetail.assignmentBlockedReason, 'permission');
+    const adminDetail = await detail(admin);
+    assert.equal(adminDetail.canAssign, true);
+    assert.equal(adminDetail.assignmentBlockedReason, null);
     await h.call(mgr, 'GET', '/mail/owners', undefined, 403, 'AUTH_FORBIDDEN');
     const owners = await h.call<{ id: string }[]>(admin, 'GET', '/mail/owners');
     assert(owners.some((owner) => owner.id === alice.id));
@@ -839,6 +844,7 @@ async function main() {
       201,
     );
     assert.equal(uncertain.state, 'unknown');
+    assert.equal((await detail(admin)).assignmentBlockedReason, 'send_unknown');
     await h.call(
       alice,
       'POST',

@@ -653,7 +653,15 @@ export class WebsiteCreateItineraryDto extends WebsiteItineraryDto {
 export class WebsiteGenerateDto extends WebsiteVersionDto {
   @IsUUID() skeletonId: string;
 }
+export class WebsitePreviewQuery {
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  includeNoShopping?: 'true' | 'false';
+}
 export class WebsiteConfirmDto extends WebsiteVersionDto {
+  @ValidateIf((o: WebsiteConfirmDto) => o.includeNoShopping !== undefined)
+  @IsBoolean()
+  includeNoShopping?: boolean;
   @IsInt() @Min(1) inquiryVersion: number;
   @IsArray()
   @ArrayUnique()

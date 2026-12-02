@@ -303,7 +303,7 @@ export class WebsiteService {
     ];
   }
 
-  async canTransferMailInquiry(
+  async mailInquiryTransferBlock(
     id: string,
     user: AuthenticatedUser,
     manager: EntityManager,
@@ -312,9 +312,15 @@ export class WebsiteService {
       !user.permissions.includes('website:inquiry:list') ||
       !user.permissions.includes('website:inquiry:transfer')
     )
-      return false;
+      return 'inquiry_permission';
     const row = await this.findInquiry(id, user, manager);
-    return row ? this.inquiryResponse(row, user).canTransfer === true : false;
+    if (!row) return 'inquiry_transfer';
+    if (row.hasActiveTour) return 'locked';
+    if (row.status === 'archived') return 'inquiry_archived';
+    if (row.status === 'lost') return 'inquiry_lost';
+    return this.inquiryResponse(row, user).canTransfer
+      ? null
+      : 'inquiry_transfer';
   }
 
   private async findInquiry(
@@ -2212,14 +2218,20 @@ export class WebsiteService {
           includesGuide: options.includesGuide,
         })),
       },
-      itinerary,
+      { savedItinerary: itinerary },
     );
   }
   private async previewData(
     manager: EntityManager,
     inquiry: WebsiteInquiry,
     itinerary: WebsiteItinerary,
-    savedItinerary = itinerary,
+    {
+      savedItinerary = itinerary,
+      includeNoShopping = true,
+    }: {
+      savedItinerary?: WebsiteItinerary;
+      includeNoShopping?: boolean;
+    } = {},
   ) {
     const config = await this.config(
       manager,
@@ -2250,10 +2262,16 @@ export class WebsiteService {
        JOIN system_business_dictionary_types t ON t.id=i.type_id AND t.deleted_at IS NULL
        WHERE t.code IN ('guide-language','vehicle-type') AND i.deleted_at IS NULL`,
     );
-    const result = buildWebsitePreview(inquiry, itinerary, config, {
-      languages: labels.filter((item) => item.type === 'guide-language'),
-      vehicles: labels.filter((item) => item.type === 'vehicle-type'),
-    });
+    const result = buildWebsitePreview(
+      inquiry,
+      itinerary,
+      config,
+      {
+        languages: labels.filter((item) => item.type === 'guide-language'),
+        vehicles: labels.filter((item) => item.type === 'vehicle-type'),
+      },
+      includeNoShopping,
+    );
     if (itinerary.reorderDraft)
       result.issues.push({
         code: 'REORDER_PENDING',
@@ -2430,7 +2448,7 @@ export class WebsiteService {
     );
     return { inquiry, itinerary, preview, config };
   }
-  async preview(id: string, user: AuthenticatedUser) {
+  async preview(id: string, user: AuthenticatedUser, includeNoShopping = true) {
     const { inquiry, itinerary } = await this.itinerary(id, user);
     if (itinerary.status === 'quoted') {
       const frozen = await this.frozen(this.db.manager, id);
@@ -2438,7 +2456,9 @@ export class WebsiteService {
         fail('PDF_NOT_READY', '已确认报价不存在', HttpStatus.CONFLICT);
       return frozen;
     }
-    return this.previewData(this.db.manager, inquiry, itinerary);
+    return this.previewData(this.db.manager, inquiry, itinerary, {
+      includeNoShopping,
+    });
   }
   async confirm(
     id: string,
@@ -2471,7 +2491,9 @@ export class WebsiteService {
           HttpStatus.CONFLICT,
           { currentConfigVersion: current.version },
         );
-      const preview = await this.previewData(manager, inquiry, itinerary);
+      const preview = await this.previewData(manager, inquiry, itinerary, {
+        includeNoShopping: input.includeNoShopping,
+      });
       const errors = preview.issues.filter((i) => i.severity === 'ERROR');
       if (errors.length)
         fail('PDF_NOT_READY', '正式报价校验未通过', HttpStatus.BAD_REQUEST, {

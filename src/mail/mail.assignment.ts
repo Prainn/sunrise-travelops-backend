@@ -2,17 +2,28 @@ import { EntityManager } from 'typeorm';
 import { enqueueMailAssignment } from './mail-notifications';
 import { mailFail } from './mail.types';
 
+export async function mailAssignmentBlock(
+  manager: EntityManager,
+  thread: { id: string; assignmentLocked: boolean },
+) {
+  if (thread.assignmentLocked) return 'locked';
+  const [pending] = await manager.query<{ state: string }[]>(
+    `SELECT state FROM mail_messages WHERE thread_id=$1 AND state IN ('preparing','sending','unknown')
+     ORDER BY (state='unknown') DESC LIMIT 1`,
+    [thread.id],
+  );
+  if (!pending) return null;
+  return pending.state === 'unknown' ? 'send_unknown' : 'sending';
+}
+
 export async function assertMailAssignable(
   manager: EntityManager,
   thread: { id: string; assignmentLocked: boolean },
 ) {
-  if (thread.assignmentLocked)
+  const reason = await mailAssignmentBlock(manager, thread);
+  if (reason === 'locked')
     mailFail('CONFLICT', '已生成台账或成团，不能改派', 409);
-  const [pending] = await manager.query<{ id: string }[]>(
-    "SELECT id FROM mail_messages WHERE thread_id=$1 AND state IN ('preparing','sending','unknown') LIMIT 1",
-    [thread.id],
-  );
-  if (pending) mailFail('CONFLICT', '请先核实正在发送的邮件', 409);
+  if (reason) mailFail('CONFLICT', '请先核实正在发送的邮件', 409);
 }
 export async function recordMailAssignment(
   manager: EntityManager,
