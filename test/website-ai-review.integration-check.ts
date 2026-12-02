@@ -122,14 +122,28 @@ async function main() {
     assert.equal(req.max_tokens, probe ? 8 : 32_768);
     if (!probe) {
       reviews++;
-      const { plan } = JSON.parse(req.messages[1].content) as {
-        plan: Pick<WebsitePreview, 'english' | 'chinese'>;
+      const { plan, sources } = JSON.parse(req.messages[1].content) as {
+        plan: Pick<WebsitePreview, 'english' | 'chinese'> & {
+          inquiry: { requirements: string };
+          itinerary: { days: unknown[]; prices: unknown[] };
+        };
+        sources: { text: string }[];
       };
       for (const output of [plan.english, plan.chinese])
         assert.equal(Object.hasOwn(output, 'noShopping'), reviews !== 1);
-      assert(req.messages[1].content.includes('请安排双床'));
+      assert.equal(plan.inquiry.requirements, reviews === 4 ? '' : '轻松');
+      if (reviews >= 3) {
+        assert.deepEqual(sources, []);
+        assert.equal(plan.itinerary.days.length, 1);
+        assert.equal(plan.itinerary.prices.length, 1);
+        assert(
+          req.messages[0].content.includes('原始需求为空时直接审查方案本身'),
+        );
+      } else {
+        assert(sources.some((s) => s.text.includes('请安排双床')));
+      }
       assert(!req.messages[1].content.includes('client@example.test'));
-      if (reviews === 3) {
+      if (reviews === 4) {
         enteredFinalReview();
         await finalReportReady;
       } else {
@@ -147,7 +161,7 @@ async function main() {
               ? 'OK'
               : JSON.stringify({
                   summary: longSummary,
-                  coverage: '已查邮件',
+                  coverage: reviews >= 3 ? '已查行程与报价' : '已查邮件',
                   severe: [],
                   medium: [],
                   minor: [],
@@ -267,7 +281,7 @@ async function main() {
         inquiryVersion: number;
       }>(owner, 'GET', endpoint + '?includeNoShopping=' + includeNoShopping);
     const a = await state();
-    assert(a.reasons.some((r) => r.includes('未关联')));
+    assert(!a.eligible);
     assert(a.reasons.some((r) => r.includes('校验')));
     await h.db.query(
       'UPDATE mail_threads SET inquiry_id=$1,owner_id=$2 WHERE id=$3',
@@ -598,11 +612,35 @@ async function main() {
       "UPDATE website_itineraries SET status='draft' WHERE id=$1",
       [plan],
     );
-    await h.db.query('UPDATE mail_threads SET inquiry_id=$1 WHERE id=$2', [
-      inquiry.id,
-      thread,
-    ]);
     await h.call(mango, 'PUT', settings, { ...cfg, version: disabled.version });
+    const unlinked = await state();
+    assert(unlinked.eligible);
+    const review = await h.call(
+      owner,
+      'POST',
+      endpoint,
+      {
+        ...dto,
+        includeNoShopping: true,
+        requestId: randomUUID(),
+      },
+      202,
+    );
+    const stream = watch(review.id, owner.token);
+    assert.equal(await stream.closed, 1000);
+    const reviewed = await h.call<{
+      status: string;
+      materials: unknown[];
+      plan: { inquiry: { requirements: string } };
+    }>(owner, 'GET', '/website/itinerary-ai-reviews/' + review.id);
+    assert.equal(reviewed.status, 'completed');
+    assert.deepEqual(reviewed.materials, []);
+    assert.equal(reviewed.plan.inquiry.requirements, '轻松');
+    assert.equal((await state()).materialStatus, 'unchanged');
+    await h.db.query(
+      "UPDATE website_inquiries SET requirements='' WHERE id=$1",
+      [inquiry.id],
+    );
     const last = await h.call(
       owner,
       'POST',
@@ -641,9 +679,9 @@ async function main() {
       status: 'completed',
       summary: longSummary,
       tokens: 20_000,
-      rows: 3,
+      rows: 4,
     });
-    assert.equal(reviews, 3);
+    assert.equal(reviews, 4);
     console.log('AI review migration and HTTP checks passed:', h.requests);
   } finally {
     finishFinalReview();

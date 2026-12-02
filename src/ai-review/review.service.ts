@@ -60,6 +60,10 @@ function scrubbedJson(data: unknown) {
   );
 }
 type Context = Awaited<ReturnType<ReviewService['context']>>;
+const noCommunicationInstruction =
+  '本次没有可用的沟通材料。以 plan.inquiry.requirements 中已有的原始需求核对行程；原始需求为空时直接审查方案本身。' +
+  '核对逐日安排、报价、双语条款和已确认警告，引用实际存在的 plan 字段路径。' +
+  '在 coverage 中说明材料范围，跳过仅凭对话才能判断的客户确认、承诺和变更，不推测其内容，也不把缺少沟通记录列为问题。';
 const stages = [
   '读取行程和双语报价',
   '整理客户沟通与附件',
@@ -130,8 +134,6 @@ export class ReviewService implements OnModuleDestroy {
       ['archived', 'lost'].includes(inquiry.status)
     )
       reasons.push('行程或询盘已锁定');
-    if (!links.mail.length && !links.whatsapp.length)
-      reasons.push('该询盘未关联可查看的 WhatsApp 或邮件，无法发起 AI 审查');
     if (!settings.enabled) reasons.push('AI 审查已停用');
     if (!settings.encrypted_key) reasons.push('未配置 DeepSeek API Key');
     if (!preview || errors.length) reasons.push('当前版本未通过全部行程校验');
@@ -347,7 +349,11 @@ export class ReviewService implements OnModuleDestroy {
       const result = await this.provider.complete(
         this.settings.key(ctx.settings),
         ctx.settings.model,
-        ctx.settings.prompt + '\n' + formatInstruction,
+        [
+          ctx.settings.prompt,
+          ...(sources.length ? [] : [noCommunicationInstruction]),
+          formatInstruction,
+        ].join('\n'),
         data,
       );
       await this.db.query(
