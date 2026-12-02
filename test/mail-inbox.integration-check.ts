@@ -646,10 +646,8 @@ async function main() {
     const files: [string, Buffer][] = [
       ['image.png', png],
       ['quote.pdf', pdf],
-      ['trip.doc', doc],
-      ['trip.docx', word],
     ];
-    const attach = async (name: string, bytes: Buffer) => {
+    const attach = async (name: string, bytes: Buffer, status = 201) => {
       const form = new FormData();
       form.append('file', new Blob([new Uint8Array(bytes)]), name);
       return h.call<MailMessage>(
@@ -657,10 +655,28 @@ async function main() {
         'POST',
         draftPath + '/attachments',
         form,
-        201,
+        status,
+        status === 400 ? 'VALIDATION_ERROR' : 'SUCCESS',
       );
     };
+    await attach('trip.doc', doc, 400);
+    await attach('trip.DOCX', word, 400);
+    await attach('fake.pdf', word, 400);
+    await attach('fake.png', doc, 400);
     draft = await attach('remove.pdf', pdf);
+    await h.db.query(
+      "UPDATE mail_attachments SET file_name='legacy.docx' WHERE id=$1",
+      [draft.attachments[0].id],
+    );
+    await h.call(
+      alice,
+      'POST',
+      draftPath + '/send',
+      { version: draft.version },
+      400,
+      'VALIDATION_ERROR',
+    );
+    assert.equal(sendCalls, 0);
     draft = await h.call<MailMessage>(
       alice,
       'DELETE',
@@ -669,7 +685,7 @@ async function main() {
     assert.equal(draft.attachments.length, 0);
     await sync.poll();
     for (const [name, bytes] of files) draft = await attach(name, bytes);
-    assert.equal(draft.attachments.length, 4);
+    assert.equal(draft.attachments.length, 2);
     await Promise.all(
       [1, 2].map(() =>
         h.call(

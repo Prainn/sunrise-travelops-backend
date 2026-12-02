@@ -5,7 +5,7 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { outboundPaused } from '../common/integration-runtime';
 import { MediaConfig } from '../media/media.config';
 import { MediaStorage } from '../media/media.storage';
-import { validateDocument } from '../media/media.document-format';
+import { validateOutboundPdf } from '../media/media.document-format';
 import { prepareImage } from '../media/media.images';
 import { AliMailError, AliMailProvider } from './alimail.provider';
 import {
@@ -15,7 +15,12 @@ import {
 import { MailVersionDto, SaveMailDraftDto } from './mail.dto';
 import { MailRuntime } from './mail-runtime.service';
 import { MailService, mailVersion, messageColumns } from './mail.service';
-import { MailMessage, mailFail, mailSignature } from './mail.types';
+import {
+  MailMessage,
+  mailFail,
+  mailSignature,
+  outboundAttachmentType,
+} from './mail.types';
 import { mailObjectKey, safeMailFileName } from './mail.sync';
 
 @Injectable()
@@ -171,11 +176,14 @@ export class MailReplies {
     if (!file?.buffer.length) mailFail('VALIDATION_ERROR', '请选择附件', 400);
     await this.reply(this.db.manager, thread, id, user);
     let name: string;
-    if (/\.(pdf|docx?)$/i.test(file.originalname))
-      name = (await validateDocument(file.buffer, file.originalname)).fileName;
+    const type = outboundAttachmentType(file.originalname);
+    if (!type) mailFail('VALIDATION_ERROR', '仅支持发送 PDF 和图片附件', 400);
+    if (type === 'application/pdf')
+      name = (await validateOutboundPdf(file.buffer, file.originalname))
+        .fileName;
     else {
       const image = await prepareImage(file.buffer, 'image').catch(() =>
-        mailFail('VALIDATION_ERROR', '请选择有效的图片、PDF 或 Word', 400),
+        mailFail('VALIDATION_ERROR', '请选择有效的图片或 PDF', 400),
       );
       let decoded = file.originalname;
       if (Array.from(decoded).every((c) => c.charCodeAt(0) <= 255)) {
@@ -257,6 +265,10 @@ export class MailReplies {
         (!draft.body.trim() && !draft.attachments.length)
       )
         mailFail('VALIDATION_ERROR', '请补全收件人及回复内容', 400);
+      if (
+        draft.attachments.some((file) => !outboundAttachmentType(file.fileName))
+      )
+        mailFail('VALIDATION_ERROR', '请先移除非 PDF 或图片的附件再发送', 400);
       const original = await this.replySource(
         m,
         thread,
