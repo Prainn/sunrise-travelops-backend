@@ -1664,6 +1664,29 @@ describe('compact bilingual customer itinerary', () => {
     expect(preview.english.notes).not.toContain('NO SHOPPING.');
     expect(preview.english.noShopping).toBe('NO SHOPPING.');
     expect(preview.chinese.noShopping).toBe('无购物。');
+    expect(preview.includeNoShopping).toBe(true);
+    config.templates = config.templates.filter(
+      (item) => item.code !== 'no-shopping',
+    );
+    const without = buildWebsitePreview(
+      inquiry,
+      itinerary,
+      config,
+      undefined,
+      false,
+    );
+    expect(without.includeNoShopping).toBe(false);
+    expect(without.english).not.toHaveProperty('noShopping');
+    expect(without.chinese).not.toHaveProperty('noShopping');
+    expect(without.issues).toEqual(preview.issues);
+    const missing = buildWebsitePreview(inquiry, itinerary, config).issues;
+    expect(
+      missing.some(
+        (issue) =>
+          issue.code === 'CONFIG_NOT_READY' &&
+          issue.message.includes('no-shopping'),
+      ),
+    ).toBe(true);
     expect(preview.validationVersion).toBe(7);
   });
 });

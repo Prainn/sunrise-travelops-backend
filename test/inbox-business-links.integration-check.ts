@@ -224,10 +224,14 @@ async function main() {
   assert(linked.changed && linked.ledgerId === l2.id);
   const details = await h.call<{
     ledger: { id: string };
-    capabilities: { canAssign: boolean };
+    capabilities: {
+      canAssign: boolean;
+      assignmentBlockedReason: string | null;
+    };
   }>(manager, 'GET', second);
   assert.equal(details.ledger.id, l2.id);
   assert.equal(details.capabilities.canAssign, false);
+  assert.equal(details.capabilities.assignmentBlockedReason, 'locked');
   console.log('Business link requests verified:', h.requests);
 }
 void main()

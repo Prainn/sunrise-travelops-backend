@@ -343,6 +343,7 @@ export function buildWebsitePreview(
   itinerary: WebsiteItinerary,
   config: WebsiteConfig,
   dictionaries: WebsiteReportDictionaries = { languages: [], vehicles: [] },
+  includeNoShopping = true,
 ): WebsitePreview {
   const nightly = itinerary.hotelPricingMode === 'nightly';
   const accommodation = nightly
@@ -375,6 +376,7 @@ export function buildWebsitePreview(
     message: string,
     dayNumber?: number,
     target?: WebsiteValidation['target'],
+    templateCode?: string,
   ) {
     const key = JSON.stringify([code, severity, dayNumber, message, target]);
     if (seenIssues.has(key)) return;
@@ -385,6 +387,7 @@ export function buildWebsitePreview(
       message,
       ...(dayNumber ? { dayNumber } : {}),
       ...(target ? { target } : {}),
+      ...(templateCode ? { templateCode } : {}),
     });
   }
   if (
@@ -825,7 +828,14 @@ export function buildWebsitePreview(
         (item) => item.code === code && item.status === 'enabled',
       );
       if (!record || !record.en.trim() || !record.zh.trim()) {
-        issue('CONFIG_NOT_READY', 'ERROR', `请维护并启用双语文案 ${code}`);
+        issue(
+          'CONFIG_NOT_READY',
+          'ERROR',
+          `请维护并启用双语文案 ${code}`,
+          undefined,
+          undefined,
+          code,
+        );
         return '';
       }
       return interpolate(record[language], values, code);
@@ -841,6 +851,9 @@ export function buildWebsitePreview(
             'CONFIG_NOT_READY',
             'ERROR',
             `文案 ${code} 的变量 ${key} 缺少值`,
+            undefined,
+            undefined,
+            code,
           );
           return '';
         }
@@ -1269,13 +1282,14 @@ export function buildWebsitePreview(
       notes: [template('peak-season'), template('hotel-substitution')].filter(
         Boolean,
       ),
-      noShopping: template('no-shopping'),
+      ...(includeNoShopping ? { noShopping: template('no-shopping') } : {}),
     };
   }
   const english = output('en');
   const chinese = output('zh');
   return {
     itineraryId: itinerary.id,
+    includeNoShopping,
     sourceVersion: itinerary.version,
     inquiryVersion: inquiry.version,
     configVersion: config.version,

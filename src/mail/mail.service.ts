@@ -6,7 +6,11 @@ import {
   linkBusiness,
 } from '../website/inbox-business-links';
 import { canCreateLinkedWebsiteLedger } from '../ledgers/ledger-access';
-import { assertMailAssignable, recordMailAssignment } from './mail.assignment';
+import {
+  assertMailAssignable,
+  mailAssignmentBlock,
+  recordMailAssignment,
+} from './mail.assignment';
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuthenticatedUser } from '../auth/auth.types';
@@ -201,6 +205,19 @@ export class MailService {
       user,
     );
   }
+  private async assignmentBlockedReason(
+    thread: MailThread,
+    user: AuthenticatedUser,
+    manager: EntityManager,
+  ) {
+    if (!user.permissions.includes('mail:thread:assign')) return 'permission';
+    const blocked = await mailAssignmentBlock(manager, thread);
+    if (blocked) return blocked;
+    return thread.inquiryId
+      ? this.website.mailInquiryTransferBlock(thread.inquiryId, user, manager)
+      : null;
+  }
+
   async detail(id: string, user: AuthenticatedUser) {
     return this.db.transaction(async (m) => {
       const t = await this.thread(id, user, m);
@@ -217,21 +234,11 @@ export class MailService {
        ORDER BY m.occurred_at,m.id`,
         [id, user.id],
       );
-      let canAssign =
-        !t.assignmentLocked && user.permissions.includes('mail:thread:assign');
-      if (canAssign && t.inquiryId) {
-        canAssign = await this.website.canTransferMailInquiry(
-          t.inquiryId,
-          user,
-          m,
-        );
-      } else if (canAssign) {
-        const pending = await m.query<unknown[]>(
-          "SELECT 1 FROM mail_messages WHERE thread_id=$1 AND state IN ('preparing','sending','unknown') LIMIT 1",
-          [id],
-        );
-        canAssign = pending.length === 0;
-      }
+      const assignmentBlockedReason = await this.assignmentBlockedReason(
+        t,
+        user,
+        m,
+      );
       const assignments = mailManager(user)
         ? await m.query<
             {
@@ -281,7 +288,8 @@ export class MailService {
             : 'send_paused',
         canDeleteMessage:
           canWrite && user.permissions.includes('mail:message:delete'),
-        canAssign,
+        canAssign: assignmentBlockedReason === null,
+        assignmentBlockedReason,
         canCreateInquiry:
           canWrite &&
           !!t.ownerId &&

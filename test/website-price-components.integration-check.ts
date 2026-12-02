@@ -196,6 +196,16 @@ async function main() {
       'GET',
       `/website/inquiries/${inquiry.id}`,
     );
+    assert.equal(preview.includeNoShopping, true);
+    assert.ok(preview.english.noShopping && preview.chinese.noShopping);
+    const without = await h.call<WebsitePreview>(
+      owner,
+      'GET',
+      `/website/itineraries/${plan.id}/preview?includeNoShopping=false`,
+    );
+    assert.equal(without.includeNoShopping, false);
+    assert.equal(without.english.noShopping, undefined);
+    assert.equal(without.chinese.noShopping, undefined);
     const quotation = await h.call<WebsiteQuotation>(
       owner,
       'POST',
@@ -203,9 +213,10 @@ async function main() {
       {
         version: plan.version,
         inquiryVersion: inquiry.version,
+        includeNoShopping: false,
         acknowledgedWarnings: [
           ...new Set(
-            preview.issues
+            without.issues
               .filter((issue) => issue.severity === 'WARNING')
               .map((issue) => issue.code),
           ),
@@ -214,6 +225,17 @@ async function main() {
       201,
     );
     assert.equal(quotation.schemaVersion, 6);
+    assert.equal(quotation.includeNoShopping, false);
+    assert.deepEqual(quotation.english, without.english);
+    assert.deepEqual(quotation.chinese, without.chinese);
+    assert.deepEqual(
+      await h.call(
+        owner,
+        'GET',
+        `/website/itineraries/${plan.id}/preview?includeNoShopping=true`,
+      ),
+      quotation,
+    );
     for (const output of [quotation.chinese, quotation.english]) {
       const row = output.quotation[0];
       assert.equal(row.unitPrice, '10000.00');
