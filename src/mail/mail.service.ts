@@ -1,3 +1,10 @@
+import {
+  BusinessCandidateQuery,
+  LinkBusinessDto,
+  businessCandidates,
+  linkActions,
+  linkBusiness,
+} from '../website/inbox-business-links';
 import { canCreateLinkedWebsiteLedger } from '../ledgers/ledger-access';
 import { assertMailAssignable, recordMailAssignment } from './mail.assignment';
 import { Injectable } from '@nestjs/common';
@@ -168,6 +175,32 @@ export class MailService {
     if (!msg) mailFail('NOT_FOUND', '所选来信不在此会话中', 404);
     return msg;
   }
+  async businessCandidates(
+    id: string,
+    q: BusinessCandidateQuery,
+    user: AuthenticatedUser,
+  ) {
+    return businessCandidates(
+      'mail',
+      await this.thread(id, user),
+      q,
+      user,
+      this.db.manager,
+    );
+  }
+  async linkBusiness(
+    id: string,
+    input: LinkBusinessDto,
+    user: AuthenticatedUser,
+  ) {
+    return linkBusiness(
+      this.db,
+      'mail',
+      (m, lock) => this.thread(id, user, m, lock),
+      input,
+      user,
+    );
+  }
   async detail(id: string, user: AuthenticatedUser) {
     return this.db.transaction(async (m) => {
       const t = await this.thread(id, user, m);
@@ -230,6 +263,7 @@ export class MailService {
         messages: orderMailReadingHistory(messages),
         assignments,
         ledger: ledger ?? null,
+        ...linkActions('mail', t, user, !!ledger),
         canUpdateCustomer:
           canWrite && user.permissions.includes('mail:thread:update'),
         canCreateLedger:
@@ -397,6 +431,34 @@ export class MailService {
     if (!row) mailFail('NOT_FOUND', '附件不存在或不可访问', 404);
     if (!row.key) mailFail('CONFLICT', '附件正在归档，请稍后再试', 409);
     return { ...row, key: row.key };
+  }
+  async reviewAttachment(id: string, file: string, user: AuthenticatedUser) {
+    const { key, name, size } = await this.attachment(id, file, user, false);
+    if (
+      key !== `private/${this.media.environment}/email/${id}/${file}.bin` ||
+      size > 20 * 1024 * 1024
+    )
+      mailFail('CONFLICT', '附件暂不可读取', 409);
+    const { url } = await this.storage.signDocument(key, 'download', name);
+    return {
+      name,
+      bytes: Buffer.from(
+        await new Response(
+          await this.storage.openPrivateObject(key, url, size),
+        ).arrayBuffer(),
+      ),
+    };
+  }
+  async visibleReviewThreads(
+    inquiryId: string,
+    user: AuthenticatedUser,
+    m: EntityManager,
+  ) {
+    const params: unknown[] = [inquiryId];
+    return m.query<{ id: string }[]>(
+      `SELECT t.id FROM mail_threads t WHERE t.inquiry_id=$1 AND ${this.scope(user, params)} ORDER BY t.id`,
+      params,
+    );
   }
   async download(id: string, file: string, user: AuthenticatedUser) {
     const { key, name } = await this.attachment(id, file, user, true);

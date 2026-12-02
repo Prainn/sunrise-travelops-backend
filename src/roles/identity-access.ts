@@ -54,6 +54,11 @@ export function identityDefaults(identity: UserIdentityEntity) {
     eligible.add('mail:message:delete');
   else if (!isFullAdministrator({ scope, roles, username }))
     eligible.delete('mail:message:delete');
+  if (!isFullAdministrator({ scope, roles, username })) {
+    eligible.delete('website:ai-review:manage');
+    if (scope !== 'website' || !roles.includes('BUSINESS_MANAGER'))
+      eligible.delete('website:ai-review:list');
+  }
   eligible.delete(MANAGE_IDENTITY_ACCESS);
   return { roles, permissions, eligible };
 }

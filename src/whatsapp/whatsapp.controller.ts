@@ -1,4 +1,8 @@
 import {
+  BusinessCandidateQuery,
+  LinkBusinessDto,
+} from '../website/inbox-business-links';
+import {
   Body,
   Controller,
   Get,
@@ -137,6 +141,24 @@ export class WhatsappController {
   @Permissions('whatsapp:conversation:assign')
   owners(@CurrentUser() user: AuthenticatedUser) {
     return this.service.owners(user);
+  }
+  @Get('conversations/:id/business-links/candidates')
+  @Permissions('whatsapp:conversation:update', 'website:inquiry:list')
+  candidates(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: BusinessCandidateQuery,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.service.businessCandidates(id, q, u);
+  }
+  @Put('conversations/:id/business-links')
+  @Permissions('whatsapp:conversation:update', 'website:inquiry:list')
+  linkBusiness(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: LinkBusinessDto,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.service.linkBusiness(id, input, u);
   }
   @Get('conversations/:id')
   @Permissions('whatsapp:conversation:list')

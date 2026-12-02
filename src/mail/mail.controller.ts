@@ -1,4 +1,8 @@
 import {
+  BusinessCandidateQuery,
+  LinkBusinessDto,
+} from '../website/inbox-business-links';
+import {
   Body,
   Controller,
   Delete,
@@ -76,6 +80,24 @@ export class MailController {
   @Permissions('mail:thread:list')
   list(@Query() query: MailListQuery, @CurrentUser() user: AuthenticatedUser) {
     return this.mail.list(query, user);
+  }
+  @Get('threads/:id/business-links/candidates')
+  @Permissions('mail:thread:update', 'website:inquiry:list')
+  candidates(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: BusinessCandidateQuery,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.mail.businessCandidates(id, q, u);
+  }
+  @Put('threads/:id/business-links')
+  @Permissions('mail:thread:update', 'website:inquiry:list')
+  linkBusiness(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: LinkBusinessDto,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.mail.linkBusiness(id, input, u);
   }
   @Get('threads/:id')
   @Permissions('mail:thread:list')

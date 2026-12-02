@@ -42,6 +42,16 @@ import {
 } from './operation-logs.service';
 
 const AUDIT_SCOPES = [...LOGIN_SCOPES, 'unknown'];
+const BROWSING_ACTIONS = new Set<ClientOperationDto['action']>([
+  'navigate',
+  'refresh',
+  'filter',
+  'sort',
+  'paginate',
+  'tab',
+  'expand',
+]);
+
 @Injectable()
 export class ClientEventIdentityGuard extends AuthGuard('jwt') {
   canActivate(context: ExecutionContext) {
@@ -149,6 +159,11 @@ export class OperationLogsController {
     )
       throw new UnauthorizedException();
     if (!isUserAction(request)) return;
+    if (
+      BROWSING_ACTIONS.has(input.action) ||
+      (input.action === 'select' && input.page !== 'Login')
+    )
+      return;
     await this.logs.append([
       clientEntry(input, request.user, request.ip ?? ''),
     ]);

@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { ReviewModule } from '../src/ai-review/review.module';
 import { MailModule } from '../src/mail/mail.module';
 import { WhatsappModule } from '../src/whatsapp/whatsapp.module';
 import {
@@ -108,6 +109,7 @@ export class IsolationHarness {
     private readonly options: {
       lynx?: boolean;
       mail?: boolean;
+      aiReview?: boolean;
       operationAudit?: boolean;
       httpsOptions?: NestApplicationOptions['httpsOptions'];
     } = {},
@@ -192,6 +194,7 @@ export class IsolationHarness {
         InquiriesModule,
         WebsiteModule,
         WhatsappModule,
+        ...(this.options.aiReview ? [ReviewModule] : []),
         ...(this.options.mail ? [MailModule] : []),
         ToursModule,
         SystemModule,
@@ -247,10 +250,15 @@ export class IsolationHarness {
     return this.app!.get(token);
   }
 
+  async closeApplication() {
+    await this.app?.close();
+    this.app = undefined;
+  }
+
   async close() {
     passport.unuse(this.database);
     try {
-      await this.app?.close();
+      await this.closeApplication();
     } finally {
       try {
         if (this.db.isInitialized) await this.db.destroy();

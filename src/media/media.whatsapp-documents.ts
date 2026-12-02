@@ -209,6 +209,14 @@ export class WhatsappDocuments implements OnModuleInit, OnModuleDestroy {
     return this.storage.signDocument(this.key(row), purpose, name);
   }
 
+  async reviewAttachment(conversationId: string, messageId: string) {
+    const row = await this.messageDocument(conversationId, messageId);
+    const stream = await this.openObject(row);
+    return {
+      name: row.file_name,
+      bytes: Buffer.from(await new Response(stream).arrayBuffer()),
+    };
+  }
   async download(conversationId: string, messageId: string) {
     const row = await this.messageDocument(conversationId, messageId);
     try {

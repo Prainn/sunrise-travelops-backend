@@ -74,6 +74,7 @@ services:
     logging: *logging
 
   api:
+    stop_grace_period: 15m
     image: ${API_IMAGE:?required}
     # Private, environment-local WhatsApp configuration is never loaded by migrate.
     env_file:
