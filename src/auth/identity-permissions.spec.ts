@@ -145,9 +145,11 @@ describe('independent website permissions', () => {
 
   it('allows root to operate website business and configuration', () => {
     const permissions = websitePermissions('headquarters', ['ROOT']);
-    expect(permissions).toHaveLength(13);
+    expect(permissions).toHaveLength(15);
     expect(permissions).toEqual(
       expect.arrayContaining([
+        'website:ai-review:list',
+        'website:ai-review:manage',
         'website:inquiry:transfer',
         'website:inquiry:archive',
         'website:itinerary:confirm',
@@ -158,10 +160,17 @@ describe('independent website permissions', () => {
   });
 });
 
-it('linxi roles receive the same website function grants without gaining role-menu management', () => {
+it('linxi roles share website business grants except for AI review access', () => {
   for (const role of ['COORDINATOR', 'BUSINESS_MANAGER', 'RESOURCE_MANAGER']) {
+    const website = websitePermissions('website', [role]);
+    const reviewPermissions = website.filter((p) =>
+      p.startsWith('website:ai-review:'),
+    );
+    expect(reviewPermissions).toEqual(
+      role === 'BUSINESS_MANAGER' ? ['website:ai-review:list'] : [],
+    );
     expect(websitePermissions('linxi', [role])).toEqual(
-      websitePermissions('website', [role]),
+      website.filter((p) => !p.startsWith('website:ai-review:')),
     );
     expect(effectivePermissions('linxi', [role])).not.toContain(
       'sys:menu-permission:update',
