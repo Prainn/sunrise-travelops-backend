@@ -122,6 +122,11 @@ async function main() {
     assert.equal(req.max_tokens, probe ? 8 : 32_768);
     if (!probe) {
       reviews++;
+      const { plan } = JSON.parse(req.messages[1].content) as {
+        plan: Pick<WebsitePreview, 'english' | 'chinese'>;
+      };
+      for (const output of [plan.english, plan.chinese])
+        assert.equal(Object.hasOwn(output, 'noShopping'), reviews !== 1);
       assert(req.messages[1].content.includes('请安排双床'));
       assert(!req.messages[1].content.includes('client@example.test'));
       if (reviews === 3) {
@@ -251,7 +256,7 @@ async function main() {
     };
     await saveWebsiteDetails(h.db.manager, plan, [day], []);
     const endpoint = '/website/itineraries/' + plan + '/ai-review';
-    const state = () =>
+    const state = (includeNoShopping = true) =>
       h.call<{
         eligible: boolean;
         materialStatus: string;
@@ -260,7 +265,7 @@ async function main() {
         warnings: { code: string }[];
         version: number;
         inquiryVersion: number;
-      }>(owner, 'GET', endpoint);
+      }>(owner, 'GET', endpoint + '?includeNoShopping=' + includeNoShopping);
     const a = await state();
     assert(a.reasons.some((r) => r.includes('未关联')));
     assert(a.reasons.some((r) => r.includes('校验')));
@@ -278,6 +283,7 @@ async function main() {
       [thread],
     );
     const dto = {
+      includeNoShopping: false,
       version: a.version,
       inquiryVersion: a.inquiryVersion,
       requestId: randomUUID(),
@@ -311,7 +317,7 @@ async function main() {
       preview.issues.filter((i) => i.severity === 'ERROR'),
       [],
     );
-    const ready = await state();
+    const ready = await state(false);
     assert(ready.eligible);
     assert(ready.warnings.some((w) => w.code === 'VAL-W01'));
     await h.call(
@@ -401,19 +407,20 @@ async function main() {
       processed: 2,
       failed: 2,
     });
-    assert.equal((await state()).materialStatus, 'unchanged');
+    assert.equal((await state(false)).materialStatus, 'unchanged');
+    assert.equal((await state()).materialStatus, 'changed');
     await h.db.query(
       "UPDATE mail_messages SET body='请安排双床，新增接机' WHERE thread_id=$1",
       [thread],
     );
-    assert.equal((await state()).materialStatus, 'changed');
+    assert.equal((await state(false)).materialStatus, 'changed');
     const again = await h.call(owner, 'POST', endpoint, dto, 202);
     assert.equal(again.id, r.id);
     const stopped = await h.call(
       owner,
       'POST',
       endpoint,
-      { ...dto, requestId: randomUUID() },
+      { ...dto, includeNoShopping: true, requestId: randomUUID() },
       202,
     );
     let failure:
@@ -600,7 +607,7 @@ async function main() {
       owner,
       'POST',
       endpoint,
-      { ...dto, requestId: randomUUID() },
+      { ...dto, includeNoShopping: true, requestId: randomUUID() },
       202,
     );
     await Promise.race([

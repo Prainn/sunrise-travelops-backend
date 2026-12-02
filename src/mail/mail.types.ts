@@ -71,6 +71,20 @@ export interface MailReadingMessage extends MailMessage {
   quotedHistory: MailQuotedTurn[];
 }
 
+const outboundMimeTypes = new Map([
+  ['pdf', 'application/pdf'],
+  ['jpg', 'image/jpeg'],
+  ['jpeg', 'image/jpeg'],
+  ['png', 'image/png'],
+  ['gif', 'image/gif'],
+  ['webp', 'image/webp'],
+]);
+
+export function outboundAttachmentType(name: string) {
+  const extension = /\.([a-z0-9]+)$/i.exec(name)?.[1].toLowerCase();
+  return extension ? outboundMimeTypes.get(extension) : undefined;
+}
+
 export function mailFail(
   code: ErrorCodeValue,
   message: string,

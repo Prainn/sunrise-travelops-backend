@@ -20,6 +20,7 @@ import {
   ReviewListDto,
   StartReviewDto,
 } from './review.dto';
+import { WebsitePreviewQuery } from '../website/website.dto';
 import { ReviewService } from './review.service';
 import { ReviewSettings } from './review-settings.service';
 @ApiTags('Website AI review')
@@ -68,9 +69,14 @@ export class ReviewController {
   @Permissions('website:itinerary:list')
   availability(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: WebsitePreviewQuery,
     @CurrentUser() u: AuthenticatedUser,
   ) {
-    return this.reviews.availability(id, u);
+    return this.reviews.availability(
+      id,
+      u,
+      query.includeNoShopping !== 'false',
+    );
   }
   @Get('itineraries/:id/ai-review/history')
   @Permissions('website:itinerary:list')

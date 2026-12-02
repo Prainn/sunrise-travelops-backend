@@ -106,8 +106,15 @@ export class ReviewService implements OnModuleDestroy {
     user: AuthenticatedUser,
     m: EntityManager,
     lock: boolean,
+    includeNoShopping: boolean,
   ) {
-    const source = await this.website.reviewSource(id, user, m, lock);
+    const source = await this.website.reviewSource(
+      id,
+      user,
+      m,
+      lock,
+      includeNoShopping,
+    );
     const settings = await this.settings.current(m, lock ? 'share' : '');
     const links = await this.materials.links(source.inquiry.id, user, m);
     const { inquiry, itinerary, preview } = source;
@@ -130,9 +137,19 @@ export class ReviewService implements OnModuleDestroy {
     if (!preview || errors.length) reasons.push('当前版本未通过全部行程校验');
     return { source, settings, links, warnings, reasons };
   }
-  async availability(id: string, user: AuthenticatedUser) {
+  async availability(
+    id: string,
+    user: AuthenticatedUser,
+    includeNoShopping = true,
+  ) {
     await this.expire(this.db.manager);
-    const ctx = await this.context(id, user, this.db.manager, false);
+    const ctx = await this.context(
+      id,
+      user,
+      this.db.manager,
+      false,
+      includeNoShopping,
+    );
     const [last] = await this.db.query<
       {
         id: string;
@@ -204,7 +221,13 @@ export class ReviewService implements OnModuleDestroy {
     user: AuthenticatedUser,
   ) {
     const job = await this.db.transaction(async (m) => {
-      const ctx = await this.context(id, user, m, true);
+      const ctx = await this.context(
+        id,
+        user,
+        m,
+        true,
+        input.includeNoShopping ?? true,
+      );
       const { source, settings, warnings, reasons } = ctx;
       await this.expire(m);
       const [prior] = await m.query<{ id: string; itinerary_id: string }[]>(

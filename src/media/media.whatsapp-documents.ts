@@ -15,7 +15,7 @@ import { MediaConfig } from './media.config';
 import {
   DOC_MIME,
   documentKey,
-  validateDocument,
+  validateOutboundPdf,
 } from './media.document-format';
 import { MediaStorage } from './media.storage';
 
@@ -114,7 +114,10 @@ export class WhatsappDocuments implements OnModuleInit, OnModuleDestroy {
     this.uploading = true;
     let row: DocumentRow | undefined;
     try {
-      const fileInfo = await validateDocument(file.buffer, file.originalname);
+      const fileInfo = await validateOutboundPdf(
+        file.buffer,
+        file.originalname,
+      );
       [row] = await this.db.query<DocumentRow[]>(
         `INSERT INTO whatsapp_documents(id,conversation_id,actor_identity_id,file_name,extension,mime_type,size_bytes,state)
          VALUES($1,$2,$3,$4,$5,$6,$7,'uploading') RETURNING *`,
@@ -173,6 +176,8 @@ export class WhatsappDocuments implements OnModuleInit, OnModuleDestroy {
       chatFail('NOT_FOUND', '文件不存在或已过期', 404);
     if (row.state !== 'ready' || (retry ? !row.claimed_at : !!row.claimed_at))
       chatFail('CONFLICT', '该文件尚不可发送或已发送', 409);
+    if (row.extension !== 'pdf')
+      chatFail('VALIDATION_ERROR', '文档仅允许发送 PDF', 400);
     if (!retry)
       await manager.query(
         'UPDATE whatsapp_documents SET claimed_at=now() WHERE id=$1',
@@ -281,7 +286,7 @@ export class WhatsappDocuments implements OnModuleInit, OnModuleDestroy {
       `SELECT d.* FROM whatsapp_messages m JOIN whatsapp_documents d
         ON d.id=(m.attachment->>'documentId')::uuid AND d.conversation_id=m.conversation_id
         WHERE m.id=$1 AND m.direction='outbound' AND m.source='system'
-          AND m.kind='document' AND m.status IN ('sending','accepted','sent','delivered','read','unknown')
+          AND d.extension='pdf' AND m.kind='document' AND m.status IN ('sending','accepted','sent','delivered','read','unknown')
           AND d.state='ready' AND d.claimed_at IS NOT NULL`,
       [messageId],
     );
@@ -311,8 +316,7 @@ export class WhatsappDocuments implements OnModuleInit, OnModuleDestroy {
   ) {
     const parts = /^([0-9a-z]{1,10})\.([a-zA-Z0-9_-]{43})$/.exec(token);
     const notFound = () => chatFail('NOT_FOUND', '文件链接无效或已过期', 404);
-    if (!this.enabled || !parts || !/^file\.(pdf|docx?)$/.test(file))
-      return notFound();
+    if (!this.enabled || !parts || file !== 'file.pdf') return notFound();
     const [, expiry, signature] = parts;
     const expiresAt = Number.parseInt(expiry, 36);
     const now = Math.floor(Date.now() / 1000);

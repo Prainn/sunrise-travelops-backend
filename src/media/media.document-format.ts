@@ -102,7 +102,7 @@ export function inboundFileName(
   return Array.from(name).slice(0, 120).join('') || 'document.' + extension;
 }
 
-export async function validateDocument(bytes: Buffer, originalName: string) {
+export async function validateOutboundPdf(bytes: Buffer, originalName: string) {
   if (bytes.length > MAX_DOCUMENT_BYTES)
     chatFail('VALIDATION_ERROR', '单个文件不能超过 20 MB', 413);
   let name = originalName;
@@ -117,17 +117,13 @@ export async function validateDocument(bytes: Buffer, originalName: string) {
     }
   }
   name = (name.split(/[\\/]/).at(-1) ?? '').replace(/[\p{C}]/gu, '').trim();
-  const extension = /\.(pdf|docx?)$/i.exec(name)?.[1].toLowerCase() as
-    keyof typeof DOC_MIME | undefined;
-  if (!extension || !(await matchesDocument(bytes, extension)))
-    chatFail('VALIDATION_ERROR', '仅支持有效的 PDF、DOC、DOCX 文件', 400);
+  if (!/\.pdf$/i.test(name) || !(await matchesDocument(bytes, 'pdf')))
+    chatFail('VALIDATION_ERROR', '仅支持有效的 PDF 文件', 400);
   const stem =
-    Array.from(name.slice(0, -extension.length - 1).trim())
-      .slice(0, 120)
-      .join('') || 'document';
+    Array.from(name.slice(0, -4).trim()).slice(0, 120).join('') || 'document';
   return {
-    fileName: stem + name.slice(-extension.length - 1),
-    extension,
-    mimeType: DOC_MIME[extension],
+    fileName: stem + name.slice(-4),
+    extension: 'pdf' as const,
+    mimeType: DOC_MIME.pdf,
   };
 }
