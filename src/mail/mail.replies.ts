@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { BusinessException } from '../common/exceptions/business.exception';
 import { outboundPaused } from '../common/integration-runtime';
 import { MediaConfig } from '../media/media.config';
 import { MediaStorage } from '../media/media.storage';
@@ -182,8 +183,17 @@ export class MailReplies {
       name = (await validateOutboundPdf(file.buffer, file.originalname))
         .fileName;
     else {
-      const image = await prepareImage(file.buffer, 'image').catch(() =>
-        mailFail('VALIDATION_ERROR', '请选择有效的图片或 PDF', 400),
+      const image = await prepareImage(file.buffer, 'image').catch(
+        (error: unknown) => {
+          if (error instanceof BusinessException) throw error;
+          if (error instanceof Error) {
+            if (error.message === 'MEDIA_TOO_LARGE')
+              mailFail('MEDIA_TOO_LARGE', '图片不能超过 5 MB', 413);
+            if (error.message === 'MEDIA_TYPE_INVALID')
+              mailFail('VALIDATION_ERROR', '请选择有效的图片或 PDF', 400);
+          }
+          throw error;
+        },
       );
       let decoded = file.originalname;
       if (Array.from(decoded).every((c) => c.charCodeAt(0) <= 255)) {

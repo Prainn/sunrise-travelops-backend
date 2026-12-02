@@ -16,7 +16,13 @@ import {
   parseReport,
   ReviewFailure,
 } from './deepseek';
-import { ReviewListDto, StartReviewDto } from './review.dto';
+import {
+  availabilityReasonMessages,
+  type AvailabilityReasonCode,
+  type ReviewAvailabilityDto,
+  ReviewListDto,
+  StartReviewDto,
+} from './review.dto';
 import {
   ImageProgress,
   Material,
@@ -125,25 +131,26 @@ export class ReviewService implements OnModuleDestroy {
     const warnings =
         preview?.issues.filter((i) => i.severity === 'WARNING') ?? [],
       errors = preview?.issues.filter((i) => i.severity === 'ERROR') ?? [];
-    const reasons: string[] = [];
+    const reasonCodes: AvailabilityReasonCode[] = [];
     if (!user.permissions.includes('website:itinerary:update'))
-      reasons.push('无行程操作权限');
+      reasonCodes.push('no_permission');
     if (
       itinerary.status !== 'draft' ||
       inquiry.hasActiveTour ||
       ['archived', 'lost'].includes(inquiry.status)
     )
-      reasons.push('行程或询盘已锁定');
-    if (!settings.enabled) reasons.push('AI 审查已停用');
-    if (!settings.encrypted_key) reasons.push('未配置 DeepSeek API Key');
-    if (!preview || errors.length) reasons.push('当前版本未通过全部行程校验');
-    return { source, settings, links, warnings, reasons };
+      reasonCodes.push('locked');
+    if (!settings.enabled) reasonCodes.push('disabled');
+    if (!settings.encrypted_key) reasonCodes.push('missing_api_key');
+    if (!preview || errors.length) reasonCodes.push('validation_errors');
+    const reasons = reasonCodes.map((code) => availabilityReasonMessages[code]);
+    return { source, settings, links, warnings, reasons, reasonCodes };
   }
   async availability(
     id: string,
     user: AuthenticatedUser,
     includeNoShopping = true,
-  ) {
+  ): Promise<ReviewAvailabilityDto> {
     await this.expire(this.db.manager);
     const ctx = await this.context(
       id,
@@ -192,6 +199,7 @@ export class ReviewService implements OnModuleDestroy {
       inquiryVersion: ctx.source.inquiry.version,
       eligible: !ctx.reasons.length,
       reasons: ctx.reasons,
+      reasonCodes: ctx.reasonCodes,
       warnings: ctx.warnings,
       channels: {
         mail: ctx.links.mail.length,
