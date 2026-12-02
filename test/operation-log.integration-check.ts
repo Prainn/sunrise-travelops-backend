@@ -198,6 +198,52 @@ async function main() {
       'SUCCESS',
       false,
     );
+    const beforeBrowsing = (await rows()).length;
+    for (const action of [
+      'navigate',
+      'refresh',
+      'filter',
+      'sort',
+      'paginate',
+      'tab',
+      'expand',
+      'select',
+    ]) {
+      await h.call(
+        user,
+        'POST',
+        post,
+        {
+          ...event,
+          eventId: randomUUID(),
+          action,
+          result: 'success',
+        },
+        204,
+      );
+    }
+    assert.equal((await rows()).length, beforeBrowsing);
+    await h.call(
+      undefined,
+      'POST',
+      post,
+      {
+        ...event,
+        eventId: randomUUID(),
+        page: 'Login',
+        action: 'select',
+        value: 'shengxu',
+      },
+      204,
+    );
+    assert(
+      (await rows()).some(
+        (row) =>
+          row.category === 'client' &&
+          detail(row).page === 'Login' &&
+          detail(row).action === 'select',
+      ),
+    );
     await Promise.all([
       h.call(user, 'POST', post, event, 204),
       h.call(user, 'POST', post, event, 204),

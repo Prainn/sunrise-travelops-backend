@@ -52,6 +52,7 @@ const renamedActions = new Map([
   ['quotation/冻结独立站报价', '确认独立站报价'],
   ['system-category/重试OSS媒体保存', '重新归档媒体文件'],
   ['system-category/重试WhatsApp接收事件', '重新处理接收事件'],
+  ['mail/删除系统内邮件', '删除邮件'],
   ['website-visit/访问记录生成询盘', '从访问记录新增询盘'],
   ['whatsapp/WhatsApp会话 / 开启新咨询', 'WhatsApp会话 / 开启新会话'],
   ['whatsapp/WhatsApp会话 / 从会话生成询盘', 'WhatsApp会话 / 从会话新增询盘'],

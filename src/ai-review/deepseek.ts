@@ -75,7 +75,7 @@ export class DeepSeek {
       response = await fetch('https://api.deepseek.com/chat/completions', {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(probe ? 30000 : 240000),
+        signal: AbortSignal.timeout(probe ? 30_000 : 480_000),
         headers: {
           'content-type': 'application/json',
           Authorization: 'Bearer ' + apiKey,
@@ -88,7 +88,7 @@ export class DeepSeek {
           ],
           ...(probe
             ? { thinking: { type: 'disabled' }, max_tokens: 8 }
-            : { response_format: { type: 'json_object' }, max_tokens: 16384 }),
+            : { response_format: { type: 'json_object' }, max_tokens: 32_768 }),
         }),
       });
     } catch (e) {
@@ -115,7 +115,7 @@ export class DeepSeek {
     return {
       usage: reviewUsage(model, data.usage, at),
       content: data.choices?.[0]?.message?.content,
-      finished: data.choices?.[0]?.finish_reason === 'stop',
+      finishReason: data.choices?.[0]?.finish_reason,
     };
   }
 }

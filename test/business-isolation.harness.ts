@@ -250,10 +250,15 @@ export class IsolationHarness {
     return this.app!.get(token);
   }
 
+  async closeApplication() {
+    await this.app?.close();
+    this.app = undefined;
+  }
+
   async close() {
     passport.unuse(this.database);
     try {
-      await this.app?.close();
+      await this.closeApplication();
     } finally {
       try {
         if (this.db.isInitialized) await this.db.destroy();

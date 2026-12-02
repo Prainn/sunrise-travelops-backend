@@ -1,4 +1,4 @@
-import { reviewUsage } from './deepseek';
+import { DeepSeek, reviewUsage } from './deepseek';
 import type { Model } from './review.dto';
 
 const offPeak = new Date('2026-12-01T12:00:00+08:00');
@@ -38,3 +38,33 @@ it('preserves missing provider usage and an unknown cache split', () => {
     ),
   ).toMatchObject({ currency: 'CNY', total: 2, estimatedCost: null });
 });
+
+it.each([
+  { probe: false, timeout: 480_000 },
+  { probe: true, timeout: 30_000 },
+])(
+  'uses the configured request deadline for probe=$probe',
+  async ({ probe, timeout }) => {
+    const deadline = jest.spyOn(AbortSignal, 'timeout');
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+      }),
+    );
+    try {
+      await new DeepSeek().complete(
+        'fixture',
+        'deepseek-flash',
+        'system',
+        'input',
+        probe,
+      );
+      expect(deadline).toHaveBeenCalledWith(timeout);
+      const init = fetch.mock.calls[0]?.[1];
+      expect(init?.signal).toBe(deadline.mock.results[0].value);
+    } finally {
+      fetch.mockRestore();
+      deadline.mockRestore();
+    }
+  },
+);

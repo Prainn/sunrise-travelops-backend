@@ -227,14 +227,14 @@ class ReleaseSafety(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'candidate API stopped'):
                     release.publish('a' * 40 + '-1-1', 'new-image')
                 activate.assert_called_once_with('new-image')
-                run.assert_called_once_with(release.COMPOSE + ['stop', 'api'])
+                run.assert_called_once_with(release.COMPOSE + ['stop', '--timeout', '900', 'api'], timeout=990)
 
     def test_first_release_failure_stops_candidate_without_database_changes(self):
         with patch.object(release, 'activate', side_effect=RuntimeError('unhealthy')), \
              patch.object(release, 'run') as run:
             with self.assertRaisesRegex(RuntimeError, 'candidate API stopped'):
                 release.activate_or_restore('candidate', None)
-            run.assert_called_once_with(release.COMPOSE + ['stop', 'api'])
+            run.assert_called_once_with(release.COMPOSE + ['stop', '--timeout', '900', 'api'], timeout=990)
 
 
 if __name__ == '__main__':
