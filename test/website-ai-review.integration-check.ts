@@ -96,6 +96,15 @@ async function main() {
   await h.call(other, 'GET', settings, undefined, 403, 'AUTH_FORBIDDEN');
   const realFetch = global.fetch;
   let reviews = 0;
+  const longSummary = '双床。'.repeat(7000);
+  let enteredFinalReview!: () => void;
+  let finishFinalReview!: () => void;
+  const finalReviewStarted = new Promise<void>((resolve) => {
+    enteredFinalReview = resolve;
+  });
+  const finalReportReady = new Promise<void>((resolve) => {
+    finishFinalReview = resolve;
+  });
   let release: () => void = () => {};
   const waiting = new Promise<void>((r) => {
     release = r;
@@ -107,23 +116,32 @@ async function main() {
     const req = JSON.parse(init.body) as {
       messages: { content: string }[];
       response_format?: unknown;
+      max_tokens: number;
     };
     const probe = !req.response_format;
+    assert.equal(req.max_tokens, probe ? 8 : 32_768);
     if (!probe) {
       reviews++;
       assert(req.messages[1].content.includes('请安排双床'));
       assert(!req.messages[1].content.includes('client@example.test'));
-      await waiting;
+      if (reviews === 3) {
+        enteredFinalReview();
+        await finalReportReady;
+      } else {
+        await waiting;
+      }
     }
+    const truncated = !probe && reviews === 2;
+    const outputTokens = probe ? 8 : truncated ? 32_768 : 20_000;
     return Response.json({
       choices: [
         {
-          finish_reason: reviews > 1 && !probe ? 'length' : 'stop',
+          finish_reason: truncated ? 'length' : 'stop',
           message: {
             content: probe
               ? 'OK'
               : JSON.stringify({
-                  summary: '双床',
+                  summary: longSummary,
                   coverage: '已查邮件',
                   severe: [],
                   medium: [],
@@ -135,8 +153,8 @@ async function main() {
       ],
       usage: {
         prompt_tokens: 110,
-        completion_tokens: 8,
-        total_tokens: 118,
+        completion_tokens: outputTokens,
+        total_tokens: 110 + outputTokens,
         prompt_cache_hit_tokens: 10,
         prompt_cache_miss_tokens: 100,
       },
@@ -364,8 +382,8 @@ async function main() {
       await delay(50);
     }
     assert.equal(record?.status, 'completed', record?.failure);
-    assert.equal(record.usage.total, 118);
-    assert.equal(record.report.summary, '双床');
+    assert.equal(record.usage.total, 20_110);
+    assert.equal(record.report.summary, longSummary);
     assert.equal(reviews, 1);
     const progress = await h.call<{
       steps: {
@@ -399,7 +417,13 @@ async function main() {
       202,
     );
     let failure:
-      | { status: string; steps: { state: string }[]; usage: { total: number } }
+      | {
+          status: string;
+          failure: string;
+          report: unknown;
+          steps: { state: string }[];
+          usage: { total: number };
+        }
       | undefined;
     for (let i = 0; i < 80; i++) {
       failure = await h.call(
@@ -415,10 +439,12 @@ async function main() {
     assert.equal(await failedStream.closed, 1000);
     assert.equal(failedStream.frames[0].status, 'failed');
     assert(failedStream.frames[0].steps.some((s) => s.state === 'failed'));
-    assert.equal(failure.usage.total, 118);
+    assert.equal(failure.usage.total, 32_878);
+    assert.equal(failure.failure, '报告达到输出长度上限，未生成完整报告');
+    assert.equal(failure.report, null);
     assert(failure.steps.some((s) => s.state === 'failed'));
 
-    await h.call(mango, 'PUT', settings, {
+    const disabled = await h.call<{ version: number }>(mango, 'PUT', settings, {
       ...cfg,
       version: saved.version,
       enabled: false,
@@ -513,7 +539,7 @@ async function main() {
     );
     assert.equal(reviews, 2);
     const summary = () => h.call<UsageSummary>(mango, 'GET', summaryPath);
-    assert.equal((await summary()).totalTokens, 236);
+    assert.equal((await summary()).totalTokens, 20_110 + 32_878);
     // One completed CNY review and one failed, billable USD review.
     await h.db.query('UPDATE website_ai_reviews SET usage = $1 WHERE id = $2', [
       { total: 4, currency: 'CNY', estimatedCost: 0.123456789 },
@@ -561,8 +587,59 @@ async function main() {
       unknownCostRecords: 2,
       unknownTokenRecords: 2,
     });
+    await h.db.query(
+      "UPDATE website_itineraries SET status='draft' WHERE id=$1",
+      [plan],
+    );
+    await h.db.query('UPDATE mail_threads SET inquiry_id=$1 WHERE id=$2', [
+      inquiry.id,
+      thread,
+    ]);
+    await h.call(mango, 'PUT', settings, { ...cfg, version: disabled.version });
+    const last = await h.call(
+      owner,
+      'POST',
+      endpoint,
+      { ...dto, requestId: randomUUID() },
+      202,
+    );
+    await Promise.race([
+      finalReviewStarted,
+      delay(10_000, undefined, { ref: false }).then(() => {
+        throw new Error('The simulated model did not receive the final review');
+      }),
+    ]);
+    const closing = h.closeApplication();
+    try {
+      await h.call(
+        owner,
+        'POST',
+        endpoint,
+        { ...dto, requestId: randomUUID() },
+        503,
+        'INTERNAL_SERVER_ERROR',
+      );
+    } finally {
+      finishFinalReview();
+      await closing;
+    }
+    const [completed] = await h.db.query<
+      { status: string; summary: string; tokens: number; rows: number }[]
+    >(
+      `SELECT status, report->>'summary' AS summary, (usage->>'output')::int AS tokens,
+        (SELECT count(*)::int FROM website_ai_reviews) AS rows FROM website_ai_reviews WHERE id=$1`,
+      [last.id],
+    );
+    assert.deepEqual(completed, {
+      status: 'completed',
+      summary: longSummary,
+      tokens: 20_000,
+      rows: 3,
+    });
+    assert.equal(reviews, 3);
     console.log('AI review migration and HTTP checks passed:', h.requests);
   } finally {
+    finishFinalReview();
     release();
     global.fetch = realFetch;
   }

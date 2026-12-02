@@ -30,7 +30,7 @@ const mailCommands: Record<string, string> = {
   open: '打开回复草稿',
   save: '保存回复草稿',
   discard: '删除回复草稿',
-  deleteMessage: '删除系统内邮件',
+  deleteMessage: '删除邮件',
   attach: '添加邮件附件',
   remove: '移除邮件附件',
   send: '发送回复',

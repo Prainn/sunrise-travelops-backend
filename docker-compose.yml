@@ -42,6 +42,7 @@ services:
     restart: "no"
 
   api:
+    stop_grace_period: 15m
     build: .
     volumes:
       - operation_log_retry:/var/lib/sunrise/operation-log-retry

@@ -1,5 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -71,7 +76,10 @@ function steps(current: number, notes: string[], images?: ImageProgress) {
   }));
 }
 @Injectable()
-export class ReviewService {
+export class ReviewService implements OnModuleDestroy {
+  private draining = false;
+  private readonly pending = new Set<Promise<unknown>>();
+
   private readonly logger = new Logger(ReviewService.name);
   constructor(
     private readonly db: DataSource,
@@ -174,7 +182,27 @@ export class ReviewService {
       materialStatus,
     };
   }
+  async onModuleDestroy() {
+    this.draining = true;
+    // An accepted transaction may register its worker while shutdown is waiting.
+    while (this.pending.size) await Promise.allSettled(this.pending);
+  }
+
+  private track<T>(task: Promise<T>): Promise<T> {
+    this.pending.add(task);
+    return task.finally(() => this.pending.delete(task));
+  }
+
   async start(id: string, input: StartReviewDto, user: AuthenticatedUser) {
+    if (this.draining) throw new ServiceUnavailableException();
+    return this.track(this.acceptReview(id, input, user));
+  }
+
+  private async acceptReview(
+    id: string,
+    input: StartReviewDto,
+    user: AuthenticatedUser,
+  ) {
     const job = await this.db.transaction(async (m) => {
       const ctx = await this.context(id, user, m, true);
       const { source, settings, warnings, reasons } = ctx;
@@ -237,7 +265,7 @@ export class ReviewService {
       return { id: row.id, ctx, notes };
     });
     if (job.ctx && job.notes)
-      void this.run(job.id, job.ctx, job.notes, user).catch(() =>
+      void this.track(this.run(job.id, job.ctx, job.notes, user)).catch(() =>
         this.logger.error('AI 审查状态写入失败'),
       );
     return { id: job.id };
@@ -303,7 +331,9 @@ export class ReviewService {
         "UPDATE website_ai_reviews SET usage=$2 WHERE id=$1 AND status='running'",
         [id, JSON.stringify(result.usage)],
       );
-      if (!result.finished)
+      if (result.finishReason === 'length')
+        throw new ReviewFailure('报告达到输出长度上限，未生成完整报告');
+      if (result.finishReason !== 'stop')
         throw new ReviewFailure('模型输出中断，未生成完整报告');
       notes[3] = '模型已返回审查结果';
       await update(4);

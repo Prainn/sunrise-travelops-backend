@@ -18,6 +18,7 @@ if ENVIRONMENT not in ('dev', 'prod'):
 BASE = Path('/opt/sunrise-travelops-' + ENVIRONMENT)
 SCOPE = os.environ.get('SUNRISE_ACTIVATION_SCOPE') if ENVIRONMENT == 'dev' else None
 API_CONTAINER = 'sunrise-travelops-' + ENVIRONMENT + '-api-1'
+API_STOP_SECONDS = 15 * 60
 INGRESS_PORT = 8089
 if SCOPE == 'rehearsal':
     BASE = Path('/opt/sunrise-dev-release-rehearsal')
@@ -130,13 +131,13 @@ def report_result(level, title, detail):
             file.write('\n### ' + title + '\n\n' + '\n'.join('    ' + line for line in detail.splitlines()) + '\n')
 
 
-def run(command, env=None, input_file=None):
+def run(command, env=None, input_file=None, timeout=300):
     label = ' '.join(command[:2])
     try:
         result = subprocess.run(command, cwd=BASE, env=env, stdin=input_file,
-                                capture_output=True, text=True, timeout=300)
+                                capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        raise RuntimeError(label + ' timed out after 300 seconds') from error
+        raise RuntimeError(f'{label} timed out after {timeout} seconds') from error
     if result.returncode:
         detail = public_diagnostic(result.stderr) or 'No stderr; see backend/operations.log'
         try:
@@ -297,7 +298,8 @@ def set_image(image):
 
 def activate(image):
     set_image(image)
-    run(COMPOSE + ['up', '-d', '--no-deps', 'api'])
+    run(COMPOSE + ['up', '-d', '--no-deps', '--timeout', str(API_STOP_SECONDS), 'api'],
+        timeout=API_STOP_SECONDS + 90)
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         info = json.loads(run(['docker', 'inspect', API_CONTAINER]))[0]
@@ -322,7 +324,8 @@ def activate_or_restore(candidate, previous):
         activate(candidate)
     except Exception as failure:
         if previous is None:
-            run(COMPOSE + ['stop', 'api'])
+            run(COMPOSE + ['stop', '--timeout', str(API_STOP_SECONDS), 'api'],
+                timeout=API_STOP_SECONDS + 90)
             raise RuntimeError('Deployment failed without a compatible rollback image; candidate API stopped') from failure
         try:
             activate(previous)
