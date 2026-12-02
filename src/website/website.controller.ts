@@ -28,6 +28,7 @@ import {
   WebsiteConfigVersionDto,
   WebsiteConfigQuery,
   WebsiteConfirmDto,
+  WebsitePreviewQuery,
   WebsiteCreateItineraryDto,
   WebsiteGenerateDto,
   WebsiteCreateInquiryDto,
@@ -236,9 +237,10 @@ export class WebsiteController {
   @Permissions('website:itinerary:list')
   preview(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: WebsitePreviewQuery,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.preview(id, user);
+    return this.service.preview(id, user, query.includeNoShopping !== 'false');
   }
   @Post('itineraries/:id/confirm')
   @Permissions('website:itinerary:confirm')

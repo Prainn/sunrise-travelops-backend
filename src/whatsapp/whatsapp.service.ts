@@ -62,6 +62,7 @@ import {
   assertWindow,
   chatAdmin,
   chatFail,
+  chatAssignmentBlockedReason,
   chatManager,
   chatPermission,
   chatVersion,
@@ -282,6 +283,11 @@ export class WhatsappService {
     );
     const ownOrManager = chatManager(user) || c.ownerId === user.id;
     const formed = related.tours.some((t) => t.conversationId === c.id);
+    const assignmentBlockedReason = chatAssignmentBlockedReason(
+      user,
+      c,
+      !!related.ledger || formed,
+    );
     const configuredSendBlock = this.config.sendBlockedReason(
       c.bsuid || c.phone || '',
     );
@@ -311,13 +317,8 @@ export class WhatsappService {
         ...linkActions('whatsapp', c, user, !!related.ledger),
         canReply,
         canSendDocuments: canReply && this.documents.enabled,
-        canAssign:
-          c.state !== 'archived' &&
-          chatManager(user) &&
-          !c.assignmentLockedAt &&
-          !related.ledger &&
-          !formed &&
-          user.permissions.includes('whatsapp:conversation:assign'),
+        canAssign: assignmentBlockedReason === null,
+        assignmentBlockedReason,
         canCreateLedger:
           c.state !== 'archived' &&
           !!c.inquiryId &&

@@ -25,6 +25,21 @@ export function chatManager(
     (user.scope === 'website' && user.roles.includes('BUSINESS_MANAGER'))
   );
 }
+export function chatAssignmentBlockedReason(
+  user: AuthenticatedUser,
+  conversation: Conversation,
+  hasLedgerOrTour: boolean,
+) {
+  if (
+    !chatManager(user) ||
+    !user.permissions.includes('whatsapp:conversation:assign')
+  )
+    return 'permission';
+  if (conversation.state === 'archived') return 'archived';
+  if (conversation.assignmentLockedAt || hasLedgerOrTour) return 'locked';
+  return null;
+}
+
 export function chatPermission(
   user: AuthenticatedUser,
   permission = 'whatsapp:conversation:list',
