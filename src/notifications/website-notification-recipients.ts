@@ -17,6 +17,8 @@ export function eligibleWebsiteNotificationRecipient(
 ) {
   return (
     (!ownerId || ownerId === row.id) &&
+    (type !== 'mail_reply' ||
+      row.roles.includes(ownerId ? 'COORDINATOR' : 'BUSINESS_MANAGER')) &&
     notificationAccess(type, 'website', row).effective
   );
 }
