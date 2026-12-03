@@ -4,6 +4,7 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { BusinessException } from '../common/exceptions/business.exception';
 import {
   NOTIFICATION_TYPES,
+  mailDeliveryTables,
   NotificationType,
   NotificationWindow,
 } from './notification-settings';
@@ -105,10 +106,14 @@ export class NotificationSettingsService {
         FROM whatsapp_notification_batches b WHERE b.id=j.batch_id AND b.type=$1 AND j.status='pending' AND j.digest_id IS NULL`,
         args,
       );
-    else if (type === 'mail_unassigned' || type === 'mail_assignment')
+    else if (
+      type === 'mail_unassigned' ||
+      type === 'mail_assignment' ||
+      type === 'mail_reply'
+    )
       await manager.query(
-        `UPDATE ${type === 'mail_assignment' ? 'mail_assignment_deliveries' : 'mail_notification_deliveries'} j SET digest_at=${deadline('least(j.next_attempt_at,statement_timestamp())')}
-        WHERE $1::text IN ('mail_unassigned','mail_assignment') AND j.status='pending' AND j.digest_id IS NULL`,
+        `UPDATE ${mailDeliveryTables[type]} j SET digest_at=${deadline('least(j.next_attempt_at,statement_timestamp())')}
+        WHERE $1::text IN ('mail_unassigned','mail_assignment','mail_reply') AND j.status='pending' AND j.digest_id IS NULL`,
         args,
       );
     else if (type === 'inquiry_follow_up')

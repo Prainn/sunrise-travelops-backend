@@ -155,6 +155,27 @@ export async function digestParts(
       )
         add(row.id);
   }
+  const replies = items
+    .filter((item) => item.type === 'mail_reply')
+    .map((item) => item.id);
+  if (replies.length) {
+    const rows = await manager.query<{ id: string; owner_id: string | null }[]>(
+      `SELECT d.id,d.owner_id FROM mail_reply_deliveries d JOIN mail_threads t ON t.id=d.thread_id
+       JOIN mail_messages m ON m.id=d.first_message_id
+       WHERE d.id=ANY($1::uuid[]) AND d.open_id=$2 AND d.status='pending'
+       AND t.has_inbound AND t.owner_id IS NOT DISTINCT FROM d.owner_id AND m.deleted_at IS NULL`,
+      [replies, openId],
+    );
+    for (const row of rows)
+      if (
+        identities.some(
+          (i) =>
+            i.scope === 'website' &&
+            eligibleWebsiteNotificationRecipient(i, row.owner_id, 'mail_reply'),
+        )
+      )
+        add(row.id);
+  }
   const ledgers = items
     .filter((i) => i.type.includes('_ledger_'))
     .map((i) => i.id);

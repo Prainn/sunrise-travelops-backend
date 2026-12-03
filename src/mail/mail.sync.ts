@@ -16,7 +16,7 @@ import {
 } from '../migrations/support/mail-quoted-body-v1';
 import { MAILBOX } from './mail.types';
 import { INBOX_FOLDER, MailRuntime, SENT_FOLDER } from './mail-runtime.service';
-import { enqueueMailUnassigned } from './mail-notifications';
+import { enqueueMailInbound } from './mail-notifications';
 
 export function mailObjectKey(environment: string, thread: string, id: string) {
   return `private/${environment}/email/${thread}/${id}.bin`;
@@ -271,13 +271,14 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
         'INSERT INTO mail_attachments(message_id,provider_id,file_name,size_bytes) VALUES($1,$2,$3,$4)',
         [msg.id, file.id, safeMailFileName(file.name), file.size],
       );
-    if (firstInbound)
-      await enqueueMailUnassigned(
+    if (inbound)
+      await enqueueMailInbound(
         m,
         MAILBOX,
         threadId,
         msg.id,
         mail.occurredAt,
+        firstInbound,
       );
   }
   private async archiveFiles() {

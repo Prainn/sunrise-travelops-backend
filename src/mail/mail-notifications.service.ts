@@ -8,7 +8,11 @@ import { DataSource } from 'typeorm';
 import { directDeliveryFailure } from '../feishu/direct-delivery-failure';
 import { FeishuService } from '../feishu/feishu.service';
 import { formatMailReminder } from '../feishu/mail-reminder';
-import { notificationPolicy } from '../notifications/notification-settings';
+import {
+  mailDeliveryTables,
+  notificationPolicy,
+  NOTIFICATION_TYPES,
+} from '../notifications/notification-settings';
 import { websiteNotificationRecipients } from '../notifications/website-notification-recipients';
 
 interface MailDelivery {
@@ -19,6 +23,7 @@ interface MailDelivery {
   created_at: Date;
   first_message_id: string;
   assignment_id?: string;
+  owner_id?: string | null;
   recipient_id: string;
 }
 
@@ -52,13 +57,11 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
   async drain() {
     await this.drainType('mail_unassigned');
     await this.drainType('mail_assignment');
+    await this.drainType('mail_reply');
   }
 
-  private async drainType(type: 'mail_assignment' | 'mail_unassigned') {
-    const table =
-      type === 'mail_assignment'
-        ? 'mail_assignment_deliveries'
-        : 'mail_notification_deliveries';
+  private async drainType(type: keyof typeof mailDeliveryTables) {
+    const table = mailDeliveryTables[type];
     await this.db.query(
       `UPDATE ${table} SET status='unknown',error_code='DELIVERY_OUTCOME_UNKNOWN'
        WHERE status='sending' AND claimed_at<now()-interval '2 minutes'`,
@@ -90,7 +93,8 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
         if (!policy.enabled) reason = 'NOTIFICATION_DISABLED';
         else if (
           !thread ||
-          thread.owner_id !== (job.assignment_id ? job.recipient_id : null)
+          thread.owner_id !==
+            (job.assignment_id ? job.recipient_id : (job.owner_id ?? null))
         )
           reason = 'ASSIGNMENT_CHANGED';
         else if (!this.feishu.configured) reason = 'FEISHU_NOT_CONFIGURED';
@@ -139,9 +143,9 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
           ),
           assignment
             ? assignment.previous_owner_id
-              ? '改派'
-              : '分配'
-            : undefined,
+              ? '邮件改派给你'
+              : '邮件分配给你'
+            : NOTIFICATION_TYPES[type],
         );
         try {
           const result = await this.feishu.sendText(job.open_id, text, job.id);

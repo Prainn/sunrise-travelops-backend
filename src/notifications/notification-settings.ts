@@ -2,6 +2,7 @@ import { EntityManager } from 'typeorm';
 
 export const NOTIFICATION_TYPES = {
   whatsapp_unassigned: 'WhatsApp待分配',
+  mail_reply: '邮件新回复',
   mail_assignment: '邮件分配与改派',
   mail_unassigned: '邮件待分配',
   whatsapp_message: 'WhatsApp新消息',
@@ -12,6 +13,12 @@ export const NOTIFICATION_TYPES = {
   website_ledger_operate: '独立站台账待操作',
   inquiry_follow_up: '询盘跟进提醒',
 } as const;
+export const mailDeliveryTables = {
+  mail_reply: 'mail_reply_deliveries',
+  mail_unassigned: 'mail_notification_deliveries',
+  mail_assignment: 'mail_assignment_deliveries',
+} as const;
+
 export type NotificationType = keyof typeof NOTIFICATION_TYPES;
 
 export interface NotificationWindow {
