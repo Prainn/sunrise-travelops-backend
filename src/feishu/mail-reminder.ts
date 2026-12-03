@@ -10,12 +10,10 @@ export function formatMailReminder(
   subject: string,
   occurredAt: Date,
   url?: string,
-  assignment?: '分配' | '改派',
+  title: string = NOTIFICATION_TYPES.mail_unassigned,
 ) {
   return [
-    assignment
-      ? `【邮件${assignment}给你】`
-      : `【${NOTIFICATION_TYPES.mail_unassigned}】`,
+    `【${title}】`,
     `客户：${summary(name) || '未命名客户'}`,
     `邮件主题：${summary(subject) || '无主题'}`,
     `收到时间：${occurredAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}`,

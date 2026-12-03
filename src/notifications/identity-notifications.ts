@@ -25,6 +25,7 @@ const rules: Record<NotificationType, RecipientRule> = {
     read: 'mail:thread:list',
     managerOnly: true,
   },
+  mail_reply: { scope: 'website', read: 'mail:thread:list' },
   mail_assignment: {
     scope: 'website',
     read: 'mail:thread:list',
@@ -97,6 +98,10 @@ export function notificationAccess(
   const canSeeRecords =
     applicable &&
     readable &&
+    (type !== 'mail_reply' ||
+      identity.roles.some((role) =>
+        ['COORDINATOR', 'BUSINESS_MANAGER'].includes(role),
+      )) &&
     (!rule.managerOnly || identity.roles.includes('BUSINESS_MANAGER'));
   const inherited =
     canSeeRecords &&

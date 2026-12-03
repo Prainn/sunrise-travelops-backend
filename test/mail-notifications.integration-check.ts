@@ -36,11 +36,14 @@ async function main() {
   Object.defineProperty(feishu, 'configured', { get: () => true });
   const sends: { openId: string; text: string; uuid: string }[] = [];
   const assignedSends: typeof sends = [];
+  const replySends: typeof sends = [];
   let failure: Error | null = null;
   feishu.sendText = (openId, text, uuid) => {
-    const captured = openId.startsWith('ou_mail_coordinator')
-      ? assignedSends
-      : sends;
+    const captured = text.includes('邮件新回复')
+      ? replySends
+      : openId.startsWith('ou_mail_coordinator')
+        ? assignedSends
+        : sends;
     captured.push({ openId, text, uuid });
     if (failure) return Promise.reject(failure);
     return Promise.resolve({ messageId: `synthetic-${uuid}` });
@@ -144,6 +147,7 @@ async function main() {
   const follow = await ingest(remote('follow', [first.internetId!]));
   assert.equal(follow.threadId, fresh.threadId);
   await ingest(first);
+  await ingest(remote('follow', [first.internetId!]));
   assert.deepEqual(
     (await deliveries(fresh.threadId)).map((row) => row.open_id),
     ['ou_mail_manager', 'ou_mail_revoked'],
@@ -152,6 +156,12 @@ async function main() {
     revoked.id,
   ]);
   await Promise.all([worker.drain(), worker.drain()]);
+  assert.deepEqual(
+    replySends.map((s) => s.openId),
+    ['ou_mail_manager'],
+  );
+  assert(replySends[0].text.includes(follow.messageId));
+  assert(!replySends[0].text.includes('Synthetic body'));
   assert.equal(sends.length, 1);
   assert.match(
     sends[0].text,
@@ -250,6 +260,36 @@ async function main() {
   const countOff = assignedSends.length;
   await worker.drain();
   assert.equal(assignedSends.length, countOff);
+  const reply = (id: string) => remote(id, ['yet-unseen@example.test']);
+  const direct = await ingest(reply('owner-reply'));
+  const beforeReply = replySends.length;
+  await ingest(reply('owner-reply'));
+  await ingest(reply('own-outbound'), false);
+  await ingest({
+    ...reply('old-reply'),
+    occurredAt: new Date(Date.now() - 86400000),
+  });
+  await Promise.all([worker.drain(), worker.drain()]);
+  assert.equal(replySends.length, beforeReply + 1);
+  assert.equal(replySends.at(-1)?.openId, 'ou_mail_coordinator');
+  assert(replySends.at(-1)?.text.includes(direct.messageId));
+  await configure({ enabled: false }, 'mail_reply');
+  await ingest(reply('disabled-reply'));
+  await configure({ enabled: true, sendWindow: window }, 'mail_reply');
+  await ingest(reply('stale-owner-reply'));
+  await assign(laterInbound.threadId, secondOwner.id, 6);
+  await ingest(reply('quiet-reply-one'));
+  await ingest(reply('quiet-reply-two'));
+  await worker.drain();
+  assert.equal(replySends.length, beforeReply + 1);
+  await configure({ sendWindow: null }, 'mail_reply');
+  await h.db.query(
+    "UPDATE feishu_notification_digests SET claimed_at=now()-interval '2 seconds' WHERE status='sent'",
+  );
+  await digest.drain();
+  assert.equal(replySends.length, beforeReply + 2);
+  assert.equal(replySends.at(-1)?.openId, 'ou_mail_coordinator_2');
+  assert.match(replySends.at(-1)!.text, /邮件新回复 2 封/);
   const retry = await ingest(remote('retry'));
   failure = new FeishuSendException(false);
   await worker.drain();

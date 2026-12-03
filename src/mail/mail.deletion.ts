@@ -50,6 +50,7 @@ export async function deleteLocalMail(
   for (const table of [
     'mail_notification_deliveries',
     'mail_assignment_deliveries',
+    'mail_reply_deliveries',
   ])
     await manager.query(
       `UPDATE ${table} SET status='skipped',error_code='MESSAGE_DELETED'
