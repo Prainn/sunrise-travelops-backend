@@ -37,5 +37,5 @@
 - 后端提交或发布前必须通过完整 `pnpm verify:release`，定向检查不能替代。
 - 任何生产发布前，待发布后端版本必须通过 `pnpm test:isolation`；使用隔离 PostgreSQL，不连接业务库。操作见[业务隔离自测](../docs/deployment/业务隔离自测.md)。
 - 修改权限或任何生产发布前，按[共享门禁](../docs/agent-guides/workflow.md#权限与生产门禁)运行根 `node scripts/check-role-permissions.cjs`。
-- `synchronize:false`；追加迁移，不修改已部署迁移；运行时 Entity 不代替完整 schema 链。迁移修改的隔离升级验证见验证规范。
+- `synchronize:false`，追加迁移，不修改已部署迁移。运行时 Entity 不代替完整 schema 链。迁移修改的隔离升级验证见验证规范。
 - API 变更同步唯一根合同及前端实际消费者；业务归属/动作权限在服务端验证。纯局部改动不机械检查无关模块。
