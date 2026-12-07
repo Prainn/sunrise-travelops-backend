@@ -1,41 +1,25 @@
 # Sunrise TravelOps Backend
 
-遵守[根导航](../AGENTS.md)；已有内容不重复读。下面是按任务入口，不要求读取全部链接。
+遵守[根导航](../AGENTS.md)。本文件仅保留 ESLint（`eslint.config.mjs`）、迁移命名校验（`scripts/check-migration-names.mjs`）与静态不变量测试（`test/architecture-invariants.spec.ts`）无法自动捕捉的后端约定。
 
-## Stack / Module Architecture
+## 架构与模块边界
+- 运行栈以 `package.json` 为准（Node ≥24、NestJS 11/Express、TypeORM 0.3/pg、PostgreSQL 16）；**当前未使用 Redis、BullMQ、PM2**，不新增假设性缓存或队列。
+- 不按业务名猜测目录：没有独立 `itineraries`/`quotations` 模块（均在 `src/inquiries/`）；修改接口按实际影响核对 Controller → DTO → Service → Entity/SQL → migration → Swagger → 前端消费者（含 fixture/mock/seed/历史记录），类型断言不能证明运行时结构正确。
 
-[package.json](package.json)：Node ≥24、NestJS 11/Express、TypeORM 0.3/pg、PostgreSQL 16（Compose/CI 默认）、JWT/Passport、Argon2、Swagger、Pino、class-validator/class-transformer。API 使用 Docker 内 Node 进程；Redis、BullMQ、PM2 当前未使用，不新增假设性的缓存或队列。
+## API 契约与合同同步
+- 业务拒绝统一抛 `BusinessException` + 现有 `ErrorCode`，保留真实 HTTP 4xx/5xx，不以 200 代替错误；单资源不存在 404，空列表 200；分页 `{ list, total, page, pageSize }`；逐端点核对状态码、响应体与前端消费者。GET/PUT 通常 200，POST 默认 201，登录/刷新为 200。204 无响应体，文件及 health 沿用各自的包装例外。删除和范围外访问遵守对应业务合同；全局 ValidationPipe 启用转换、白名单及额外字段拒绝。DTO 校验不替代 Service 的资源归属、状态与乐观锁 `version` 检查；共享下拉接口（如 `/options`）不泄漏审计字段。
+- **唯一 API 合同强制同步**：新增、更新或移除 HTTP 接口时，必须在同一任务内同步更新根 `docs/api/Sunrise TravelOps 后端说明.md` 对应主题章节（按实际注册路由核对方法、字段、权限/数据范围、响应、错误、分页、版本与幂等，含公开接口、非 `/api` 前缀与非 Swagger 接口；移除接口同步清理失效引用；不拆分新合同文件；仅更新 Swagger/DTO 不能替代 API 合同）。
 
-| 入口 | 职责 |
-|---|---|
-| `src/main.ts` / `src/app.module.ts` | 启动、全局管线与模块装配 |
-| `src/auth` / `src/users` / `src/roles` | 当前登录身份、有效权限、账号管理；roles 注册实体并提供 ROOT 专用菜单配置，不提供角色 CRUD |
-| `src/inquiries` | 询盘、行程、成本试算、报价冻结、转交、调价、日志；没有独立 itineraries/quotations 模块 |
-| `src/website` | 独立站直客询盘、行程、人工报价与专属配置；统一 API 合同第 18 节 |
-| `src/tours` / `src/common/tour-lock.ts` | 成团、导游请假/评分及来源写入锁；实际人员与报价服务价格分离 |
-| `src/dashboard` | 首页只读聚合；复用询盘、独立站、成团及请假 Service 的范围逻辑 |
-| `src/resources` / `src/system` | 公共资源、航班、独立导游人员及组团社联系人；系统与业务字典 |
-| `src/operation-logs` | 系统管理操作日志；与询盘差异/调价历史独立 |
-| `src/health` / `src/lynx` | Terminus 探测；公开归因登记/Resolver及JWT访问记录台账；公开接口与业务接口认证独立 |
-| `ops/lynxtour-visits` | 原独立只读表格部署及退役入口；现行访问记录台账见统一 API 合同第 20 节 |
-| `src/config` / `src/database` / `src/migrations` | 环境校验、连接与 migration CLI、完整 schema 链 |
+## 数据库与业务不变量
+- 应用启动关闭自动迁移，连接禁止 synchronize。只追加迁移，不修改已部署迁移；字段或校验规则变更须同步核对 **DTO、Service 与数据库约束**三层。
+- `structured-itinerary.ts` / `structured-quotes.ts` 明细表没有对应 Entity，完整 schema 以迁移链为准，禁止按 ORM 差异删除已有表或约束。
+- 持久化变更（尤其 DROP、rename、type change、JSONB 转换）须检查旧数据与恢复路径；日常业务不恢复 `data` JSONB 双写，冻结存档与审计 JSON 按现有设计保留。
+- 金额沿用 `numeric` 与现有分币舍入工具、HTTP 两位小数字符串（当前仅人民币无汇率模型）；迁移不得截断历史精度或用当前资源价伪造旧参考价。
+- 公共资源访问仍须校验动作权限、状态及引用有效性，不能以公共共享替代业务归属检查；稳定明细 ID、父版本、业务保存、调价历史与日志保持事务一致，试算/取消/失败不记成功历史。
 
-不要根据业务名猜测模块目录。
-
-## 任务路由
-
-| 任务 | 必读范围 |
-|---|---|
-| 接口、DTO、Service 或调用链修改 | [开发规范](docs/agent-guides/development.md)的 Backend Change Workflow、API Contract、Documentation + 根 API 对应章节及实际消费者 |
-| schema、持久化 JSON、权限隔离、冻结/金额或事务 | [开发规范](docs/agent-guides/development.md)的 Database / Business Invariants + 受影响源码/迁移/需求；不因此全量读索引 |
-| 验证或测试 | [验证规范](docs/agent-guides/release.md#testing--verification) + [共享验证边界](../docs/agent-guides/workflow.md#validation) |
-| 获授权提交、发布、回滚或业务库操作 | [发布规范](docs/agent-guides/release.md)命中章节；部署再读其中目标环境资料与适用发布 Skill |
-| 模块关系仍不清楚 | [架构 §4–8、§12](../docs/architecture/overview.md)中的相关章节；明确调用链的小修改不预读 |
-
-## 不可绕过的门禁
-
-- 后端提交或发布前必须通过完整 `pnpm verify:release`，定向检查不能替代。
-- 任何生产发布前，待发布后端版本必须通过 `pnpm test:isolation`；使用隔离 PostgreSQL，不连接业务库。操作见[业务隔离自测](../docs/deployment/业务隔离自测.md)。
-- 修改权限或任何生产发布前，按[共享门禁](../docs/agent-guides/workflow.md#权限与生产门禁)运行根 `node scripts/check-role-permissions.cjs`。
-- `synchronize:false`，追加迁移，不修改已部署迁移。运行时 Entity 不代替完整 schema 链。迁移修改的隔离升级验证见验证规范。
-- API 变更同步唯一根合同及前端实际消费者；业务归属/动作权限在服务端验证。纯局部改动不机械检查无关模块。
+## 验证、发布与数据安全
+- 提交或发布前必须通过完整 `pnpm verify:release`（迁移命名 + 全量 lint + build；不含单测/e2e/集成脚本，开发时按影响另跑 `pnpm exec jest --runInBand <文件>`、`pnpm exec tsc --noEmit`）；定向测试或 `pnpm build` 不能替代 `verify:release`。
+- 修改迁移除空库重复执行外，须在隔离 PostgreSQL 上验证代表性旧数据升级、约束及关键业务读取，禁止在业务库试错（无隔离环境须明确报告）。
+- 生产发布前必须针对待发布准确版本通过隔离库 `pnpm test:isolation`（见[业务隔离自测](../docs/deployment/业务隔离自测.md)）与根 `node scripts/check-role-permissions.cjs`。
+- 发布前核对目标环境 pending migrations 与当前版本；DROP、删数据、不可逆 JSON 转换等破坏性迁移**严禁标记 `migrations_compatible=true`**，须先获停写/备份/迁移/恢复方案授权；回滚前核实历史兼容标记和实际库结构。应用版本回退不会恢复数据库。已知标记错误时，须先修正服务器状态并验证数据库，才可回退到结构变更前的应用；环境变量/Secrets/DNS/TLS/Nginx/Compose/根权限脚本变更须单独检查与验收；备份与凭据禁入 Git。
+- 日常修改在 `dev`（push 发布 dev），`main` 须 PR 检查通过后手动发布 prod（根部署命令仅用于 dev）。获授权 push 后按 repo/branch/准确 SHA 用 `gh run watch --exit-status` 等待最终结果，成功后核对线上实际版本、`/api/health` 与关键业务路径（特别是旧询盘/行程读取），不以邮箱通知或仅 `/api/health` 判定成功；失败或取消时报告运行链接、失败阶段及仍在线版本。旧行程验收分别验证有效父记录的 200 与软删父记录的 404。告警验收覆盖异常、恢复、数据过期及实际投递。
