@@ -330,22 +330,6 @@ function menuItem(
 /** Shared display order; node identity is distinct from the persisted grant key. */
 export const MENU_GROUPS: MenuNavigationGroup[] = [
   {
-    key: 'customer-management',
-    title: 'customerManagement',
-    routeName: 'CustomerManagement',
-    children: [menuItem('website-customers', 'WebsiteCustomerList')],
-  },
-  {
-    key: 'whatsapp-workbench',
-    title: 'whatsappWorkbench',
-    routeName: 'WhatsappWorkbench',
-    children: [
-      menuItem('whatsapp-inbox', 'WhatsappInbox'),
-      menuItem('whatsapp-quick-replies', 'WhatsappQuickReplies'),
-      menuItem('whatsapp-integration', 'WhatsappIntegration'),
-    ],
-  },
-  {
     key: 'system',
     title: 'systemManagement',
     routeName: 'System',
@@ -359,6 +343,16 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
       menuItem('business-groups', 'BusinessGroups'),
       menuItem('account-links', 'AccountLinks'),
       menuItem('operations', 'OperationLogs'),
+    ],
+  },
+  {
+    key: 'whatsapp-workbench',
+    title: 'whatsappWorkbench',
+    routeName: 'WhatsappWorkbench',
+    children: [
+      menuItem('whatsapp-inbox', 'WhatsappInbox'),
+      menuItem('whatsapp-quick-replies', 'WhatsappQuickReplies'),
+      menuItem('whatsapp-integration', 'WhatsappIntegration'),
     ],
   },
   {
@@ -430,6 +424,12 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
       menuItem('website-platform-summary', 'WebsitePlatformSummary'),
       menuItem('website-visits', 'WebsiteVisits'),
     ],
+  },
+  {
+    key: 'customer-management',
+    title: 'customerManagement',
+    routeName: 'CustomerManagement',
+    children: [menuItem('website-customers', 'WebsiteCustomerList')],
   },
 ];
 
