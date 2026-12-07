@@ -11,6 +11,13 @@ export const MENU_ROLES = [
 ] as const;
 export const MENU_DEFINITIONS = [
   {
+    key: 'website-customers',
+    title: 'customerList',
+    group: 'customerManagement',
+    permissions: ['website:customer:list'],
+    scopes: ['headquarters', 'website'],
+  },
+  {
     key: 'oss-management',
     title: 'ossManagement',
     group: 'systemManagement',
@@ -322,6 +329,12 @@ function menuItem(
 
 /** Shared display order; node identity is distinct from the persisted grant key. */
 export const MENU_GROUPS: MenuNavigationGroup[] = [
+  {
+    key: 'customer-management',
+    title: 'customerManagement',
+    routeName: 'CustomerManagement',
+    children: [menuItem('website-customers', 'WebsiteCustomerList')],
+  },
   {
     key: 'whatsapp-workbench',
     title: 'whatsappWorkbench',

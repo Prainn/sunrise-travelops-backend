@@ -98,6 +98,8 @@ export const PERMISSION_DEFINITIONS: Record<string, string> = {
   'whatsapp:integration:list': '查看通信接入状态',
   'whatsapp:quick-reply:list': '查看快捷回复管理页',
   'website:visit:confirm': '确认独立站访问记录',
+  'website:customer:list': '查看独立站客户',
+  'website:customer:update': '维护独立站客户',
   'website:ai-review:list': '查看独立站 AI 审查管理',
   'website:ai-review:manage': '管理独立站 AI 审查配置',
   'sys:identity-access:manage': '设置个人页面和操作权限',

@@ -81,6 +81,15 @@ export class MailService {
        AND EXISTS(SELECT 1 FROM mail_threads current WHERE current.mailbox=t.mailbox AND current.customer_email=t.customer_email AND current.owner_id=${owner} AND current.id<>t.id
        AND (SELECT min(occurred_at) FROM mail_messages WHERE thread_id=current.id AND deleted_at IS NULL AND direction='inbound') > (SELECT min(occurred_at) FROM mail_messages WHERE thread_id=t.id AND deleted_at IS NULL AND direction='inbound'))))`;
   }
+  async visibleCustomerMailIds(ids: string[], user: AuthenticatedUser) {
+    const params: unknown[] = [ids];
+    const scope = this.scope(user, params);
+    const rows = await this.db.query<{ id: string }[]>(
+      `SELECT m.id FROM mail_messages m JOIN mail_threads t ON t.id=m.thread_id WHERE m.id=ANY($1::uuid[]) AND m.deleted_at IS NULL AND ${scope}`,
+      params,
+    );
+    return rows.map((row) => row.id);
+  }
   async thread(
     id: string,
     user: AuthenticatedUser,
