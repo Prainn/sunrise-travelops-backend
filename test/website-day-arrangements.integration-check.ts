@@ -158,6 +158,12 @@ async function main() {
       ...target,
       eventOrder: [guide, stops[0], leg.id, ...stops.slice(1), secondHotel.id],
     });
+    const resaved = await h.call<WebsiteItinerary>(owner, 'PUT', path, {
+      ...input,
+      version: reopened.version,
+      days: reopened.days,
+    });
+    assert.deepEqual(resaved.days, reopened.days);
     console.log(
       'Verified day card edits, order, nightly fields, other days and stale-version rejection over HTTP.',
     );

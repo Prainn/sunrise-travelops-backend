@@ -84,6 +84,17 @@ describe('decimal boundary and ratio regression', () => {
   ])('divides %s by %s to %s', (value, people, expected) =>
     expect(divideMoney(value, people)).toBe(expected),
   );
+  it('bounds the difference introduced by rounding each per-person share', () => {
+    for (let cents = 0; cents <= 100; cents++) {
+      for (let people = 1; people <= 20; people++) {
+        const perPerson = toCents(divideMoney(fromCents(cents), people));
+        // Each rounded share differs from the exact share by at most half a cent.
+        expect(2 * Math.abs(perPerson * people - cents)).toBeLessThanOrEqual(
+          people,
+        );
+      }
+    }
+  });
   it('applies percent ratios once at the final cent', () =>
     expect(multiplyMoney(20.15, 50, 100)).toBe(10.08));
   it('rejects invalid operands', () => {
