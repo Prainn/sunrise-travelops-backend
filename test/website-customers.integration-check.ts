@@ -254,6 +254,18 @@ async function main() {
     matched.sources.map((s) => s.id).sort(),
     [original.id, chat.id].sort(),
   );
+  // A thread linked after inquiry creation has no original message selected.
+  await h.db.query(
+    'UPDATE mail_threads SET source_message_id=NULL WHERE id=$1',
+    [thread2.id],
+  );
+  await h.db.query(
+    `INSERT INTO mail_messages(thread_id,direction,state,subject,sender,occurred_at)
+    VALUES($1,'inbound','received','follow up','{}',now()+interval '1 day')`,
+    [thread2.id],
+  );
+  const later = (await list(manager)).list.find((p) => p.id === matched.id)!;
+  assert(later.sources.some((source) => source.id === original.id));
   const shared = await ledgerForEmail(other, raceEmail);
   const ledgerTour = {
     countryItemId: country,
