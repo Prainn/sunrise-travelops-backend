@@ -272,45 +272,80 @@ export async function saveItineraryData(
   }
   for (const table of Object.keys(ITINERARY_TABLES) as Table[]) {
     const fields = Object.keys(ITINERARY_TABLES[table]);
-    for (const [position, item] of rows[table].entries()) {
-      const values = fields.map(
-        (field) =>
-          item[field] ??
-          (field === 'viaDestinations' ? [] : field.endsWith('En') ? '' : null),
-      );
+    const columns = ['itinerary_id', 'position', ...fields.map(columnName)];
+    // Bound the number of bind parameters even for long itineraries.
+    const batchSize = 500;
+    for (let start = 0; start < rows[table].length; start += batchSize) {
+      const parameters: unknown[] = [];
+      const tuples = rows[table]
+        .slice(start, start + batchSize)
+        .map((item, index) => {
+          const values = fields.map(
+            (field) =>
+              item[field] ??
+              (field === 'viaDestinations'
+                ? []
+                : field.endsWith('En')
+                  ? ''
+                  : null),
+          );
+          const offset = parameters.length;
+          parameters.push(row.id, start + index, ...values);
+          const placeholders = columns.map((_, i) => '$' + (offset + i + 1));
+          return '(' + placeholders.join(',') + ')';
+        });
       await manager.query(
-        `INSERT INTO ${table}(itinerary_id,position,${fields.map(columnName).join(',')}) VALUES ($1,$2,${values.map((_, index) => `$${index + 3}`).join(',')})`,
-        [row.id, position, ...values],
+        `INSERT INTO ${table}(${columns.join(',')}) VALUES ${tuples.join(',')}`,
+        parameters,
       );
     }
   }
 }
+
 export async function loadItineraryData(
   manager: EntityManager,
   row: ItineraryEntity,
 ): Promise<ItineraryEntity> {
-  const rows = {} as Record<Table, Row[]>;
+  await loadItinerariesData(manager, [row]);
+  return row;
+}
+
+export async function loadItinerariesData(
+  manager: EntityManager,
+  itineraries: ItineraryEntity[],
+): Promise<void> {
+  if (!itineraries.length) return;
+  const ids = itineraries.map((row) => row.id);
+  const byId = new Map(ids.map((id) => [id, {} as Record<Table, Row[]>]));
   for (const table of Object.keys(ITINERARY_TABLES) as Table[]) {
-    const fields = Object.entries(ITINERARY_TABLES[table]);
-    const records = await manager.query<Row[]>(
-      `SELECT * FROM ${table} WHERE itinerary_id=$1 ORDER BY position`,
-      [row.id],
+    for (const rows of byId.values()) rows[table] = [];
+    const fields = Object.entries(ITINERARY_TABLES[table]).map(
+      ([key, type]) => ({
+        key,
+        column: columnName(key),
+        numeric: type.startsWith('numeric') || type.startsWith('integer'),
+      }),
     );
-    rows[table] = records.map((record) =>
-      Object.fromEntries(
-        fields.map(([key, type]) => {
-          const value = record[columnName(key)];
-          return [
-            key,
-            value != null &&
-            (type.startsWith('numeric') || type.startsWith('integer'))
-              ? Number(value)
-              : value,
-          ];
-        }),
-      ),
+    const records = await manager.query<(Row & { itinerary_id: string })[]>(
+      `SELECT * FROM ${table} WHERE itinerary_id = ANY($1::uuid[]) ORDER BY itinerary_id, position`,
+      [ids],
     );
+    for (const record of records) {
+      const item: Row = {};
+      for (const { key, column, numeric } of fields) {
+        const value = record[column];
+        item[key] = numeric && value != null ? Number(value) : value;
+      }
+      byId.get(record.itinerary_id)![table].push(item);
+    }
   }
+  for (const row of itineraries) restoreItineraryData(row, byId.get(row.id)!);
+}
+
+function restoreItineraryData(
+  row: ItineraryEntity,
+  rows: Record<Table, Row[]>,
+) {
   const omit = (r: Row, keys: string[]) =>
     Object.fromEntries(
       Object.entries(r).filter(([key]) => !keys.includes(key)),
@@ -389,5 +424,4 @@ export async function loadItineraryData(
       transportFees: rows.itinerary_transport_fees,
     },
   });
-  return row;
 }

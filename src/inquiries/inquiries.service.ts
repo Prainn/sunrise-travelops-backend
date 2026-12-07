@@ -10,7 +10,11 @@ import {
   UserIdentityEntity,
   BusinessUnit,
 } from '../users/user-identity.entity';
-import { saveItineraryData, loadItineraryData } from './structured-itinerary';
+import {
+  saveItineraryData,
+  loadItineraryData,
+  loadItinerariesData,
+} from './structured-itinerary';
 import { recordPriceAdjustments } from './price-adjustments';
 import { saveFrozenDetails } from './structured-quotes';
 import { requireDictionaryItem } from '../common/dictionary-items';
@@ -718,7 +722,7 @@ export class InquiriesService {
       where: { inquiryId: id },
       order: { updatedAt: 'DESC', id: 'DESC' },
     });
-    for (const row of rows) await loadItineraryData(this.db.manager, row);
+    await loadItinerariesData(this.db.manager, rows);
     return rows.map((row) =>
       this.itineraryResponse(row, '', actor, inquiry.canEdit),
     );
