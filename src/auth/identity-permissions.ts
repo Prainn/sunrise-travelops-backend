@@ -269,6 +269,12 @@ function rolePermissions(
         permission.startsWith('resource:agency:')
       )
         return false;
+      if (
+        scope === 'website' &&
+        (permission.startsWith('inquiry:') ||
+          permission.startsWith('itinerary:'))
+      )
+        return false;
       return true;
     })
     .sort();

@@ -33,6 +33,11 @@ async function main() {
     legacySession,
   ]);
   assert.deepEqual(session.access_settings, {});
+  const [origin] = await h.db.query<{ origin_user_id: string }[]>(
+    'SELECT origin_user_id FROM auth_account_sessions WHERE id=$1',
+    [legacySession],
+  );
+  assert.equal(origin.origin_user_id, legacyUser);
   assert.equal((await h.db.runMigrations()).length, 0);
   const mango = await h.actor('headquarters', 'ROOT', null, undefined, 'mango');
   const boss = await h.actor(
@@ -139,16 +144,13 @@ async function main() {
     409,
     'CONFLICT',
   );
-  const refreshed = await h.call<{ accessToken: string }>(
+  await h.call(
     undefined,
     'POST',
     '/auth/refresh',
     { refreshToken: old.refresh },
-  );
-  assert(
-    !(
-      await me({ ...boss, token: refreshed.accessToken })
-    ).allowedRoutes?.includes('MailInbox'),
+    401,
+    'AUTH_REFRESH_TOKEN_INVALID',
   );
   const enabled = await login(boss, 'sunrise');
   const current = await me(enabled);
@@ -168,14 +170,21 @@ async function main() {
     'AUTH_FORBIDDEN',
   );
   await set(boss, 1, {});
-  assert((await me(enabled)).allowedRoutes?.includes('MailInbox'));
+  await h.call(
+    enabled,
+    'GET',
+    '/auth/me',
+    undefined,
+    401,
+    'AUTH_TOKEN_INVALID',
+  );
   assert.deepEqual(
     (await me(await login(boss, 'sunrise'))).allowedRoutes,
     before.allowedRoutes,
   );
   await set(hou, 0, { [assign]: true });
   await set(chen, 0, { [assign]: false });
-  assert(!(await me(hou)).permissions.includes(assign));
+  await h.call(hou, 'GET', '/auth/me', undefined, 401, 'AUTH_TOKEN_INVALID');
   const authorized = await login(hou, 'houyue');
   const denied = await login(chen, 'chenyong');
   assert((await me(authorized)).permissions.includes(assign));

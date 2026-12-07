@@ -355,12 +355,14 @@ export class MailService {
       if (!owner) mailFail('VALIDATION_ERROR', '请选择启用的独立站计调', 400);
       const [inq] = initial.inquiryId
         ? await m.query<{ version: number }[]>(
-            'SELECT version FROM website_inquiries WHERE id=$1 FOR UPDATE',
+            'SELECT version FROM website_inquiries WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',
             [initial.inquiryId],
           )
         : [];
       const t = await this.thread(id, user, m, true);
       mailVersion(t.version, input.version);
+      if (t.inquiryId !== initial.inquiryId)
+        mailFail('CONFLICT', '会话关联已更新，请重试', 409);
       if (t.ownerId === owner.id)
         mailFail('VALIDATION_ERROR', '新负责人不能与当前负责人相同', 400);
       if (t.inquiryId && inq)

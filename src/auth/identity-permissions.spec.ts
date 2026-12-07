@@ -83,6 +83,8 @@ describe('independent website permissions', () => {
   it('allows website coordinators to work on quotes without managing configuration or transfers', () => {
     expect(websitePermissions('website', ['COORDINATOR'])).toEqual([
       'website:config:list',
+      'website:customer:list',
+      'website:customer:update',
       'website:inquiry:create',
       'website:inquiry:delete',
       'website:inquiry:list',
@@ -93,6 +95,14 @@ describe('independent website permissions', () => {
       'website:itinerary:list',
       'website:itinerary:update',
     ]);
+    expect(
+      effectivePermissions('website', [
+        'COORDINATOR',
+        'BUSINESS_MANAGER',
+      ]).filter(
+        (code) => code.startsWith('inquiry:') || code.startsWith('itinerary:'),
+      ),
+    ).toEqual([]);
   });
 
   it('allows website business managers to transfer and archive without managing configuration', () => {
@@ -145,7 +155,7 @@ describe('independent website permissions', () => {
 
   it('allows root to operate website business and configuration', () => {
     const permissions = websitePermissions('headquarters', ['ROOT']);
-    expect(permissions).toHaveLength(15);
+    expect(permissions).toHaveLength(17);
     expect(permissions).toEqual(
       expect.arrayContaining([
         'website:ai-review:list',
@@ -170,7 +180,11 @@ it('linxi roles share website business grants except for AI review access', () =
       role === 'BUSINESS_MANAGER' ? ['website:ai-review:list'] : [],
     );
     expect(websitePermissions('linxi', [role])).toEqual(
-      website.filter((p) => !p.startsWith('website:ai-review:')),
+      website.filter(
+        (p) =>
+          !p.startsWith('website:ai-review:') &&
+          !p.startsWith('website:customer:'),
+      ),
     );
     expect(effectivePermissions('linxi', [role])).not.toContain(
       'sys:menu-permission:update',

@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine
     environment:
       POSTGRES_DB: ${DATABASE_NAME:-travelops_dev}
       POSTGRES_USER: ${DATABASE_USER:-travelops}
@@ -60,7 +60,7 @@ services:
     restart: unless-stopped
 
   nginx:
-    image: nginx:1.29-alpine
+    image: nginx:1.30.8-alpine
     ports:
       - "${NGINX_PORT:-8080}:80"
     volumes:
@@ -71,7 +71,7 @@ services:
     restart: unless-stopped
 
   dozzle:
-    image: amir20/dozzle:v10.7.5
+    image: amir20/dozzle:v11.6.1
     environment:
       DOZZLE_ENABLE_ACTIONS: "false"
       DOZZLE_ENABLE_SHELL: "false"

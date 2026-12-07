@@ -33,11 +33,18 @@ export function reviewUsage(
     day = at.getUTCDay();
   const possiblePeak =
     day > 0 && day < 6 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10));
-  const hitCount =
+  const rawHit =
     usage.prompt_cache_hit_tokens ??
     (usage.prompt_cache_miss_tokens === undefined
       ? null
       : usage.prompt_tokens - usage.prompt_cache_miss_tokens);
+  const hitCount =
+    rawHit !== null &&
+    Number.isSafeInteger(rawHit) &&
+    rawHit >= 0 &&
+    rawHit <= usage.prompt_tokens
+      ? rawHit
+      : null;
   const missCount = hitCount === null ? null : usage.prompt_tokens - hitCount;
   const cost =
     hitCount === null || missCount === null

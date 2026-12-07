@@ -52,7 +52,7 @@ export class MediaController {
     FileInterceptor('file', {
       limits: {
         ...imageUploadOptions.limits,
-        fileSize: MAX_MANAGEMENT_IMAGE_BYTES + 1,
+        fileSize: MAX_MANAGEMENT_IMAGE_BYTES,
       },
     }),
   )

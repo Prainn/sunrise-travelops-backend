@@ -529,7 +529,7 @@ export class UserManagementService {
       });
       await manager.save(user);
       await manager.query(
-        'DELETE FROM auth_account_sessions WHERE user_id=$1',
+        'DELETE FROM auth_account_sessions WHERE user_id=$1 OR origin_user_id=$1',
         [id],
       );
       for (const old of user.identities)
@@ -584,6 +584,10 @@ export class UserManagementService {
             HttpStatus.CONFLICT,
           );
         await this.assertNoUnfinished(id, manager);
+        await manager.query(
+          'DELETE FROM auth_account_sessions WHERE user_id=$1 OR origin_user_id=$1',
+          [id],
+        );
         await manager.delete(UserIdentityEntity, { userId: id });
         await manager.update(UserEntity, id, { updatedBy: actor.id });
         await manager.softDelete(UserEntity, id);
@@ -595,21 +599,22 @@ export class UserManagementService {
       await lockAccountLinks(manager);
       await this.requireUser(id, actor, manager, true);
       await manager.query(
-        'DELETE FROM auth_account_sessions WHERE user_id=$1',
+        'DELETE FROM auth_account_sessions WHERE user_id=$1 OR origin_user_id=$1',
         [id],
       );
     });
   }
 
   async resetPassword(id: string, password: string, actor: AuthenticatedUser) {
+    const passwordHash = await argon2.hash(password);
     await this.dataSource.transaction(async (manager) => {
       await lockAccountLinks(manager);
       const user = await this.requireUser(id, actor, manager, true);
       await manager.query(
-        'DELETE FROM auth_account_sessions WHERE user_id=$1',
+        'DELETE FROM auth_account_sessions WHERE user_id=$1 OR origin_user_id=$1',
         [id],
       );
-      user.passwordHash = await argon2.hash(password);
+      user.passwordHash = passwordHash;
       user.updatedBy = actor.id;
       await manager.save(user);
       await manager.update(

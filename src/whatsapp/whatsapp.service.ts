@@ -655,7 +655,7 @@ export class WhatsappService {
       if (!owner) chatFail('VALIDATION_ERROR', '请选择启用的独立站计调', 400);
       const [inquiry] = initial.inquiryId
         ? await manager.query<{ version: number }[]>(
-            'SELECT version FROM website_inquiries WHERE id=$1 FOR UPDATE',
+            'SELECT version FROM website_inquiries WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',
             [initial.inquiryId],
           )
         : [];

@@ -46,8 +46,7 @@ export class InquiryInput {
   contactId: string;
   @IsUUID() countryItemId: string;
   @IsOptional() @IsUUID() ownerId?: string;
-  @IsOptional() @IsIn(['shengxu', 'linxi', 'website']) businessUnit?:
-    'shengxu' | 'linxi' | 'website';
+  @IsOptional() @IsIn(['shengxu', 'linxi']) businessUnit?: 'shengxu' | 'linxi';
   @ValidateIf((o: InquiryInput) => !o.isSeries || o.sourceChannel !== undefined)
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
@@ -546,6 +545,7 @@ export class ItineraryInput {
   @Type(() => DayInput)
   dailyPlans: DayInput[];
   @IsArray()
+  @ArrayMaxSize(365)
   @ValidateNested({ each: true })
   @Type(() => DeletedDayInput)
   deletedDays?: DeletedDayInput[] = [];

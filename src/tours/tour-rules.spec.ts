@@ -36,6 +36,13 @@ describe('tourSchedule', () => {
   it('rejects invalid dates', () => {
     expect(() => tourSchedule('2026-02-30', 1, '09:00', '10:00')).toThrow();
   });
+  it('rejects flight schedules whose drop time precedes pickup time', () => {
+    expect(() => tourSchedule('2026-10-01', 1, '23:00', '01:00')).toThrow();
+    expect(tourSchedule('2026-10-01', 1, '22:00', '01:00')).toMatchObject({
+      pickupAt: '2026-10-01 22:00',
+      dropAt: '2026-10-01 22:00',
+    });
+  });
 });
 
 describe('tour number', () => {

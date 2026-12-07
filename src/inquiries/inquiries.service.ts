@@ -190,6 +190,7 @@ export class InquiriesService {
             canTransfer:
               actor.admin &&
               actor.permissions.includes('inquiry:transfer') &&
+              !['lost', 'archived'].includes(row.status) &&
               (!hasActiveTour || row.isSeries),
             canCreateItinerary:
               actor.permissions.includes('itinerary:create') &&
@@ -508,6 +509,7 @@ export class InquiriesService {
         invalid('新增询盘请选择新询盘状态');
       const businessUnit =
         actor.scope === 'headquarters' ? input.businessUnit : actor.scope;
+      if (businessUnit === 'website') invalid('独立站业务请使用独立站询盘入口');
       if (
         !businessUnit ||
         (input.businessUnit && input.businessUnit !== businessUnit)
@@ -727,7 +729,7 @@ export class InquiriesService {
       this.itineraryResponse(row, '', actor, inquiry.canEdit),
     );
   }
-  private async pair(
+  private async pairMeta(
     id: string,
     actor: Actor,
     manager = this.db.manager,
@@ -742,6 +744,20 @@ export class InquiriesService {
           lock: { mode: 'pessimistic_write' },
         })
       : initial;
+    return { inquiry, itinerary };
+  }
+  private async pair(
+    id: string,
+    actor: Actor,
+    manager = this.db.manager,
+    lock = false,
+  ) {
+    const { inquiry, itinerary } = await this.pairMeta(
+      id,
+      actor,
+      manager,
+      lock,
+    );
     await loadItineraryData(manager, itinerary);
     return { inquiry, itinerary };
   }
@@ -797,7 +813,7 @@ export class InquiriesService {
     return calculateItineraryQuote(data, cities);
   }
   async quoteCalculation(id: string, actor: Actor) {
-    const { itinerary } = await this.pair(id, actor);
+    const { itinerary } = await this.pairMeta(id, actor);
     if (itinerary.status === 'quoted') {
       const quote = await this.db.manager.findOneByOrFail(
         ItineraryQuoteEntity,
@@ -807,6 +823,7 @@ export class InquiriesService {
       );
       return quote.snapshot.calculation;
     }
+    await loadItineraryData(this.db.manager, itinerary);
     return this.calculateQuote(itinerary.data);
   }
   async previewQuote(id: string, input: ItineraryInput, actor: Actor) {
@@ -1022,7 +1039,7 @@ export class InquiriesService {
   /** Records the first download click on a frozen quote; repeats keep the first time. */
   async recordDownload(id: string, actor: Actor) {
     this.permission(actor, 'itinerary:download');
-    await this.pair(id, actor);
+    await this.pairMeta(id, actor);
     const rows = await this.db.query<{ firstDownloadedAt: Date }[]>(
       `WITH updated AS (UPDATE itinerary_quotes SET first_downloaded_at = COALESCE(first_downloaded_at, now()),
        first_downloaded_by = COALESCE(first_downloaded_by, $2)
@@ -1034,13 +1051,23 @@ export class InquiriesService {
   }
   async pdfData(id: string, actor: Actor, language: 'zh' | 'en' = 'zh') {
     return this.db.transaction(async (manager) => {
-      const { inquiry, itinerary } = await this.pair(id, actor, manager, true);
+      const { inquiry, itinerary } = await this.pairMeta(
+        id,
+        actor,
+        manager,
+        true,
+      );
       const original = await manager.findOneBy(ItineraryQuoteEntity, {
         itineraryId: id,
       });
       if (language === 'en' && inquiry.businessUnit !== 'shengxu')
         invalid('英文导出当前仅支持盛旭');
-      if (original) return exportSnapshot(original.snapshot, language);
+      if (original) {
+        this.permission(actor, 'itinerary:download');
+        return exportSnapshot(original.snapshot, language);
+      }
+      this.permission(actor, 'itinerary:pdf');
+      await loadItineraryData(manager, itinerary);
       this.writable(inquiry, actor);
       await assertNoActiveTour(manager, 'standard', inquiry.id, true);
       await this.validation.assertUniqueResources(manager, itinerary.data);
@@ -1129,6 +1156,7 @@ export class InquiriesService {
         true,
       );
       const row = await this.inquiry(id, actor, manager, true);
+      this.writable(row, actor);
       await assertNoActiveTour(manager, 'standard', row.id, true);
       this.checkVersion(row.version, input.version);
       if (row.ownerId === owner.id || !input.reason.trim())
@@ -1264,7 +1292,7 @@ export class InquiriesService {
     );
   }
   async priceAdjustments(id: string, actor: Actor) {
-    await this.pair(id, actor);
+    await this.pairMeta(id, actor);
     const rows = await this.db.manager.query<
       { itemType: string; itemName: string }[]
     >(

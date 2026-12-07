@@ -53,7 +53,7 @@ export class AgenciesService {
   ) {}
 
   async coordinators(businessUnit: BusinessUnit) {
-    if (!['shengxu', 'linxi', 'website'].includes(businessUnit))
+    if (!['shengxu', 'linxi'].includes(businessUnit))
       throw new BusinessException({
         code: ErrorCode.VALIDATION_ERROR,
         message: '请选择有效的业务范围。',
@@ -116,8 +116,10 @@ export class AgenciesService {
     agency: {
       id?: string;
       parentId?: string | null;
+      businessUnit: BusinessUnit;
     },
     manager: DataSource['manager'],
+    lockedParent?: AgencyEntity | null,
   ): Promise<AgencyEntity | null> {
     if (!parentId) return null;
     if (parentId === agency.id)
@@ -127,18 +129,21 @@ export class AgenciesService {
         status: HttpStatus.BAD_REQUEST,
       });
     const repository = manager.getRepository(AgencyEntity);
-    const parent = await requireResourceForUpdate(
-      repository,
-      parentId,
-      ErrorCode.AGENCY_NOT_FOUND,
-    );
+    const parent =
+      lockedParent ??
+      (await requireResourceForUpdate(
+        repository,
+        parentId,
+        ErrorCode.AGENCY_NOT_FOUND,
+      ));
     if (
       parent.parentId ||
+      parent.businessUnit !== agency.businessUnit ||
       (parent.status !== ResourceStatus.Enabled && parentId !== agency.parentId)
     )
       throw new BusinessException({
         code: ErrorCode.VALIDATION_ERROR,
-        message: '父级必须是有效的一级组团社',
+        message: '父级必须是同业务有效的一级组团社',
         status: HttpStatus.BAD_REQUEST,
       });
     if (agency.id && (await repository.existsBy({ parentId: agency.id })))
@@ -164,7 +169,14 @@ export class AgenciesService {
   // Business unit here is the coordinator binding, not a resource scope.
   private agencyBusinessUnit(
     input: Pick<CreateAgencyDto, 'businessUnit'>,
+    actor: AuthenticatedUser,
   ): BusinessUnit {
+    if (actor.scope !== 'headquarters' && actor.scope !== input.businessUnit)
+      throw new BusinessException({
+        code: ErrorCode.AUTH_FORBIDDEN,
+        message: '无权维护其他业务的组团社',
+        status: HttpStatus.FORBIDDEN,
+      });
     return input.businessUnit;
   }
 
@@ -252,12 +264,12 @@ export class AgenciesService {
     input: CreateAgencyDto,
     actor: AuthenticatedUser,
   ): Promise<AgencyDetailResponse> {
-    const businessUnit = this.agencyBusinessUnit(input);
+    const businessUnit = this.agencyBusinessUnit(input, actor);
     return this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(AgencyEntity);
       const parent = await this.requireParent(
         input.parentId ?? null,
-        {},
+        { businessUnit },
         manager,
       );
       const coordinator = await this.requireCoordinator(
@@ -296,22 +308,50 @@ export class AgenciesService {
     actor: AuthenticatedUser,
   ): Promise<AgencyDetailResponse> {
     assertMatchingId(input.id, id);
+    const businessUnit = this.agencyBusinessUnit(input, actor);
     return this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(AgencyEntity);
-      const entity = await requireResourceForUpdate(
-        repository,
-        id,
-        ErrorCode.AGENCY_NOT_FOUND,
-      );
+      const parentId = input.parentId ?? null;
+      let entity: AgencyEntity;
+      let lockedParent: AgencyEntity | null = null;
+      if (parentId && parentId !== id && parentId < id) {
+        lockedParent = await requireResourceForUpdate(
+          repository,
+          parentId,
+          ErrorCode.AGENCY_NOT_FOUND,
+        );
+        entity = await requireResourceForUpdate(
+          repository,
+          id,
+          ErrorCode.AGENCY_NOT_FOUND,
+        );
+      } else {
+        entity = await requireResourceForUpdate(
+          repository,
+          id,
+          ErrorCode.AGENCY_NOT_FOUND,
+        );
+      }
+      if (
+        actor.scope !== 'headquarters' &&
+        entity.businessUnit &&
+        entity.businessUnit !== actor.scope
+      )
+        throw new BusinessException({
+          code: ErrorCode.AUTH_FORBIDDEN,
+          message: '无权维护其他业务的组团社',
+          status: HttpStatus.FORBIDDEN,
+        });
       assertVersion(entity.version, input.version);
-      const businessUnit = this.agencyBusinessUnit(input);
       const parent = await this.requireParent(
-        input.parentId ?? null,
+        parentId,
         {
           id,
           parentId: entity.parentId,
+          businessUnit,
         },
         manager,
+        lockedParent,
       );
       const coordinator = await this.requireCoordinator(
         input.coordinatorId,

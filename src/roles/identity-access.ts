@@ -46,7 +46,9 @@ export function identityDefaults(identity: UserIdentityEntity) {
   );
   const eligible = new Set(permissions);
   if (isHeadquartersBoss({ scope, roles })) {
-    for (const code of Object.keys(PERMISSION_DEFINITIONS)) eligible.add(code);
+    for (const code of Object.keys(PERMISSION_DEFINITIONS)) {
+      eligible.add(code);
+    }
   } else if (scope === 'website' && roles.includes('BUSINESS_MANAGER')) {
     eligible.add('mail:thread:assign');
   }
