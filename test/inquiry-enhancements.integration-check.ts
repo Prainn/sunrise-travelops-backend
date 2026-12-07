@@ -11,7 +11,14 @@ import {
 import { InquiryRemindersService } from '../src/inquiries/inquiry-reminders.service';
 import type { FeishuService } from '../src/feishu/feishu.service';
 import type { ItineraryInput } from '../src/inquiries/inquiry.dto';
-import type { CurrentPdfData } from '../src/inquiries/inquiry.entity';
+import {
+  ItineraryEntity,
+  type CurrentPdfData,
+} from '../src/inquiries/inquiry.entity';
+import {
+  loadItineraryData,
+  saveItineraryData,
+} from '../src/inquiries/structured-itinerary';
 import type { TourGuideSearchResponse } from '../src/tours/tour.dto';
 import { reminderDueAt } from '../src/inquiries/follow-ups';
 
@@ -118,6 +125,55 @@ function draft(): ItineraryInput {
       hotelReplacementTerms: '',
     },
   };
+}
+
+async function checkLargeItinerarySave(planId: string) {
+  const runner = h.db.createQueryRunner();
+  await runner.connect();
+  try {
+    await runner.startTransaction();
+    const row = await runner.manager.findOneByOrFail(ItineraryEntity, {
+      id: planId,
+    });
+    await loadItineraryData(runner.manager, row);
+    const template = row.data.dailyPlans[0];
+    // Two meals per day span multiple INSERT batches.
+    row.data.dailyPlans = Array.from({ length: 251 }, (_, i) => ({
+      ...template,
+      id: 'day' + (i + 1),
+      dayNumber: i + 1,
+      date: new Date(Date.UTC(2030, 0, 1 + i)).toISOString().slice(0, 10),
+      meals: { ...template.meals, lunch: true, dinner: true },
+      items: (['lunch', 'dinner'] as const).map((mealSlot) => ({
+        id: i + '-' + mealSlot,
+        type: 'restaurant',
+        mealSlot,
+        resourceId: null,
+        resourceName: i + '-' + mealSlot,
+        priceName: '',
+        quantity: 1,
+        dinerCount: null,
+        unit: 'personMeal',
+        unitCost: null,
+        totalCost: null,
+        remark: '',
+      })),
+    }));
+    const meals = (data: ItineraryInput) =>
+      data.dailyPlans.map((day) => [
+        day.id,
+        ...day.items.map((item) => item.id),
+      ]);
+    const expected = meals(row.data);
+    await saveItineraryData(runner.manager, row);
+    assert.deepEqual(
+      meals((await loadItineraryData(runner.manager, row)).data),
+      expected,
+    );
+  } finally {
+    if (runner.isTransactionActive) await runner.rollbackTransaction();
+    await runner.release();
+  }
 }
 
 async function upgrade() {
@@ -327,6 +383,26 @@ async function main() {
       missing,
       201,
     );
+    const listed = await h.call<Plan[]>(
+      owner,
+      'GET',
+      `/inquiries/${inquiry.id}/itineraries`,
+    );
+    assert.deepEqual(
+      listed.map((row) => row.id),
+      [missingPlan.id, pendingPlan.id, plan.id],
+    );
+    for (const listedPlan of listed) {
+      const detail = await h.call<Plan>(
+        owner,
+        'GET',
+        `/itineraries/${listedPlan.id}`,
+      );
+      assert.deepEqual(listedPlan.dailyPlans, detail.dailyPlans);
+      assert.deepEqual(listedPlan.vehiclePlans, detail.vehiclePlans);
+      assert.deepEqual(listedPlan.quote, detail.quote);
+    }
+    await checkLargeItinerarySave(plan.id);
     const missingEnglish = await h.call<CurrentPdfData>(
       owner,
       'GET',
