@@ -206,8 +206,7 @@ async function main() {
     'CONFLICT',
   );
   const mePath = '/auth/me';
-  const previous = await h.call<{ menuKeys: string[] }>(sunrise, 'GET', mePath);
-  assert(previous.menuKeys.includes('inquiries'));
+  await h.call(sunrise, 'GET', mePath, undefined, 401, 'AUTH_TOKEN_INVALID');
   async function loginBoss() {
     const login = await h.call<{ accessToken: string }>(
       undefined,
