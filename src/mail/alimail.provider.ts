@@ -131,9 +131,15 @@ export class AliMailProvider {
     if (!r.ok) throw new AliMailError(r.status);
     return (await r.json()) as T;
   }
-  list(folder: string, start: Date, end: Date, cursor?: string | null) {
+  list(
+    folder: string,
+    start: Date,
+    end: Date,
+    cursor?: string | null,
+    size = 40,
+  ) {
     const query = new URLSearchParams({
-      size: '40',
+      size: String(size),
       isAscending: 'true',
       startTime: start.toISOString(),
       endTime: end.toISOString(),

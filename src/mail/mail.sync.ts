@@ -32,6 +32,8 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MailSync.name);
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
+  private nextInboxCheckAt = 0;
+  private inboxCheck?: { end: Date; cursor: string };
   constructor(
     private readonly db: DataSource,
     private readonly provider: AliMailProvider,
@@ -103,7 +105,7 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
       [MAILBOX, folder, initial],
     );
     const [sync] = await this.db.query<
-      { start_at: Date; end_at: Date; cursor: string | null }[]
+      { start_at: Date; floor_at: Date; end_at: Date; cursor: string | null }[]
     >(
       'WITH sync_window AS (UPDATE mail_sync SET end_at=coalesce(end_at,now()),last_started_at=now() WHERE mailbox=$1 AND folder=$2 RETURNING *) SELECT * FROM sync_window',
       [MAILBOX, folder],
@@ -115,45 +117,94 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
       );
       return;
     }
-    const page = await this.provider.list(
+    const nextCursor = await this.syncRange(
       folder,
       sync.start_at,
       sync.end_at,
       sync.cursor,
     );
-    for (const row of page.messages ?? []) {
-      const [known] = await this.db.query<{ id: string }[]>(
-        'SELECT id FROM mail_messages WHERE provider_id=$1',
-        [row.id],
-      );
-      if (known) continue;
-      try {
-        const remote = await this.provider.message(row.id, inbound);
-        const accepted = await this.db.transaction(async (m) => {
-          if (inbound && !(await this.runtime.state(m, true)).inboundEnabled)
-            return false;
-          await this.ingest(m, remote, inbound);
-          return true;
-        });
-        if (!accepted) return;
-      } catch (error) {
-        // A message may move or be deleted between the folder listing and the detail read.
-        if (!(error instanceof AliMailError && error.status === 404))
-          throw error;
-      }
-    }
-    if (page.hasMore) {
-      if (!page.nextCursor || page.nextCursor === sync.cursor)
-        throw new Error('ALI_MAIL_INVALID_CURSOR');
+    if (nextCursor === undefined) return;
+    if (nextCursor) {
       await this.db.query(
         'UPDATE mail_sync SET cursor=$3,last_completed_at=now() WHERE mailbox=$1 AND folder=$2',
-        [MAILBOX, folder, page.nextCursor],
+        [MAILBOX, folder, nextCursor],
       );
     } else
       await this.db.query(
         "UPDATE mail_sync SET start_at=greatest(floor_at,end_at-interval '60 seconds'),end_at=NULL,cursor=NULL,last_completed_at=now() WHERE mailbox=$1 AND folder=$2",
         [MAILBOX, folder],
       );
+    if (inbound && sync.start_at > sync.floor_at) {
+      await this.checkOlderInboxPage(sync.floor_at, sync.start_at);
+    }
+  }
+
+  // The incremental reader already covers the newer range. Freeze its lower
+  // bound for this pass so subsequent pages keep the same query and cursor.
+  private async checkOlderInboxPage(floor: Date, incrementalStart: Date) {
+    if (!this.inboxCheck && Date.now() < this.nextInboxCheckAt) return;
+    const end = this.inboxCheck?.end ?? incrementalStart;
+    let cursor: string | null | undefined;
+    try {
+      cursor = await this.syncRange(
+        INBOX_FOLDER,
+        floor,
+        end,
+        this.inboxCheck?.cursor ?? null,
+        100,
+      );
+    } catch (error) {
+      // Restart a rejected pagination cursor; transient failures retry the same page.
+      if (
+        (error instanceof AliMailError && error.status === 400) ||
+        (error instanceof Error && error.message === 'ALI_MAIL_INVALID_CURSOR')
+      )
+        this.inboxCheck = undefined;
+      throw error;
+    }
+    if (cursor === undefined) return;
+    this.inboxCheck = cursor ? { end, cursor } : undefined;
+    if (!cursor) this.nextInboxCheckAt = Date.now() + 5 * 60_000;
+  }
+
+  // undefined means the operator paused inbound sync before a write.
+  private async syncRange(
+    folder: string,
+    start: Date,
+    end: Date,
+    cursor: string | null,
+    size = 40,
+  ) {
+    const inbound = folder === INBOX_FOLDER;
+    const page = await this.provider.list(folder, start, end, cursor, size);
+    if (page.hasMore && (!page.nextCursor || page.nextCursor === cursor))
+      throw new Error('ALI_MAIL_INVALID_CURSOR');
+    const ids = [...new Set((page.messages ?? []).map((row) => row.id))];
+    if (ids.length) {
+      const known = await this.db.query<{ provider_id: string }[]>(
+        'SELECT provider_id FROM mail_messages WHERE provider_id = ANY($1::text[])',
+        [ids],
+      );
+      // Include locally deleted messages so their provider IDs stay suppressed.
+      const existing = new Set(known.map((row) => row.provider_id));
+      for (const id of ids) {
+        if (existing.has(id)) continue;
+        try {
+          const remote = await this.provider.message(id, inbound);
+          const accepted = await this.db.transaction(async (m) => {
+            if (inbound && !(await this.runtime.state(m, true)).inboundEnabled)
+              return false;
+            await this.ingest(m, remote, inbound);
+            return true;
+          });
+          if (!accepted) return undefined;
+        } catch (error) {
+          if (!(error instanceof AliMailError && error.status === 404))
+            throw error;
+        }
+      }
+    }
+    return page.hasMore ? page.nextCursor! : null;
   }
   private async bind(m: EntityManager, id: string, keys: string[]) {
     await m.query(
