@@ -1203,9 +1203,7 @@ async function boundaries() {
           );
         }
       });
-      const allAgencies = businesses.flatMap((b) =>
-        b.agencies.map((agency) => agency.agencyId),
-      );
+      const shengxuAgencies = sx.agencies.map((agency) => agency.agencyId);
       for (const actor of [
         sx.a,
         sx.manager,
@@ -1214,7 +1212,12 @@ async function boundaries() {
         admin,
         executive,
       ])
-        await h.page(actor, '/resources/selections/agencies', allAgencies, 2);
+        await h.page(
+          actor,
+          '/resources/selections/agencies',
+          shengxuAgencies,
+          1,
+        );
       await h.unchanged(async () => {
         for (const b of businesses.slice(1))
           for (const actor of [b.a, b.manager, b.resource])
