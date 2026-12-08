@@ -81,7 +81,7 @@ describe('AliMail mailbox contract', () => {
           response = json({});
         } else if (init?.method === 'GET')
           response = json({
-            message: { internetMessageId: '<provider-assigned@example.test>' },
+            message: { internetMessageId: 'reply-1@lynxtour.cn' },
           });
         else {
           payloads.push(
@@ -109,7 +109,7 @@ describe('AliMail mailbox contract', () => {
       cc: [],
       body: 'Two < three',
     });
-    expect(remote.internetId).toBe('provider-assigned@example.test');
+    expect(remote.internetId).toBe('reply-1@lynxtour.cn');
     const bytes = Buffer.from('pdf bytes');
     await provider.upload('groups@example.test', remote.id, 'quote.pdf', bytes);
     await provider.send('groups@example.test', remote.id);
@@ -118,6 +118,7 @@ describe('AliMail mailbox contract', () => {
       message: {
         from: { email: 'groups@example.test' },
         internetMessageHeaders: {
+          'Message-ID': 'reply-1@lynxtour.cn',
           'In-Reply-To': '<parent@example.test>',
           References: '<root@example.test> <parent@example.test>',
         },
@@ -151,4 +152,50 @@ describe('AliMail mailbox contract', () => {
       ),
     ).toHaveLength(1);
   });
+  it.each([
+    undefined,
+    'provider-generated-uuid.',
+    '<reply-1@lynxtour.cn>',
+    'unexpected@example.test',
+  ])(
+    'rejects an unconfirmed draft Message-ID (%s) before dispatch',
+    async (savedId) => {
+      const http = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          json({ access_token: 'fixture', expires_in: 3600 }),
+        )
+        .mockResolvedValueOnce(json({ message: { id: 'remote-draft' } }))
+        .mockResolvedValueOnce(
+          json({ message: { internetMessageId: savedId } }),
+        )
+        .mockResolvedValueOnce(json({}));
+      const provider = new AliMailProvider(config);
+      await expect(
+        provider.createReply({
+          mailbox: MAILBOX,
+          id: 'reply-1',
+          parent: 'parent@example.test',
+          references: [],
+          subject: 'Re: Trip',
+          name: 'Taylor',
+          to: [{ email: 'customer@example.test' }],
+          cc: [],
+          body: 'Following up',
+        }),
+      ).rejects.toThrow('ALI_MAIL_DRAFT_MESSAGE_ID_MISMATCH');
+      const [cleanupUrl, cleanupRequest] = http.mock.calls.at(-1)!;
+      expect(requestUrl(cleanupUrl).pathname).toMatch(
+        /\/messages\/batchDelete$/,
+      );
+      expect(cleanupRequest?.body).toBe(
+        JSON.stringify({ ids: ['remote-draft'], deleteType: 'USER_DELETED' }),
+      );
+      expect(
+        http.mock.calls.some(([url]) =>
+          requestUrl(url).pathname.endsWith('/send'),
+        ),
+      ).toBe(false);
+    },
+  );
 });

@@ -196,6 +196,7 @@ export class ItineraryValidation {
     if (!previous && plan.dailyPlans.length !== plannedDays)
       invalid('新增行程与询盘的服务天数须一致');
     plannedDays = plan.dailyPlans.length;
+    const previousActiveDays = previous?.dailyPlans ?? [];
     if (previous)
       previous = {
         ...previous,
@@ -240,12 +241,11 @@ export class ItineraryValidation {
       day.date = dateAt(plan.startDate, index);
       day.overnightDestination ??= null;
       if (index > 0) {
-        const oldDay = previous?.dailyPlans.find(
+        const oldIndex = previousActiveDays.findIndex(
           (record) => record.id === day.id,
         );
         const oldPreviousDay =
-          oldDay &&
-          previous?.dailyPlans[previous.dailyPlans.indexOf(oldDay) - 1];
+          oldIndex > 0 ? previousActiveDays[oldIndex - 1] : undefined;
         if (
           !day.departure ||
           (oldPreviousDay?.overnightDestination &&

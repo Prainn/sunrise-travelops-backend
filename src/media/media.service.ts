@@ -177,8 +177,16 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
       args,
     );
     const rows = await this.db.query<MediaCatalogRow[]>(
-      `${MEDIA_CATALOG} SELECT * FROM resources ${where}
-       ORDER BY created_at DESC,id DESC LIMIT $${args.length + 1} OFFSET $${args.length + 2}`,
+      `${MEDIA_CATALOG}, paged AS (
+         SELECT * FROM resources ${where}
+         ORDER BY created_at DESC,id DESC LIMIT $${args.length + 1} OFFSET $${args.length + 2}
+       )
+       SELECT p.id,p.environment,p.name,p.remark,p.kind,p.source,p.state,p.mime_type,
+              p.size,p.width,p.height,p.version,p.error_code,p.object_key,p.thumbnail_key,
+              p.created_at,p.updated_at,p.conversation_id,p.message_id,p.extension,p.mail_thread_id,
+              coalesce(p."references",(SELECT count(*)::int FROM whatsapp_messages m
+                WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id)) AS "references"
+       FROM paged p ORDER BY p.created_at DESC,p.id DESC`,
       [...args, query.pageSize, (query.page - 1) * query.pageSize],
     );
     return {
@@ -199,7 +207,12 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     manager = this.db.manager,
   ) {
     const [row] = await manager.query<MediaCatalogRow[]>(
-      `${MEDIA_CATALOG} SELECT * FROM resources WHERE id=$4`,
+      `${MEDIA_CATALOG} SELECT p.id,p.environment,p.name,p.remark,p.kind,p.source,p.state,p.mime_type,
+              p.size,p.width,p.height,p.version,p.error_code,p.object_key,p.thumbnail_key,
+              p.created_at,p.updated_at,p.conversation_id,p.message_id,p.extension,p.mail_thread_id,
+              coalesce(p."references",(SELECT count(*)::int FROM whatsapp_messages m
+                WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id)) AS "references"
+       FROM resources p WHERE p.id=$4`,
       [...this.catalogParams(user), id],
     );
     if (!row) chatFail('NOT_FOUND', '资源不存在', 404);
@@ -350,7 +363,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     conversationId?: string,
   ) {
     this.config.assertEnabled();
-    if (this.processing >= 1)
+    if (this.processing >= 4)
       chatFail('CONFLICT', '图片正在处理，请稍后重试', 409);
     this.processing++;
     let resource: MediaResource | undefined;

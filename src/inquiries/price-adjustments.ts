@@ -95,6 +95,7 @@ export async function recordPriceAdjustments(
   actor: { id: string; name: string },
 ) {
   const old = new Map(previous ? prices(previous).map((p) => [p.key, p]) : []);
+  const rows: unknown[][] = [];
   for (const item of prices(next)) {
     // Clearing a price is recorded by the ordinary field diff, not a zero-price adjustment.
     if (item.price === null) continue;
@@ -134,22 +135,30 @@ export async function recordPriceAdjustments(
         : before
           ? 'adjusted'
           : 'initial';
-    await manager.query(
-      `INSERT INTO itinerary_price_adjustments(itinerary_id,item_key,item_type,item_name,reference_basis,reference_price,before_price,after_price,reason,action,operator_id,operator_name) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [
-        itineraryId,
-        item.key,
-        item.type,
-        item.name,
-        item.referenceBasis ?? 'unknown',
-        reference,
-        before?.price ?? null,
-        item.price,
-        item.adjustmentReason ?? '',
-        action,
-        actor.id,
-        actor.name,
-      ],
-    );
+    rows.push([
+      itineraryId,
+      item.key,
+      item.type,
+      item.name,
+      item.referenceBasis ?? 'unknown',
+      reference,
+      before?.price ?? null,
+      item.price,
+      item.adjustmentReason ?? '',
+      action,
+      actor.id,
+      actor.name,
+    ]);
   }
+  if (!rows.length) return;
+  const params: unknown[] = [];
+  const placeholders = rows.map((row) => {
+    const start = params.length + 1;
+    params.push(...row);
+    return `(${row.map((_, idx) => `$${start + idx}`).join(',')})`;
+  });
+  await manager.query(
+    `INSERT INTO itinerary_price_adjustments(itinerary_id,item_key,item_type,item_name,reference_basis,reference_price,before_price,after_price,reason,action,operator_id,operator_name) VALUES ${placeholders.join(',')}`,
+    params,
+  );
 }

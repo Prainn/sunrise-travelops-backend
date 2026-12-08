@@ -20,7 +20,7 @@ import {
   ProfileSecurityResponse,
 } from './dto/auth-response.dto';
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -131,8 +131,7 @@ export class AuthService {
     }
 
     return this.users.manager.transaction(async (manager) => {
-      await lockAccountLinks(manager);
-      const session = await this.requireSession(manager, payload);
+      const session = await this.requireSession(manager, payload, true);
       const identity = await manager.findOne(UserIdentityEntity, {
         where: {
           id: payload.identityId,
@@ -146,30 +145,61 @@ export class AuthService {
         identity.user.deletedAt ||
         identity.user.status !== UserStatus.Enabled ||
         !identity.roles.some((r) => r.isEnabled) ||
-        !(await argon2.verify(session.refreshTokenHash, refreshToken))
+        !(await this.verifyRefreshTokenHash(
+          session.refreshTokenHash,
+          refreshToken,
+        ))
       )
         throw this.invalidRefreshToken();
       return this.issueTokens(
         identity.user,
         identity,
-        payload.menuKeys,
+        undefined,
         manager,
         { id: payload.sid!, version: payload.sv! },
-        session.accessSettings,
+        undefined,
+        session.originUserId ?? identity.user.id,
       );
     });
+  }
+
+  private hashRefreshToken(refreshToken: string): string {
+    const secret = this.config.getOrThrow<string>('REFRESH_TOKEN_SECRET');
+    return `hmac-sha256:${createHmac('sha256', secret).update(refreshToken).digest('hex')}`;
+  }
+
+  private async verifyRefreshTokenHash(
+    storedHash: string,
+    refreshToken: string,
+  ): Promise<boolean> {
+    if (storedHash.startsWith('hmac-sha256:')) {
+      const expected = Buffer.from(this.hashRefreshToken(refreshToken), 'utf8');
+      const actual = Buffer.from(storedHash, 'utf8');
+      return (
+        expected.length === actual.length && timingSafeEqual(expected, actual)
+      );
+    }
+    if (storedHash.startsWith('$argon2')) {
+      return argon2.verify(storedHash, refreshToken);
+    }
+    return false;
   }
 
   private async requireSession(
     manager: EntityManager,
     payload: Pick<JwtPayload, 'sid' | 'sv' | 'sub' | 'identityId'>,
+    forUpdate = false,
   ) {
     if (!payload.sid || !Number.isInteger(payload.sv))
       throw this.invalidRefreshToken();
     const [session] = await manager.query<
-      { refreshTokenHash: string; accessSettings: AccessSettings }[]
+      {
+        refreshTokenHash: string;
+        accessSettings: AccessSettings;
+        originUserId: string | null;
+      }[]
     >(
-      `SELECT access_settings AS "accessSettings", refresh_token_hash AS "refreshTokenHash" FROM auth_account_sessions WHERE id=$1 AND version=$2 AND user_id=$3 AND identity_id=$4 AND expires_at>now()`,
+      `SELECT access_settings AS "accessSettings", refresh_token_hash AS "refreshTokenHash", origin_user_id AS "originUserId" FROM auth_account_sessions WHERE id=$1 AND version=$2 AND user_id=$3 AND identity_id=$4 AND expires_at>now()${forUpdate ? ' FOR UPDATE' : ''}`,
       [payload.sid, payload.sv, payload.sub, payload.identityId],
     );
     if (!session) throw this.invalidRefreshToken();
@@ -177,13 +207,10 @@ export class AuthService {
   }
 
   async logout(actor: AuthenticatedUser): Promise<void> {
-    await this.users.manager.transaction(async (manager) => {
-      await lockAccountLinks(manager);
-      await manager.query(
-        'DELETE FROM auth_account_sessions WHERE id=$1 AND user_id=$2 AND version=$3',
-        [actor.sessionId, actor.id, actor.sessionVersion],
-      );
-    });
+    await this.users.manager.query(
+      'DELETE FROM auth_account_sessions WHERE id=$1 AND user_id=$2 AND version=$3',
+      [actor.sessionId, actor.id, actor.sessionVersion],
+    );
   }
 
   linkedAccounts(actor: AuthenticatedUser) {
@@ -197,12 +224,16 @@ export class AuthService {
   ): Promise<AuthTokens> {
     return this.users.manager.transaction(async (manager) => {
       await lockAccountLinks(manager);
-      await this.requireSession(manager, {
-        sid: actor.sessionId,
-        sv: actor.sessionVersion,
-        sub: actor.id,
-        identityId: actor.identityId,
-      });
+      const currentSession = await this.requireSession(
+        manager,
+        {
+          sid: actor.sessionId,
+          sv: actor.sessionVersion,
+          sub: actor.id,
+          identityId: actor.identityId,
+        },
+        true,
+      );
       const target = await this.links.requireTarget(
         manager,
         actor,
@@ -214,6 +245,8 @@ export class AuthService {
         undefined,
         manager,
         { id: actor.sessionId!, version: actor.sessionVersion! + 1 },
+        undefined,
+        currentSession.originUserId ?? actor.id,
       );
       if (ip !== undefined)
         await manager.insert(OperationLogEntity, {
@@ -362,26 +395,27 @@ export class AuthService {
     oldPassword: string,
     newPassword: string,
   ): Promise<void> {
+    const user = await this.users.manager.findOne(UserEntity, {
+      where: { id: userId, status: UserStatus.Enabled },
+    });
+    if (!user) {
+      throw new BusinessException({
+        code: ErrorCode.AUTH_TOKEN_INVALID,
+        message: '访问令牌无效',
+        status: HttpStatus.UNAUTHORIZED,
+      });
+    }
+    const incorrectPassword = () =>
+      new BusinessException({
+        code: ErrorCode.AUTH_PASSWORD_INCORRECT,
+        message: '原密码不正确，请重新输入',
+        status: HttpStatus.BAD_REQUEST,
+      });
+    if (!(await argon2.verify(user.passwordHash, oldPassword)))
+      throw incorrectPassword();
+    const nextPasswordHash = await argon2.hash(newPassword);
     await this.users.manager.transaction(async (manager) => {
       await lockAccountLinks(manager);
-      const user = await manager.findOne(UserEntity, {
-        where: { id: userId, status: UserStatus.Enabled },
-      });
-      if (!user) {
-        throw new BusinessException({
-          code: ErrorCode.AUTH_TOKEN_INVALID,
-          message: '访问令牌无效',
-          status: HttpStatus.UNAUTHORIZED,
-        });
-      }
-      const incorrectPassword = () =>
-        new BusinessException({
-          code: ErrorCode.AUTH_PASSWORD_INCORRECT,
-          message: '原密码不正确，请重新输入',
-          status: HttpStatus.BAD_REQUEST,
-        });
-      if (!(await argon2.verify(user.passwordHash, oldPassword)))
-        throw incorrectPassword();
       const result = await manager.update(
         UserEntity,
         {
@@ -390,13 +424,13 @@ export class AuthService {
           passwordHash: user.passwordHash,
         },
         {
-          passwordHash: await argon2.hash(newPassword),
+          passwordHash: nextPasswordHash,
           updatedBy: userId,
         },
       );
       if (!result.affected) throw incorrectPassword();
       await manager.query(
-        'DELETE FROM auth_account_sessions WHERE user_id=$1',
+        'DELETE FROM auth_account_sessions WHERE user_id=$1 OR origin_user_id=$1',
         [userId],
       );
     });
@@ -473,6 +507,7 @@ export class AuthService {
     manager = this.users.manager,
     session: { id: string; version: number } = { id: randomUUID(), version: 1 },
     previousSettings?: AccessSettings,
+    originUserId = user.id,
   ): Promise<AuthTokens> {
     const menuKeys =
       snapshot ??
@@ -527,15 +562,16 @@ export class AuthService {
       }),
     ]);
 
-    const refreshHash = await argon2.hash(refreshToken);
+    const refreshHash = this.hashRefreshToken(refreshToken);
     const refreshExpiry = this.jwt.decode<{ exp: number }>(refreshToken).exp;
     await manager.query(
-      `INSERT INTO auth_account_sessions(id,user_id,identity_id,version,refresh_token_hash,expires_at,access_settings)
-      VALUES($1,$2,$3,$4,$5,to_timestamp($6),$7::jsonb) ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id,identity_id=excluded.identity_id,
+      `INSERT INTO auth_account_sessions(id,user_id,origin_user_id,identity_id,version,refresh_token_hash,expires_at,access_settings)
+      VALUES($1,$2,$3,$4,$5,$6,to_timestamp($7),$8::jsonb) ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id,origin_user_id=COALESCE(auth_account_sessions.origin_user_id,excluded.origin_user_id),identity_id=excluded.identity_id,
       version=excluded.version,refresh_token_hash=excluded.refresh_token_hash,expires_at=excluded.expires_at,access_settings=excluded.access_settings`,
       [
         session.id,
         user.id,
+        originUserId,
         identity.id,
         session.version,
         refreshHash,

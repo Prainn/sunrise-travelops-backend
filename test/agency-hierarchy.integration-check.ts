@@ -3,6 +3,7 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { DataSource } from 'typeorm';
 import { validate } from 'class-validator';
+import { applyIsolationMigrations } from './business-isolation.harness';
 import { AgenciesService } from '../src/resources/agencies/agencies.service';
 import {
   AgencyEntity,
@@ -10,10 +11,13 @@ import {
 } from '../src/resources/agencies/agency.entity';
 import {
   CreateAgencyDto,
+  UpdateAgencyDto,
+  AgencyQueryDto,
   AgencyDetailResponse,
 } from '../src/resources/agencies/dto/agency.dto';
 import { ResourceValidationService } from '../src/resources/common/resource-validation.service';
 import { ResourceStatus } from '../src/resources/common/resource.constants';
+import { AgencySelectionQuery } from '../src/resources/selections/selection.dto';
 import { SelectionService } from '../src/resources/selections/selection.service';
 import { UserEntity } from '../src/users/user.entity';
 import { UserIdentityEntity } from '../src/users/user-identity.entity';
@@ -30,7 +34,7 @@ const connection = {
   username: 'postgres',
   password: 'isolated-test-only',
 };
-const migrationName = 'AddAgencyHierarchy1791365557000';
+
 const databases = ['agency_hierarchy_empty', 'agency_hierarchy_old'];
 const admin = new DataSource({ ...connection, database: 'postgres' });
 let db: DataSource | undefined;
@@ -70,34 +74,26 @@ async function run() {
     for (const database of databases)
       await admin.query(`CREATE DATABASE "${database}"`);
     db = await source(databases[0]).initialize();
-    assert.equal((await db.runMigrations()).length, 55);
+    await applyIsolationMigrations(db);
     assert.equal((await db.runMigrations()).length, 0);
     await db.destroy();
-    db = await source(databases[1]).initialize();
-    const pending = db.migrations.filter((m) =>
-      [
-        migrationName,
-        'UnifyResourceLibrary1791619200000',
-        'DropUnusedItineraryFields1791705600000',
-      ].includes(m.name!),
-    );
-    db.migrations.splice(
-      0,
-      db.migrations.length,
-      ...db.migrations.filter((m) => !pending.includes(m)),
-    );
-    assert.equal((await db.runMigrations()).length, 52);
-    // This fixture deliberately targets the pre-unification schema.
-    const [legacy] = await db.query<{ id: string }[]>(
-      `INSERT INTO resource_agencies (code,name,library,business_unit)
-       VALUES ('AGY-900','既有组团社','shengxu','shengxu') RETURNING id`,
-    );
-    db.migrations.push(...pending);
-    assert.equal((await db.runMigrations()).length, 3);
+    const upgradeDb = await source(databases[1]).initialize();
+    db = upgradeDb;
+    let legacyId = '';
+    await applyIsolationMigrations(upgradeDb, {
+      from: 1791365557000,
+      seed: async () => {
+        const [legacy] = await upgradeDb.query<{ id: string }[]>(
+          `INSERT INTO resource_agencies (code,name,library,business_unit)
+           VALUES ('AGY-900','既有组团社','shengxu','shengxu') RETURNING id`,
+        );
+        legacyId = legacy.id;
+      },
+    });
     assert.equal((await db.runMigrations()).length, 0);
     const retained = await db
       .getRepository(AgencyEntity)
-      .findOneByOrFail({ id: legacy.id });
+      .findOneByOrFail({ id: legacyId });
     assert.equal(retained.parentId, null);
     assert.equal(retained.code, 'AGY-900');
     assert.equal(retained.name, '既有组团社');
@@ -344,23 +340,35 @@ async function run() {
       /有效的一级/,
     );
 
-    const linxiParent = await scoped(() =>
-      service.create(
-        { ...input('霖熹一级', owner.id), businessUnit: 'linxi' },
-        actor,
-      ),
+    for (const businessUnit of ['linxi', 'website'] as const) {
+      for (const dto of [
+        new CreateAgencyDto(),
+        new UpdateAgencyDto(),
+        new AgencyQueryDto(),
+        new AgencySelectionQuery(),
+      ]) {
+        Object.assign(dto, input('业务校验', owner.id), { businessUnit });
+        assert.ok(
+          (await validate(dto)).some(
+            (error) => error.property === 'businessUnit',
+          ),
+        );
+      }
+      await assert.rejects(service.coordinators(businessUnit), /业务范围/);
+    }
+    const linxiParent = await agencyRepository.save(
+      agencyRepository.create({
+        ...input('历史霖熹一级', owner.id),
+        code: 'AGY-9900',
+        businessUnit: 'linxi',
+      }),
     );
-    const crossBusinessChild = await scoped(() =>
-      service.create(
-        {
-          ...input('跨业务', owner.id, linxiParent.id),
-          businessUnit: 'website',
-        },
-        actor,
+    await assert.rejects(
+      scoped(() =>
+        service.create(input('跨业务', owner.id, linxiParent.id), actor),
       ),
+      /同业务/,
     );
-    assert.equal(crossBusinessChild.parentId, linxiParent.id);
-    assert.equal(crossBusinessChild.businessUnit, 'website');
     await assert.rejects(
       db.query(`UPDATE resource_agencies SET parent_id=id WHERE id=$1`, [
         retained.id,

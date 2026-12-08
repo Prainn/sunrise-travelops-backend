@@ -48,8 +48,7 @@ export const MEDIA_CATALOG = `
            r.size, r.width, r.height, r.version, r.error_code, r.object_key, r.thumbnail_key,
            r.created_at, r.updated_at, r.conversation_id, r.message_id, NULL::text AS extension,
            NULL::uuid AS mail_thread_id,
-           (SELECT count(*)::int FROM whatsapp_messages m
-            WHERE m.attachment->>'mediaAssetId'=r.id::text OR m.id=r.message_id) AS "references"
+           NULL::int AS "references"
     FROM oss_resources r WHERE r.environment=$1
     UNION ALL
     SELECT d.id, $1, d.file_name, coalesce(n.remark,''), CASE WHEN d.extension='pdf' THEN 'pdf' ELSE 'word' END,

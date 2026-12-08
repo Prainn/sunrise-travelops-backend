@@ -1,7 +1,7 @@
 name: sunrise-travelops-ingress
 services:
   nginx:
-    image: nginx:1.29-alpine
+    image: nginx:1.30.8-alpine
     restart: unless-stopped
     mem_limit: 128m
     ports:

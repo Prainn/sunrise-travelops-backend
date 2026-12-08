@@ -20,6 +20,10 @@ export class SelectionQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) guestCount?: number;
 }
 
+export class AgencySelectionQuery extends SelectionQuery {
+  @IsIn(['shengxu']) override businessUnit = 'shengxu' as const;
+}
+
 export class PriceOptionResponse {
   englishName: string;
   englishDescription: string;

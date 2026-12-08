@@ -1,3 +1,4 @@
+import { CustomersModule } from '../src/customers/customers.module';
 /** Real modules/guards/SQL, with credentials independent of DATABASE_* and .env. */
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
@@ -109,6 +110,7 @@ export class IsolationHarness {
     private readonly options: {
       lynx?: boolean;
       mail?: boolean;
+      customers?: boolean;
       aiReview?: boolean;
       operationAudit?: boolean;
       httpsOptions?: NestApplicationOptions['httpsOptions'];
@@ -195,6 +197,7 @@ export class IsolationHarness {
         WebsiteModule,
         WhatsappModule,
         ...(this.options.aiReview ? [ReviewModule] : []),
+        ...(this.options.customers ? [CustomersModule] : []),
         ...(this.options.mail ? [MailModule] : []),
         ToursModule,
         SystemModule,

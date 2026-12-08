@@ -8,6 +8,7 @@ import {
 } from '../../common/swagger/api-response.decorator';
 import { SelectionService } from './selection.service';
 import {
+  AgencySelectionQuery,
   SelectionQuery,
   PriceOptionResponse,
   ResourceOptionResponse,
@@ -23,7 +24,7 @@ export class SelectionController {
   @Get('agencies')
   @Permissions('resource:agency:list')
   @ApiPaginatedResponse(ResourceOptionResponse)
-  agencies(@Query() query: SelectionQuery) {
+  agencies(@Query() query: AgencySelectionQuery) {
     return this.service.resources('agencies', query);
   }
   @Get('hotels')

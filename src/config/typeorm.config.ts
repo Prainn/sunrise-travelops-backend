@@ -21,5 +21,10 @@ export function createTypeOrmOptions(
     migrationsRun: false,
     // Raw query errors include bound values (including certificates); use sanitized HTTP errors.
     logging: false,
+    extra: {
+      max: Number(config.get<string>('DATABASE_POOL_MAX') ?? 25),
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+    },
   };
 }

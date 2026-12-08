@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { BusinessException } from '../common/exceptions/business.exception';
 import { outboundPaused } from '../common/integration-runtime';
 import { MediaConfig } from '../media/media.config';
 import { MediaStorage } from '../media/media.storage';
@@ -182,8 +183,17 @@ export class MailReplies {
       name = (await validateOutboundPdf(file.buffer, file.originalname))
         .fileName;
     else {
-      const image = await prepareImage(file.buffer, 'image').catch(() =>
-        mailFail('VALIDATION_ERROR', '请选择有效的图片或 PDF', 400),
+      const image = await prepareImage(file.buffer, 'image').catch(
+        (error: unknown) => {
+          if (error instanceof BusinessException) throw error;
+          if (error instanceof Error) {
+            if (error.message === 'MEDIA_TOO_LARGE')
+              mailFail('MEDIA_TOO_LARGE', '图片不能超过 5 MB', 413);
+            if (error.message === 'MEDIA_TYPE_INVALID')
+              mailFail('VALIDATION_ERROR', '请选择有效的图片或 PDF', 400);
+          }
+          throw error;
+        },
       );
       let decoded = file.originalname;
       if (Array.from(decoded).every((c) => c.charCodeAt(0) <= 255)) {
@@ -288,8 +298,8 @@ export class MailReplies {
         original.internetId,
       ];
       await m.query(
-        `UPDATE mail_messages SET state='preparing',version=version+1,signature=$2,internet_id=$3,refs=$4,remote_draft_id=NULL,updated_at=now() WHERE id=$1`,
-        [id, signature, id + '@lynxtour.cn', references],
+        `UPDATE mail_messages SET state='preparing',version=version+1,signature=$2,internet_id=NULL,refs=$3,remote_draft_id=NULL,updated_at=now() WHERE id=$1`,
+        [id, signature, references],
       );
       return {
         mailbox,
@@ -342,16 +352,9 @@ export class MailReplies {
         `WITH changed AS (UPDATE mail_messages SET state='sending',remote_draft_id=$2,internet_id=$4,updated_at=now()
            WHERE id=$1 AND state='preparing' AND version=$3 RETURNING id,thread_id),
          bound AS (INSERT INTO mail_thread_keys(mailbox,internet_id,thread_id)
-           SELECT $5,k,thread_id FROM changed CROSS JOIN unnest(ARRAY[$4::text,$6::text]) k ON CONFLICT DO NOTHING)
+           SELECT $5,$4,thread_id FROM changed ON CONFLICT DO NOTHING)
          SELECT id FROM changed`,
-        [
-          id,
-          remote.id,
-          revision,
-          remote.internetId,
-          job.mailbox,
-          id + '@lynxtour.cn',
-        ],
+        [id, remote.id, revision, remote.internetId, job.mailbox],
       );
       if (!changed.length) mailFail('CONFLICT', '回复状态已更新', 409);
       dispatch = true;

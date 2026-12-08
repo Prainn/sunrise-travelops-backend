@@ -173,6 +173,10 @@ export class IdentityAccessController {
         'INSERT INTO identity_access_settings(identity_id,version,settings) VALUES($1,1,$2::jsonb) ON CONFLICT(identity_id) DO UPDATE SET version=identity_access_settings.version+1,settings=excluded.settings',
         [id, JSON.stringify(input.settings)],
       );
+      await manager.query(
+        'DELETE FROM auth_account_sessions WHERE identity_id=$1',
+        [id],
+      );
       await manager.insert(OperationLogEntity, {
         category: 'system',
         action: '设置个人权限',

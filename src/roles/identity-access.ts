@@ -46,7 +46,9 @@ export function identityDefaults(identity: UserIdentityEntity) {
   );
   const eligible = new Set(permissions);
   if (isHeadquartersBoss({ scope, roles })) {
-    for (const code of Object.keys(PERMISSION_DEFINITIONS)) eligible.add(code);
+    for (const code of Object.keys(PERMISSION_DEFINITIONS)) {
+      eligible.add(code);
+    }
   } else if (scope === 'website' && roles.includes('BUSINESS_MANAGER')) {
     eligible.add('mail:thread:assign');
   }
@@ -55,6 +57,14 @@ export function identityDefaults(identity: UserIdentityEntity) {
   else if (!isFullAdministrator({ scope, roles, username }))
     eligible.delete('mail:message:delete');
   if (!isFullAdministrator({ scope, roles, username })) {
+    if (
+      scope !== 'website' ||
+      !roles.some((role) => ['BUSINESS_MANAGER', 'COORDINATOR'].includes(role))
+    ) {
+      eligible.delete('website:customer:list');
+      eligible.delete('website:customer:update');
+      eligible.delete('website:ai-review:submit');
+    }
     eligible.delete('website:ai-review:manage');
     if (scope !== 'website' || !roles.includes('BUSINESS_MANAGER'))
       eligible.delete('website:ai-review:list');

@@ -94,7 +94,11 @@ export function notificationAccess(
     null,
     identity.username,
   );
-  const readable = permissions.includes(rule.read);
+  const readPermission =
+    type === 'inquiry_follow_up' && scope === 'website'
+      ? 'website:inquiry:list'
+      : rule.read;
+  const readable = permissions.includes(readPermission);
   const canSeeRecords =
     applicable &&
     readable &&
@@ -115,7 +119,7 @@ export function notificationAccess(
       settings?.[rule.action] !== false);
   const effective =
     canSeeRecords &&
-    settings?.[rule.read] !== false &&
+    settings?.[readPermission] !== false &&
     (settings?.[key] ?? roleWithOverrides);
   return {
     key,

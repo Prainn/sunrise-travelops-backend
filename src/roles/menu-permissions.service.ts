@@ -155,6 +155,10 @@ export class MenuPermissionsService {
         'UPDATE role_menu_configs SET menu_keys=$1::text[],version=version+1,updated_by=$2,updated_at=now() WHERE role_id=$3',
         [input.menuKeys, actor.id, row.id],
       );
+      await manager.query(
+        'DELETE FROM auth_account_sessions WHERE identity_id IN (SELECT identity_id FROM identity_roles WHERE role_id=$1)',
+        [row.id],
+      );
       return {
         role: this.present({
           code: row.code,

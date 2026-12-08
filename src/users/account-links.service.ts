@@ -79,14 +79,26 @@ export class AccountLinksService {
       `SELECT g.id,g.version FROM account_link_groups g WHERE ${filter} ORDER BY g.created_at DESC,g.id LIMIT $2 OFFSET $3`,
       [keyword, query.pageSize, (query.page - 1) * query.pageSize],
     );
-    const list = [];
-    for (const group of groups)
-      list.push({
-        ...group,
-        members: (await this.members(this.db.manager, group.id)).map((u) =>
-          this.present(u),
-        ),
-      });
+    const groupIds = groups.map((group) => group.id);
+    const allMembers = groupIds.length
+      ? await this.db.manager.find(UserEntity, {
+          where: { accountLinkId: In(groupIds) },
+          relations: { identities: { roles: true } },
+          order: { id: 'ASC' },
+        })
+      : [];
+    const membersByGroup = new Map<string, UserEntity[]>();
+    for (const member of allMembers) {
+      const key = member.accountLinkId;
+      if (!key) continue;
+      const bucket = membersByGroup.get(key) ?? [];
+      bucket.push(member);
+      membersByGroup.set(key, bucket);
+    }
+    const list = groups.map((group) => ({
+      ...group,
+      members: (membersByGroup.get(group.id) ?? []).map((u) => this.present(u)),
+    }));
     return {
       list,
       total: total.count,

@@ -1,5 +1,9 @@
+import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import {
   Body,
+  UploadedFile,
+  UseFilters,
+  UseInterceptors,
   Controller,
   Get,
   HttpCode,
@@ -9,8 +13,11 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { InquiryDocumentUploadFilter } from '../inquiries/inquiry-document-upload.filter';
+import type { InquiryDocumentFile } from '../inquiries/parse-inquiry-document';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
-import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
+import { ApiTags, ApiBearerAuth, ApiBody, ApiConsumes } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
@@ -19,10 +26,21 @@ import {
   ReviewSettingsDto,
   ReviewListDto,
   StartReviewDto,
+  StandaloneReviewDto,
 } from './review.dto';
 import { WebsitePreviewQuery } from '../website/website.dto';
 import { ReviewService } from './review.service';
 import { ReviewSettings } from './review-settings.service';
+const documentUploadOptions = {
+  limits: {
+    fileSize: MAX_DOCUMENT_BYTES,
+    files: 1,
+    fields: 2,
+    fieldSize: 64000,
+  },
+  defParamCharset: 'utf8',
+};
+
 @ApiTags('Website AI review')
 @ApiBearerAuth()
 @Controller('website')
@@ -31,6 +49,47 @@ export class ReviewController {
     private readonly reviews: ReviewService,
     private readonly settings: ReviewSettings,
   ) {}
+  @Post('document-reviews')
+  @HttpCode(202)
+  @Permissions('website:ai-review:submit')
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['requestId'],
+      anyOf: [{ required: ['file'] }, { required: ['requirements'] }],
+      properties: {
+        requestId: { type: 'string', format: 'uuid' },
+        file: { type: 'string', format: 'binary' },
+        requirements: { type: 'string', maxLength: 16000 },
+      },
+    },
+  })
+  @UseFilters(new InquiryDocumentUploadFilter(MAX_DOCUMENT_BYTES))
+  @UseInterceptors(FileInterceptor('file', documentUploadOptions))
+  submitDocument(
+    @Body() dto: StandaloneReviewDto,
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file?: InquiryDocumentFile,
+  ) {
+    return this.reviews.startDocument(dto, user, file);
+  }
+  @Get('document-reviews')
+  @Permissions('website:ai-review:submit')
+  myDocuments(
+    @Query() q: PaginationQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.reviews.myDocuments(q, user);
+  }
+  @Get('document-reviews/:id')
+  @Permissions('website:ai-review:submit')
+  document(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.reviews.detail(id, user, 'standalone');
+  }
   @Get('ai-reviews/settings')
   @Permissions('website:ai-review:list')
   config(@CurrentUser() u: AuthenticatedUser) {
@@ -63,7 +122,7 @@ export class ReviewController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() u: AuthenticatedUser,
   ) {
-    return this.reviews.detail(id, u, true);
+    return this.reviews.detail(id, u, 'management');
   }
   @Get('itineraries/:id/ai-review')
   @Permissions('website:itinerary:list')
@@ -103,6 +162,6 @@ export class ReviewController {
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() u: AuthenticatedUser,
   ) {
-    return this.reviews.detail(id, u, false);
+    return this.reviews.detail(id, u, 'itinerary');
   }
 }
