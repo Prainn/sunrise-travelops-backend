@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -7,6 +8,7 @@ import sharp from 'sharp';
 import { Actor, IsolationHarness } from './business-isolation.harness';
 import { MailSync } from '../src/mail/mail.sync';
 import {
+  AliMailError,
   AliMailProvider,
   RemoteMail,
   OutgoingMail,
@@ -1278,6 +1280,112 @@ async function main() {
       201,
     );
     assert.equal(afterResume.state, 'sent');
+    // The provider filters by original receipt time even after a folder move.
+    let now = Date.now() + 600_000;
+    const clock = mock.method(Date, 'now', () => now);
+    try {
+      const moved = remote('moved-from-junk', [a.internetId!]);
+      let returnedToInbox = false;
+      let retryPage = true;
+      let expiredCursor = false;
+      const pages: (string | null)[] = [];
+      const downloads: string[] = [];
+      const ends: number[] = [];
+      provider.list = (folder, start, end, cursor, size) => {
+        if (folder === '1' || size !== 100)
+          return Promise.resolve({ messages: [], hasMore: false });
+        assert.equal(start.toISOString(), '2026-11-26T00:00:00.000Z');
+        assert(moved.occurredAt < end);
+        pages.push(cursor ?? null);
+        ends.push(end.getTime());
+        if (!returnedToInbox)
+          return Promise.resolve({ messages: [], hasMore: false });
+        if (!cursor)
+          return Promise.resolve({
+            messages: [{ id: a.providerId }],
+            hasMore: true,
+            nextCursor: 'older-2',
+          });
+        assert.equal(cursor, 'older-2');
+        if (expiredCursor) {
+          expiredCursor = false;
+          return Promise.reject(new AliMailError(400));
+        }
+        if (retryPage) {
+          retryPage = false;
+          return Promise.reject(new Error('temporary list failure'));
+        }
+        return Promise.resolve({
+          messages: [{ id: moved.providerId }, { id: moved.providerId }],
+          hasMore: false,
+        });
+      };
+      provider.message = (id) => {
+        downloads.push(id);
+        assert.equal(id, moved.providerId);
+        return Promise.resolve(moved);
+      };
+      await sync.poll();
+      assert.deepEqual(pages, [null]);
+      returnedToInbox = true;
+      now += 299_999;
+      await sync.poll();
+      assert.equal(await countProviderMessage(moved.providerId), 0);
+      assert.deepEqual(pages, [null]);
+      now++;
+      await sync.poll();
+      await sync.poll();
+      await sync.poll();
+      assert.deepEqual(pages, [null, null, 'older-2', 'older-2']);
+      assert.equal(ends[1], ends[2]);
+      assert.equal(ends[2], ends[3]);
+      const [recovered] = await h.db.query<
+        { thread_id: string; occurred_at: Date }[]
+      >(
+        'SELECT thread_id,occurred_at FROM mail_messages WHERE provider_id=$1',
+        [moved.providerId],
+      );
+      assert.equal(
+        recovered.thread_id,
+        (
+          await h.db.query<{ thread_id: string }[]>(
+            'SELECT thread_id FROM mail_messages WHERE provider_id=$1',
+            [a.providerId],
+          )
+        )[0].thread_id,
+      );
+      assert.equal(
+        recovered.occurred_at.toISOString(),
+        moved.occurredAt.toISOString(),
+      );
+      now += 300_000;
+      await sync.poll();
+      await sync.poll();
+      assert.equal(await countProviderMessage(moved.providerId), 1);
+      await h.db.query(
+        'UPDATE mail_messages SET deleted_at=now() WHERE provider_id=$1',
+        [moved.providerId],
+      );
+      now += 300_000;
+      await sync.poll();
+      await sync.poll();
+      now += 300_000;
+      expiredCursor = true;
+      for (let tick = 0; tick < 4; tick++) await sync.poll();
+      assert.deepEqual(pages.slice(-4), [null, 'older-2', null, 'older-2']);
+      assert.deepEqual(downloads, [moved.providerId]);
+      assert.equal(
+        (
+          await h.db.query<{ count: number }[]>(
+            'SELECT count(*)::int AS count FROM mail_messages WHERE provider_id=$1 AND deleted_at IS NULL',
+            [moved.providerId],
+          )
+        )[0].count,
+        0,
+      );
+    } finally {
+      clock.mock.restore();
+    }
     console.log(
       'Mail inbox isolated PostgreSQL upgrade, runtime switches, sync, role scope, MIME attachments, draft concurrency, reply reconciliation, customer notes, inquiry transfer and permanent ledger lock passed.',
       h.requests,
