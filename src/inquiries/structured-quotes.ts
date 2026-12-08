@@ -1,5 +1,27 @@
 import { EntityManager } from 'typeorm';
 import { CurrentPdfData } from './inquiry.entity';
+
+async function insertBatch(
+  manager: EntityManager,
+  sqlPrefix: string,
+  rows: unknown[][],
+) {
+  if (!rows.length) return;
+  const cols = rows[0].length;
+  // Keep bound parameter count well below PostgreSQL's 65535 limit.
+  const chunkSize = Math.max(1, Math.floor(30_000 / cols));
+  for (let offset = 0; offset < rows.length; offset += chunkSize) {
+    const chunk = rows.slice(offset, offset + chunkSize);
+    const params: unknown[] = [];
+    const values = chunk.map((row) => {
+      const start = params.length + 1;
+      params.push(...row);
+      return `(${row.map((_, idx) => `$${start + idx}`).join(',')})`;
+    });
+    await manager.query(`${sqlPrefix} VALUES ${values.join(',')}`, params);
+  }
+}
+
 export async function saveFrozenDetails(
   manager: EntityManager,
   id: string,
@@ -18,53 +40,61 @@ export async function saveFrozenDetails(
       calculation.guideCost,
     ],
   );
+  const optionRows: unknown[][] = [];
+  const paxPriceRows: unknown[][] = [];
   for (const [position, option] of calculation.options.entries()) {
-    await manager.query(
-      `INSERT INTO quote_options(quote_id,option_id,position,hotel_tier,vehicle_tier,hotel_unit_cost,vehicle_total,staff_room_total)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [
+    optionRows.push([
+      id,
+      option.optionId,
+      position,
+      option.hotelTier,
+      option.vehicleTier,
+      option.hotelUnitCost,
+      option.vehicleTotal,
+      option.staffRoomTotal,
+    ]);
+    for (const [order, price] of option.paxPrices.entries()) {
+      paxPriceRows.push([
         id,
         option.optionId,
-        position,
-        option.hotelTier,
-        option.vehicleTier,
-        option.hotelUnitCost,
-        option.vehicleTotal,
-        option.staffRoomTotal,
-      ],
-    );
-    for (const [order, price] of option.paxPrices.entries()) {
-      await manager.query(
-        `INSERT INTO quote_pax_prices(quote_id,option_id,position,pax,vehicle_unit_cost,guide_service_unit_cost,staff_room_unit_cost,base_cost_per_person,adult_unit_price,child_unit_price,leader_unit_price,single_supplement_unit_cost,tip_unit_price,profit_per_person,actual_margin_rate,child_without_bed_unit_price,vehicle_total,leader_room_unit_cost,driver_tip_unit_cost,guide_leader_transport_unit_cost,ground_handling_unit_cost,single_supplement_quote)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
-        [
-          id,
-          option.optionId,
-          order,
-          price.pax,
-          price.vehicleUnitCost,
-          price.guideServiceUnitCost,
-          price.staffRoomUnitCost,
-          price.baseCostPerPerson,
-          price.adultUnitPrice,
-          price.childUnitPrice,
-          price.leaderUnitPrice,
-          price.singleSupplementUnitCost,
-          price.tipUnitPrice,
-          price.profitPerPerson,
-          price.actualMarginRate,
-          price.childWithoutBedUnitPrice,
-          price.vehicleTotal,
-          price.leaderRoomUnitCost,
-          price.driverTipUnitCost,
-          price.guideLeaderTransportUnitCost,
-          price.groundHandlingUnitCost,
-          price.singleSupplementQuote,
-        ],
-      );
+        order,
+        price.pax,
+        price.vehicleUnitCost,
+        price.guideServiceUnitCost,
+        price.staffRoomUnitCost,
+        price.baseCostPerPerson,
+        price.adultUnitPrice,
+        price.childUnitPrice,
+        price.leaderUnitPrice,
+        price.singleSupplementUnitCost,
+        price.tipUnitPrice,
+        price.profitPerPerson,
+        price.actualMarginRate,
+        price.childWithoutBedUnitPrice,
+        price.vehicleTotal,
+        price.leaderRoomUnitCost,
+        price.driverTipUnitCost,
+        price.guideLeaderTransportUnitCost,
+        price.groundHandlingUnitCost,
+        price.singleSupplementQuote,
+      ]);
     }
   }
+  await insertBatch(
+    manager,
+    'INSERT INTO quote_options(quote_id,option_id,position,hotel_tier,vehicle_tier,hotel_unit_cost,vehicle_total,staff_room_total)',
+    optionRows,
+  );
+  await insertBatch(
+    manager,
+    'INSERT INTO quote_pax_prices(quote_id,option_id,position,pax,vehicle_unit_cost,guide_service_unit_cost,staff_room_unit_cost,base_cost_per_person,adult_unit_price,child_unit_price,leader_unit_price,single_supplement_unit_cost,tip_unit_price,profit_per_person,actual_margin_rate,child_without_bed_unit_price,vehicle_total,leader_room_unit_cost,driver_tip_unit_cost,guide_leader_transport_unit_cost,ground_handling_unit_cost,single_supplement_quote)',
+    paxPriceRows,
+  );
+
   const plan = snapshot.itinerary;
+  const dayNumberById = new Map(
+    plan.dailyPlans.map((d) => [d.id, d.dayNumber]),
+  );
   const items = [
     ...plan.dailyPlans.flatMap((d) =>
       d.items.map((i) => ({
@@ -104,7 +134,7 @@ export async function saveFrozenDetails(
         tableCount: null,
         price: h.unitCost,
         total: null,
-        day: plan.dailyPlans.find((d) => d.id === h.dayId)?.dayNumber ?? null,
+        day: (h.dayId ? dayNumberById.get(h.dayId) : undefined) ?? null,
         tier: p.tier,
       })),
     ),
@@ -147,89 +177,110 @@ export async function saveFrozenDetails(
       tier: v.tier,
     })),
   ];
-  for (const [position, item] of items.entries())
-    await manager.query(
-      'INSERT INTO quote_resource_lines(quote_id,position,item_key,type,name,resource_id,price_id,unit,quantity,unit_price,total_price,day_number,tier,destination,reference_price,reference_basis,adjustment_reason,diner_count,table_count) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)',
-      [
-        id,
-        position,
-        item.key,
-        item.type,
-        item.name,
-        item.resourceId,
-        item.priceId,
-        item.unit,
-        item.quantity,
-        item.price,
-        item.total,
-        item.day,
-        item.tier,
-        item.destination,
-        item.referencePrice ?? null,
-        item.referenceBasis ?? null,
-        item.adjustmentReason ?? null,
-        item.dinerCount,
-        item.tableCount,
-      ],
-    );
-  for (const vehicle of plan.vehiclePlans)
+  await insertBatch(
+    manager,
+    'INSERT INTO quote_resource_lines(quote_id,position,item_key,type,name,resource_id,price_id,unit,quantity,unit_price,total_price,day_number,tier,destination,reference_price,reference_basis,adjustment_reason,diner_count,table_count)',
+    items.map((item, position) => [
+      id,
+      position,
+      item.key,
+      item.type,
+      item.name,
+      item.resourceId,
+      item.priceId,
+      item.unit,
+      item.quantity,
+      item.price,
+      item.total,
+      item.day,
+      item.tier,
+      item.destination,
+      item.referencePrice ?? null,
+      item.referenceBasis ?? null,
+      item.adjustmentReason ?? null,
+      item.dinerCount,
+      item.tableCount,
+    ]),
+  );
+
+  const rangeRows: unknown[][] = [];
+  const vehicleRows: unknown[][] = [];
+  const vehiclePaxRows: unknown[][] = [];
+  const rangePaxRows: unknown[][] = [];
+  for (const vehicle of plan.vehiclePlans) {
     for (const [position, range] of vehicle.arrangements.entries()) {
-      await manager.query(
-        'INSERT INTO quote_vehicle_ranges(quote_id,tier,range_id,position,start_date,end_date,total_price) VALUES($1,$2,$3,$4,$5,$6,$7)',
-        [
-          id,
-          vehicle.tier,
-          range.id,
-          position,
-          range.startDate,
-          range.endDate,
-          range.totalPrice ?? null,
-        ],
-      );
+      rangeRows.push([
+        id,
+        vehicle.tier,
+        range.id,
+        position,
+        range.startDate,
+        range.endDate,
+        range.totalPrice ?? null,
+      ]);
       const selections = (range.paxPrices ?? []).flatMap((price) =>
         (price.vehicles ?? []).map((selection) => ({
           ...selection,
           pax: price.pax,
         })),
       );
-      for (const [order, selection] of selections.entries())
-        await manager.query(
-          'INSERT INTO quote_vehicles(quote_id,tier,range_id,position,vehicle_id,vehicle_name,seats,quantity,pax) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-          [
-            id,
-            vehicle.tier,
-            range.id,
-            order,
-            selection.vehicleId,
-            selection.vehicleName,
-            selection.seats,
-            selection.quantity,
-            selection.pax,
-          ],
-        );
-    }
-  for (const vehicle of plan.vehiclePlans) {
-    for (const price of vehicle.paxPrices ?? [])
-      await manager.query(
-        'INSERT INTO quote_vehicle_pax_prices(quote_id,tier,pax,quotation_mode,total_price,pricing_mode,segment_total,adjustment_reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
-        [
+      for (const [order, selection] of selections.entries()) {
+        vehicleRows.push([
           id,
           vehicle.tier,
+          range.id,
+          order,
+          selection.vehicleId,
+          selection.vehicleName,
+          selection.seats,
+          selection.quantity,
+          selection.pax,
+        ]);
+      }
+      for (const price of range.paxPrices ?? []) {
+        rangePaxRows.push([
+          id,
+          vehicle.tier,
+          range.id,
           price.pax,
-          vehicle.quotationMode,
           price.totalPrice,
-          price.pricingMode,
-          price.segmentTotal,
-          price.adjustmentReason ?? '',
-        ],
-      );
-    for (const range of vehicle.arrangements)
-      for (const price of range.paxPrices ?? [])
-        await manager.query(
-          'INSERT INTO quote_vehicle_range_pax_prices(quote_id,tier,range_id,pax,total_price) VALUES($1,$2,$3,$4,$5)',
-          [id, vehicle.tier, range.id, price.pax, price.totalPrice],
-        );
+        ]);
+      }
+    }
+    for (const price of vehicle.paxPrices ?? []) {
+      vehiclePaxRows.push([
+        id,
+        vehicle.tier,
+        price.pax,
+        vehicle.quotationMode,
+        price.totalPrice,
+        price.pricingMode,
+        price.segmentTotal,
+        price.adjustmentReason ?? '',
+      ]);
+    }
   }
+  await insertBatch(
+    manager,
+    'INSERT INTO quote_vehicle_ranges(quote_id,tier,range_id,position,start_date,end_date,total_price)',
+    rangeRows,
+  );
+  await insertBatch(
+    manager,
+    'INSERT INTO quote_vehicles(quote_id,tier,range_id,position,vehicle_id,vehicle_name,seats,quantity,pax)',
+    vehicleRows,
+  );
+  await insertBatch(
+    manager,
+    'INSERT INTO quote_vehicle_pax_prices(quote_id,tier,pax,quotation_mode,total_price,pricing_mode,segment_total,adjustment_reason)',
+    vehiclePaxRows,
+  );
+  await insertBatch(
+    manager,
+    'INSERT INTO quote_vehicle_range_pax_prices(quote_id,tier,range_id,pax,total_price)',
+    rangePaxRows,
+  );
+
   const extras = [
     ...plan.quote.transportFees.map((f) => ({
       id: f.id,
@@ -248,18 +299,18 @@ export async function saveFrozenDetails(
       cabin: null,
     })),
   ];
-  for (const [position, extra] of extras.entries())
-    await manager.query(
-      'INSERT INTO quote_extra_fees(quote_id,position,item_key,type,amount,departure_city,arrival_city,cabin) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-      [
-        id,
-        position,
-        extra.id,
-        extra.type,
-        extra.price,
-        extra.departure,
-        extra.arrival,
-        extra.cabin,
-      ],
-    );
+  await insertBatch(
+    manager,
+    'INSERT INTO quote_extra_fees(quote_id,position,item_key,type,amount,departure_city,arrival_city,cabin)',
+    extras.map((extra, position) => [
+      id,
+      position,
+      extra.id,
+      extra.type,
+      extra.price,
+      extra.departure,
+      extra.arrival,
+      extra.cabin,
+    ]),
+  );
 }

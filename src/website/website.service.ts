@@ -416,11 +416,23 @@ export class WebsiteService {
     };
     return { inquiry, itinerary };
   }
+  private readonly immutableConfigCache = new Map<string, WebsiteConfig>();
   private async config(
     manager: EntityManager,
     businessUnit: WebsiteBusinessUnit,
     version?: number,
   ): Promise<WebsiteConfig> {
+    const cacheable =
+      version !== undefined && !manager.queryRunner?.isTransactionActive;
+    const cacheKey = cacheable ? `${businessUnit}:${version}` : '';
+    if (cacheable) {
+      const hit = this.immutableConfigCache.get(cacheKey);
+      if (hit) {
+        this.immutableConfigCache.delete(cacheKey);
+        this.immutableConfigCache.set(cacheKey, hit);
+        return hit;
+      }
+    }
     const rows = await manager.query<{ config: WebsiteConfig }[]>(
       version === undefined
         ? 'SELECT v.config FROM website_config_versions v JOIN website_config_current c ON c.version=v.version WHERE c.business_unit=$1'
@@ -431,6 +443,13 @@ export class WebsiteService {
       fail('NOT_FOUND', '独立站资源版本不存在', HttpStatus.NOT_FOUND, {
         configVersion: version,
       });
+    if (cacheable) {
+      this.immutableConfigCache.set(cacheKey, rows[0].config);
+      if (this.immutableConfigCache.size > 16) {
+        const oldest = this.immutableConfigCache.keys().next().value;
+        if (oldest !== undefined) this.immutableConfigCache.delete(oldest);
+      }
+    }
     return rows[0].config;
   }
   async getConfig(
@@ -743,8 +762,9 @@ export class WebsiteService {
         `SELECT id,status,deleted_at IS NOT NULL AS deleted FROM ${resourceTables[kind]} WHERE id=ANY($1::uuid[])${manager.queryRunner?.isTransactionActive ? ' FOR SHARE' : ''}`,
         [[...new Set(selected.map((r) => r.id))]],
       );
+      const rowsById = new Map(rows.map((r) => [r.id, r]));
       for (const ref of selected) {
-        const row = rows.find((r) => r.id === ref.id);
+        const row = rowsById.get(ref.id);
         if (
           !row ||
           row.deleted ||
@@ -1301,6 +1321,18 @@ export class WebsiteService {
       await assertNoActiveTour(manager, 'website', id);
       await manager.query(
         'UPDATE website_inquiries SET deleted_at=now(),version=version+1,updated_at=now() WHERE id=$1',
+        [id],
+      );
+      await manager.query(
+        'UPDATE whatsapp_conversations SET inquiry_id=NULL,version=version+1,updated_at=now() WHERE inquiry_id=$1',
+        [id],
+      );
+      await manager.query(
+        'UPDATE mail_threads SET inquiry_id=NULL,version=version+1 WHERE inquiry_id=$1',
+        [id],
+      );
+      await manager.query(
+        'UPDATE direct_ledgers SET website_inquiry_id=NULL,version=version+1,updated_at=now() WHERE website_inquiry_id=$1',
         [id],
       );
     });

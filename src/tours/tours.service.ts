@@ -1,3 +1,8 @@
+import {
+  customerManager,
+  readable,
+  teamJoin,
+} from '../customers/customer-access';
 import { isHeadquartersBusinessAdmin } from '../auth/account-access';
 import { cancelInquiryReminders } from '../inquiries/follow-ups';
 import { diagnoseGuide, loadGuideAvailability } from './guide-availability';
@@ -1119,60 +1124,101 @@ export class ToursService {
       sequence,
       new Set(taken.map((r) => r.tour_no)),
     );
-    const inserted = await manager.query<{ id: string }[]>(
-      `INSERT INTO tours (tour_no, source_module, business_unit, inquiry_id, quote_id, itinerary_id,
+    if (src.businessUnit === 'website')
+      await manager.query("SET LOCAL travelops.customer_selection = 'enabled'");
+    let customerId = input.customerId ?? null;
+    if (customerId || input.newCustomer) {
+      if (src.businessUnit !== 'website' || (customerId && input.newCustomer))
+        invalid('请在独立站成团中选择一位已有客户或新建客户');
+      if (!user.permissions.includes('website:customer:list')) forbidden();
+      const managerAccess = customerManager(user);
+      if (customerId) {
+        const [found] = await manager.query<unknown[]>(
+          `SELECT c.id FROM website_customers c ${teamJoin} WHERE c.id=$3 AND ${readable} FOR SHARE OF c`,
+          [user.id, managerAccess, customerId],
+        );
+        if (!found)
+          fail(
+            ErrorCode.NOT_FOUND,
+            '客户不存在或不可访问',
+            HttpStatus.NOT_FOUND,
+          );
+      } else {
+        const [created] = await manager.query<{ id: string }[]>(
+          'INSERT INTO website_customers DEFAULT VALUES RETURNING id',
+        );
+        customerId = created.id;
+      }
+    }
+    const inserted = await manager
+      .query<{ id: string }[]>(
+        `INSERT INTO tours (tour_no, source_module, business_unit, inquiry_id, quote_id, itinerary_id,
           inquiry_code, itinerary_code, quote_code, agency_name, contact_name, days, start_date, pickup_at, drop_at,
           occupy_from, occupy_to, country_item_id, country_code, country_name, creator_id, creator_tour_code,
           creator_sequence, collect_coordinator_id, collect_coordinator_name, operator_id, operator_name,
           adults, children, leaders, language, shopping, pickup_flight_id, drop_flight_id, pickup_flight, drop_flight,
-          remark, created_by, updated_by, schedule_mode, itinerary_summary, agency_id, direct_ledger_id, service_dates)
+          remark, created_by, updated_by, schedule_mode, itinerary_summary, agency_id, direct_ledger_id, service_dates, website_customer_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,
-          $28,$29,$30,$31,$32,$33,$34,$35::jsonb,$36::jsonb,$37,$21,$21,$38,$39,$40,$41,$42) RETURNING id`,
-      [
-        tourNo,
-        src.module,
-        src.businessUnit,
-        src.inquiryId,
-        src.quoteId,
-        src.itineraryId,
-        src.inquiryCode,
-        src.itineraryCode,
-        src.quoteCode,
-        src.agencyName,
-        src.contactName,
-        src.days,
-        src.startDate,
-        s.pickupAt,
-        s.dropAt,
-        s.occupyFrom,
-        s.occupyTo,
-        src.countryItemId,
-        src.countryCode,
-        src.countryName,
-        user.id,
-        creatorCode,
-        sequence,
-        src.ownerId,
-        src.ownerName,
-        operator.id,
-        operator.name,
-        input.adults,
-        input.children,
-        input.leaders,
-        input.language,
-        input.shopping,
-        input.pickupFlightId ?? null,
-        input.dropFlightId ?? null,
-        pickup ? JSON.stringify(pickup) : null,
-        drop ? JSON.stringify(drop) : null,
-        input.remark,
-        input.scheduleMode ?? 'flight',
-        src.itinerarySummary ?? '',
-        src.agencyId ?? null,
-        ledger?.id ?? null,
-        src.serviceDates ?? null,
-      ],
-    );
+          $28,$29,$30,$31,$32,$33,$34,$35::jsonb,$36::jsonb,$37,$21,$21,$38,$39,$40,$41,$42,$43) RETURNING id`,
+        [
+          tourNo,
+          src.module,
+          src.businessUnit,
+          src.inquiryId,
+          src.quoteId,
+          src.itineraryId,
+          src.inquiryCode,
+          src.itineraryCode,
+          src.quoteCode,
+          src.agencyName,
+          src.contactName,
+          src.days,
+          src.startDate,
+          s.pickupAt,
+          s.dropAt,
+          s.occupyFrom,
+          s.occupyTo,
+          src.countryItemId,
+          src.countryCode,
+          src.countryName,
+          user.id,
+          creatorCode,
+          sequence,
+          src.ownerId,
+          src.ownerName,
+          operator.id,
+          operator.name,
+          input.adults,
+          input.children,
+          input.leaders,
+          input.language,
+          input.shopping,
+          input.pickupFlightId ?? null,
+          input.dropFlightId ?? null,
+          pickup ? JSON.stringify(pickup) : null,
+          drop ? JSON.stringify(drop) : null,
+          input.remark,
+          input.scheduleMode ?? 'flight',
+          src.itinerarySummary ?? '',
+          src.agencyId ?? null,
+          ledger?.id ?? null,
+          src.serviceDates ?? null,
+          customerId,
+        ],
+      )
+      .catch((err: unknown) => {
+        if (err instanceof Error && 'code' in err && err.code === 'P7401') {
+          throw new BusinessException({
+            code: 'CONFLICT',
+            status: 409,
+            message: '客户身份不明确，请选择已有客户或新建客户',
+            details: { reasonCode: 'CUSTOMER_SELECTION_REQUIRED' },
+          });
+        }
+        if (err instanceof Error && 'code' in err && err.code === 'P7402')
+          conflict('成团来源已关联其他客户');
+        throw err;
+      });
     await saveGuideServices(manager, inserted[0].id, services, user.id);
     if (src.module === 'standard' && src.inquiryId)
       await cancelInquiryReminders(manager, src.inquiryId);

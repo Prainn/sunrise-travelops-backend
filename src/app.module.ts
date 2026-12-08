@@ -1,3 +1,4 @@
+import { CustomersModule } from './customers/customers.module';
 import { ReviewModule } from './ai-review/review.module';
 import { MailModule } from './mail/mail.module';
 import { WhatsappModule } from './whatsapp/whatsapp.module';
@@ -51,6 +52,7 @@ import { InspectionAlertModule } from './inspection-alert/inspection-alert.modul
     WhatsappModule,
     MailModule,
     ReviewModule,
+    CustomersModule,
     ToursModule,
     LedgersModule,
     DashboardModule,

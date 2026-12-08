@@ -81,6 +81,15 @@ export class MailService {
        AND EXISTS(SELECT 1 FROM mail_threads current WHERE current.mailbox=t.mailbox AND current.customer_email=t.customer_email AND current.owner_id=${owner} AND current.id<>t.id
        AND (SELECT min(occurred_at) FROM mail_messages WHERE thread_id=current.id AND deleted_at IS NULL AND direction='inbound') > (SELECT min(occurred_at) FROM mail_messages WHERE thread_id=t.id AND deleted_at IS NULL AND direction='inbound'))))`;
   }
+  async visibleCustomerMailIds(ids: string[], user: AuthenticatedUser) {
+    const params: unknown[] = [ids];
+    const scope = this.scope(user, params);
+    const rows = await this.db.query<{ id: string }[]>(
+      `SELECT m.id FROM mail_messages m JOIN mail_threads t ON t.id=m.thread_id WHERE m.id=ANY($1::uuid[]) AND m.deleted_at IS NULL AND ${scope}`,
+      params,
+    );
+    return rows.map((row) => row.id);
+  }
   async thread(
     id: string,
     user: AuthenticatedUser,
@@ -346,12 +355,14 @@ export class MailService {
       if (!owner) mailFail('VALIDATION_ERROR', '请选择启用的独立站计调', 400);
       const [inq] = initial.inquiryId
         ? await m.query<{ version: number }[]>(
-            'SELECT version FROM website_inquiries WHERE id=$1 FOR UPDATE',
+            'SELECT version FROM website_inquiries WHERE id=$1 AND deleted_at IS NULL FOR UPDATE',
             [initial.inquiryId],
           )
         : [];
       const t = await this.thread(id, user, m, true);
       mailVersion(t.version, input.version);
+      if (t.inquiryId !== initial.inquiryId)
+        mailFail('CONFLICT', '会话关联已更新，请重试', 409);
       if (t.ownerId === owner.id)
         mailFail('VALIDATION_ERROR', '新负责人不能与当前负责人相同', 400);
       if (t.inquiryId && inq)

@@ -12,6 +12,28 @@ import {
 } from 'class-validator';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { WebsiteConfirmDto } from '../website/website.dto';
+import type { WebsiteValidation } from '../website/website.types';
+
+export const availabilityReasonMessages = {
+  no_permission: '无行程操作权限',
+  locked: '行程或询盘已锁定',
+  disabled: 'AI 审查已停用',
+  missing_api_key: '未配置 DeepSeek API Key',
+  validation_errors: '当前版本未通过全部行程校验',
+} as const;
+export type AvailabilityReasonCode = keyof typeof availabilityReasonMessages;
+export interface ReviewAvailabilityDto {
+  version: number;
+  inquiryVersion: number;
+  eligible: boolean;
+  reasons: string[];
+  reasonCodes: AvailabilityReasonCode[];
+  warnings: WebsiteValidation[];
+  channels: { mail: number; whatsapp: number };
+  latest: { id: string; status: string } | null;
+  materialStatus: 'unknown' | 'changed' | 'unchanged';
+}
+
 export const MODELS = ['deepseek-flash', 'deepseek-v4-pro'] as const;
 export type Model = (typeof MODELS)[number];
 export class CheckKeyDto {
@@ -26,6 +48,11 @@ export class ReviewSettingsDto extends CheckKeyDto {
 export class StartReviewDto extends WebsiteConfirmDto {
   @IsUUID() requestId: string;
 }
+export class StandaloneReviewDto {
+  @IsUUID() requestId: string;
+  @IsOptional() @IsString() @MaxLength(16000) requirements?: string;
+}
+export type ReviewView = 'itinerary' | 'management' | 'standalone';
 export class ReviewListDto extends PaginationQueryDto {
   @IsOptional() @IsUUID() itineraryId?: string;
   @IsOptional() @IsUUID() ownerId?: string;

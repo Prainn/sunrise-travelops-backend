@@ -107,4 +107,4 @@ pnpm test:isolation
 docker stop travelops-isolation-local
 ```
 
-脚本忽略 `.env` 和 `DATABASE_*`，固定连接 localhost，只创建、迁移和删除随机命名的测试库。专用连接参数为 `ISOLATION_PG_PORT`（默认55457）、`ISOLATION_PG_PASSWORD`（默认临时口令）；勿转发业务数据库到测试端口。完整范围、CI 触发条件和部署影响见 workspace [业务隔离自测](../docs/deployment/业务隔离自测.md)；共享文档不随本仓库提交自动交付。
+脚本忽略 `.env` 和 `DATABASE_*`，固定连接 localhost，只创建、迁移和删除随机命名的测试库。专用连接参数为 `ISOLATION_PG_PORT`（默认55457）、`ISOLATION_PG_PASSWORD`（默认临时口令），勿转发业务数据库到测试端口。完整范围、CI 触发条件和部署影响见 workspace [业务隔离自测](../docs/deployment/业务隔离自测.md)。共享文档不随本仓库提交自动交付。

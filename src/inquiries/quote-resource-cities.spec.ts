@@ -168,7 +168,7 @@ describe('quote resource cities', () => {
         .mockResolvedValue({ snapshot: { calculation } }),
     } as unknown as EntityManager;
     const service = serviceFor(manager);
-    service['pair'] = jest
+    service['pairMeta'] = jest
       .fn()
       .mockResolvedValue({ itinerary: { status: 'quoted' } });
     const result = await service.quoteCalculation(

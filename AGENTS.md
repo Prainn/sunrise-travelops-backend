@@ -18,7 +18,7 @@
 - 公共资源访问仍须校验动作权限、状态及引用有效性，不能以公共共享替代业务归属检查；稳定明细 ID、父版本、业务保存、调价历史与日志保持事务一致，试算/取消/失败不记成功历史。
 
 ## 验证、发布与数据安全
-- 提交或发布前必须通过完整 `pnpm verify:release`（迁移命名 + 全量 lint + build；不含单测/e2e/集成脚本，开发时按影响另跑 `pnpm exec jest --runInBand <文件>`、`pnpm exec tsc --noEmit`）；定向测试或 `pnpm build` 不能替代 `verify:release`。
+- 提交或发布前必须通过完整 `pnpm verify:release`。它依次检查迁移命名、运行全量 lint、检查源码和测试文件的 TypeScript 类型，再执行构建。单测、e2e 和集成测试按改动范围另行运行。
 - 修改迁移除空库重复执行外，须在隔离 PostgreSQL 上验证代表性旧数据升级、约束及关键业务读取，禁止在业务库试错（无隔离环境须明确报告）。
 - 生产发布前必须针对待发布准确版本通过隔离库 `pnpm test:isolation`（见[业务隔离自测](../docs/deployment/业务隔离自测.md)）与根 `node scripts/check-role-permissions.cjs`。
 - 发布前核对目标环境 pending migrations 与当前版本；DROP、删数据、不可逆 JSON 转换等破坏性迁移**严禁标记 `migrations_compatible=true`**，须先获停写/备份/迁移/恢复方案授权；回滚前核实历史兼容标记和实际库结构。应用版本回退不会恢复数据库。已知标记错误时，须先修正服务器状态并验证数据库，才可回退到结构变更前的应用；环境变量/Secrets/DNS/TLS/Nginx/Compose/根权限脚本变更须单独检查与验收；备份与凭据禁入 Git。

@@ -71,6 +71,7 @@ export const CLIENT_PAGES = [
   'WebsiteInquiryList',
   'WebsiteInquiryLogReport',
   'WebsiteInquiryLogs',
+  'WebsiteAiReview',
   'TourismResources',
   'WebsiteResources',
   'Agency',

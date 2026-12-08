@@ -334,5 +334,108 @@ export function exportSnapshot(
   snapshot: CurrentPdfData,
   language: 'zh' | 'en',
 ): CurrentPdfData {
-  return { ...snapshot, exportLanguage: language };
+  const result: CurrentPdfData = { ...snapshot, exportLanguage: language };
+  if (snapshot.inquiry) {
+    const inquiry = { ...snapshot.inquiry } as Record<string, unknown>;
+    delete inquiry.internalRemark;
+    delete inquiry.lostReason;
+    result.inquiry = inquiry as unknown as CurrentPdfData['inquiry'];
+  }
+  if (snapshot.itinerary) {
+    const it = snapshot.itinerary;
+    const redactedItinerary: Record<string, unknown> = {
+      ...it,
+      deletedDays: [],
+    };
+    if (Array.isArray(it.dailyPlans)) {
+      redactedItinerary.dailyPlans = it.dailyPlans.map((day) => ({
+        ...day,
+        items: Array.isArray(day.items)
+          ? day.items.map((item) => {
+              const clean = { ...item } as Record<string, unknown>;
+              delete clean.unitCost;
+              delete clean.totalCost;
+              delete clean.referenceBasis;
+              delete clean.referencePrice;
+              delete clean.adjustmentReason;
+              return clean;
+            })
+          : day.items,
+      }));
+    }
+    if (Array.isArray(it.hotelPlans)) {
+      redactedItinerary.hotelPlans = it.hotelPlans.map((plan) => ({
+        ...plan,
+        hotels: Array.isArray(plan.hotels)
+          ? plan.hotels.map((hotel) => {
+              const clean = { ...hotel } as Record<string, unknown>;
+              delete clean.unitCost;
+              delete clean.referencePrice;
+              delete clean.referenceBasis;
+              delete clean.adjustmentReason;
+              return clean;
+            })
+          : plan.hotels,
+      }));
+    }
+    if (Array.isArray(it.vehiclePlans)) {
+      redactedItinerary.vehiclePlans = it.vehiclePlans.map((plan) => ({
+        tier: plan.tier,
+        quotationMode: plan.quotationMode,
+        arrangements:
+          plan.arrangements?.map((arrangement) => ({
+            id: arrangement.id,
+            startDate: arrangement.startDate,
+            endDate: arrangement.endDate,
+            vehicles: arrangement.vehicles,
+            paxPrices: arrangement.paxPrices?.map(({ pax, vehicles }) => ({
+              pax,
+              vehicles,
+            })),
+          })) ?? [],
+      }));
+    }
+    if (Array.isArray(it.guidePlans)) {
+      redactedItinerary.guidePlans = it.guidePlans.map((guide) => {
+        const clean = { ...guide } as Record<string, unknown>;
+        delete clean.dailyPrice;
+        delete clean.referenceBasis;
+        delete clean.referencePrice;
+        delete clean.adjustmentReason;
+        return clean;
+      });
+    }
+    if (it.quote) {
+      redactedItinerary.quote = {
+        transportFees: it.quote.transportFees ?? [],
+        customerNotes: it.quote.customerNotes ?? '',
+        holidayRestrictions: it.quote.holidayRestrictions ?? '',
+        hotelReplacementTerms: it.quote.hotelReplacementTerms ?? '',
+      };
+    }
+    result.itinerary =
+      redactedItinerary as unknown as CurrentPdfData['itinerary'];
+  }
+  if (snapshot.calculation && Array.isArray(snapshot.calculation.options)) {
+    result.calculation = {
+      options: snapshot.calculation.options.map((option) => ({
+        optionId: option.optionId,
+        hotelTier: option.hotelTier,
+        vehicleTier: option.vehicleTier,
+        paxPrices: Array.isArray(option.paxPrices)
+          ? option.paxPrices.map((price) => ({
+              pax: price.pax,
+              adultUnitPrice: price.adultUnitPrice,
+              childUnitPrice: price.childUnitPrice,
+              childWithoutBedUnitPrice: price.childWithoutBedUnitPrice,
+              singleSupplementQuote:
+                price.singleSupplementQuote ??
+                price.singleSupplementUnitCost ??
+                null,
+            }))
+          : [],
+      })),
+    } as CurrentPdfData['calculation'];
+  }
+  return result;
 }

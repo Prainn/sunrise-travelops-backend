@@ -20,6 +20,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  INQUIRY_DOCUMENT_MAX_BYTES,
   parseInquiryDocument,
   type InquiryDocumentFile,
 } from './parse-inquiry-document';
@@ -83,10 +84,10 @@ export class InquiriesController {
   }
   @Post('parse-document')
   @Permissions('inquiry:create')
-  @UseFilters(InquiryDocumentUploadFilter)
+  @UseFilters(new InquiryDocumentUploadFilter(INQUIRY_DOCUMENT_MAX_BYTES))
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 0 },
+      limits: { fileSize: INQUIRY_DOCUMENT_MAX_BYTES, files: 1, fields: 0 },
     }),
   )
   parseDocument(@UploadedFile() file?: InquiryDocumentFile) {

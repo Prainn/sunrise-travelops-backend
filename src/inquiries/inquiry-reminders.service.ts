@@ -108,7 +108,7 @@ export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
         return !!rows.length;
       });
       if (!claimed) continue;
-      await this.db.transaction(async (manager) => {
+      const payload = await this.db.transaction(async (manager) => {
         const [inquiry] = await manager.query<
           {
             id: string;
@@ -122,7 +122,7 @@ export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
           'SELECT * FROM inquiry_follow_up_reminders WHERE id=$1 FOR UPDATE',
           [job.id],
         );
-        if (current?.status !== 'sending') return;
+        if (current?.status !== 'sending') return null;
         if (
           !inquiry ||
           inquiry.deleted_at ||
@@ -132,7 +132,7 @@ export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
             `UPDATE inquiry_follow_up_reminders SET status='cancelled',updated_at=now() WHERE id=$1`,
             [job.id],
           );
-          return;
+          return null;
         }
         const policy = await notificationPolicy(
           manager,
@@ -144,14 +144,14 @@ export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
             `UPDATE inquiry_follow_up_reminders SET status='cancelled',error_code='NOTIFICATION_DISABLED',updated_at=now() WHERE id=$1`,
             [job.id],
           );
-          return;
+          return null;
         }
         if (policy.resume) {
           await manager.query(
             `UPDATE inquiry_follow_up_reminders SET status='pending',digest_at=$2,claimed_at=NULL WHERE id=$1`,
             [job.id, policy.resume],
           );
-          return;
+          return null;
         }
         const recipient = await this.recipient(manager, job.inquiry_id);
         if (!this.feishu.configured || !recipient) {
@@ -164,32 +164,35 @@ export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
                 : 'FEISHU_NOT_CONFIGURED',
             ],
           );
-          return;
+          return null;
         }
         await manager.query(
           'UPDATE inquiry_follow_up_reminders SET recipient_id=$2 WHERE id=$1',
           [job.id, recipient.id],
         );
-        try {
-          const { messageId } = await this.feishu.sendText(
-            recipient.openId,
-            formatInquiryFollowUpReminder(
-              inquiry.code,
-              inquiry.next_follow_up_at,
-            ),
-            job.id,
-          );
-          await manager.query(
-            `UPDATE inquiry_follow_up_reminders SET status='sent',sent_at=now(),message_id=$2,error_code=NULL,updated_at=now() WHERE id=$1`,
-            [job.id, messageId],
-          );
-        } catch {
-          await manager.query(
-            `UPDATE inquiry_follow_up_reminders SET status='failed',delivery_unknown=true,error_code='DELIVERY_OUTCOME_UNKNOWN',updated_at=now() WHERE id=$1`,
-            [job.id],
-          );
-        }
+        return {
+          openId: recipient.openId,
+          code: inquiry.code,
+          nextFollowUpAt: inquiry.next_follow_up_at,
+        };
       });
+      if (!payload) continue;
+      try {
+        const { messageId } = await this.feishu.sendText(
+          payload.openId,
+          formatInquiryFollowUpReminder(payload.code, payload.nextFollowUpAt),
+          job.id,
+        );
+        await this.db.query(
+          `UPDATE inquiry_follow_up_reminders SET status='sent',sent_at=now(),message_id=$2,error_code=NULL,updated_at=now() WHERE id=$1 AND status='sending'`,
+          [job.id, messageId],
+        );
+      } catch {
+        await this.db.query(
+          `UPDATE inquiry_follow_up_reminders SET status='failed',delivery_unknown=true,error_code='DELIVERY_OUTCOME_UNKNOWN',updated_at=now() WHERE id=$1 AND status='sending'`,
+          [job.id],
+        );
+      }
     }
   }
 }

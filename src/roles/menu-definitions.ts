@@ -11,6 +11,13 @@ export const MENU_ROLES = [
 ] as const;
 export const MENU_DEFINITIONS = [
   {
+    key: 'website-customers',
+    title: 'customerList',
+    group: 'customerManagement',
+    permissions: ['website:customer:list'],
+    scopes: ['headquarters', 'website'],
+  },
+  {
     key: 'oss-management',
     title: 'ossManagement',
     group: 'systemManagement',
@@ -23,6 +30,13 @@ export const MENU_DEFINITIONS = [
     group: 'systemManagement',
     permissions: ['sys:notification:list'],
     scopes: ['headquarters'],
+  },
+  {
+    key: 'website-ai-review',
+    title: 'websiteAiReview',
+    group: 'websiteInquiries',
+    permissions: ['website:ai-review:submit'],
+    scopes: ['website', 'headquarters'],
   },
   {
     key: 'website-ai-reviews',
@@ -323,16 +337,6 @@ function menuItem(
 /** Shared display order; node identity is distinct from the persisted grant key. */
 export const MENU_GROUPS: MenuNavigationGroup[] = [
   {
-    key: 'whatsapp-workbench',
-    title: 'whatsappWorkbench',
-    routeName: 'WhatsappWorkbench',
-    children: [
-      menuItem('whatsapp-inbox', 'WhatsappInbox'),
-      menuItem('whatsapp-quick-replies', 'WhatsappQuickReplies'),
-      menuItem('whatsapp-integration', 'WhatsappIntegration'),
-    ],
-  },
-  {
     key: 'system',
     title: 'systemManagement',
     routeName: 'System',
@@ -346,6 +350,16 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
       menuItem('business-groups', 'BusinessGroups'),
       menuItem('account-links', 'AccountLinks'),
       menuItem('operations', 'OperationLogs'),
+    ],
+  },
+  {
+    key: 'whatsapp-workbench',
+    title: 'whatsappWorkbench',
+    routeName: 'WhatsappWorkbench',
+    children: [
+      menuItem('whatsapp-inbox', 'WhatsappInbox'),
+      menuItem('whatsapp-quick-replies', 'WhatsappQuickReplies'),
+      menuItem('whatsapp-integration', 'WhatsappIntegration'),
     ],
   },
   {
@@ -372,6 +386,7 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
         permissions: ['website:inquiry:list'],
       }),
       menuItem('website-inquiry-summary', 'WebsiteInquiryLogReport'),
+      menuItem('website-ai-review', 'WebsiteAiReview'),
       menuItem('website-ai-reviews', 'WebsiteAiReviews'),
     ],
   },
@@ -417,6 +432,12 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
       menuItem('website-platform-summary', 'WebsitePlatformSummary'),
       menuItem('website-visits', 'WebsiteVisits'),
     ],
+  },
+  {
+    key: 'customer-management',
+    title: 'customerManagement',
+    routeName: 'CustomerManagement',
+    children: [menuItem('website-customers', 'WebsiteCustomerList')],
   },
 ];
 

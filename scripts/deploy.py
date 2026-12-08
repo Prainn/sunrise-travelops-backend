@@ -37,6 +37,7 @@ ID = re.compile(r'(?:[0-9a-f]{40}-[0-9]+-[0-9]+|bootstrap-[0-9]{14})')
 # This destructive schema was previously misregistered as backward compatible.
 # Never trust that historical flag for rollback or ordinary online migration.
 BREAKING_MIGRATIONS = {
+    'HardeningInvariantsAndIndexes1796256041000',
     'DropLegacyAgencyCountry1796256035000',
     'AssignVehiclesByPax1796256023000',
     'PerDayHotelsAndTotalOtherCosts1796256009000',

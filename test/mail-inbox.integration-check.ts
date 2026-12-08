@@ -714,6 +714,16 @@ async function main() {
     assert.equal(drafts[0].name, 'Alice');
     assert.equal(drafts[0].parent, b.internetId);
     assert.deepEqual(delivered.refs, [a.internetId, b.internetId]);
+    // A customer can reply with only our Message-ID before Sent Items sync runs.
+    const directReply = remote('direct-reply', [delivered.internetId!]);
+    await h.db.transaction((m) => sync.ingest(m, directReply, true));
+    const threadAfterReply = await detail();
+    assert.equal(threadAfterReply.ownerId, alice.id);
+    assert(
+      threadAfterReply.messages.some(
+        (message) => message.internetId === directReply.internetId,
+      ),
+    );
     assert.equal(drafts[0].cc[0].email, 'copy@example.test');
     for (const [name, bytes] of files)
       assert.deepEqual(uploads.get(name), bytes);
@@ -779,7 +789,7 @@ async function main() {
       sync.ingest(m, remote('follow-up', [sent.internetId!]), true),
     );
     const reconciled = (await detail()).messages;
-    assert.equal(reconciled.length, 5);
+    assert.equal(reconciled.length, 6);
     assert.equal(
       reconciled.find((message) => message.id === nested.id)?.internetId,
       nestedCopy.internetId,

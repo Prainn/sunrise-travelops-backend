@@ -293,19 +293,69 @@ export class WhatsappStreamService implements OnModuleInit, OnModuleDestroy {
       (reasons) => reasons.has('assign') || reasons.has('consultation'),
     );
     try {
-      // Bounded by connection count; scope SQL batches all IDs for each current identity.
+      const pendingIds = [...pending.keys()];
+      const validated = new Map<string, Promise<AuthenticatedUser | null>>();
+      const visibleByKey = new Map<string, Promise<string[]>>();
+      const sessionKey = (c: Connection) =>
+        `${c.user.identityId}:${c.user.sessionId ?? ''}:${c.user.sessionVersion ?? ''}:${c.fingerprint}`;
+      const resolveUser = (connection: Connection) => {
+        if (connection.closed) return Promise.resolve(null);
+        if (connection.user.accessExpiresAt! <= Date.now() + 10000) {
+          this.close(connection, 'expired', 'auth.expired');
+          return Promise.resolve(null);
+        }
+        const key = sessionKey(connection);
+        let entry = validated.get(key);
+        if (!entry) {
+          entry = this.currentUser(connection.user)
+            .then((current) =>
+              this.fingerprint(current) === connection.fingerprint
+                ? current
+                : null,
+            )
+            .catch((error: unknown) => {
+              if (
+                error instanceof BusinessException &&
+                [401, 403].includes(error.getStatus())
+              )
+                return null;
+              throw error;
+            });
+          validated.set(key, entry);
+        }
+        return entry.then(
+          (current) => {
+            if (!current) {
+              this.close(connection, 'access_changed', 'access.changed');
+              return null;
+            }
+            return connection.closed ? null : current;
+          },
+          () => {
+            this.close(connection, 'validation_unavailable', 'resync');
+            return null;
+          },
+        );
+      };
+      // Deduplicate auth and visibility queries per active session across multi-tab connections.
       await Promise.all(
         [...this.connections].map(async (connection) => {
-          const user = await this.validate(connection);
+          const user = await resolveUser(connection);
           if (!user) return;
           if (resync) {
             this.send(connection, 'resync', {});
             return;
           }
-          const visible = await this.whatsapp.visibleConversationIds(
-            [...pending.keys()],
-            user,
-          );
+          const key = sessionKey(connection);
+          let visiblePromise = visibleByKey.get(key);
+          if (!visiblePromise) {
+            visiblePromise = this.whatsapp.visibleConversationIds(
+              pendingIds,
+              user,
+            );
+            visibleByKey.set(key, visiblePromise);
+          }
+          const visible = await visiblePromise;
           if (connection.closed) return;
           if (access) this.send(connection, 'access.changed', {});
           let summary = access;

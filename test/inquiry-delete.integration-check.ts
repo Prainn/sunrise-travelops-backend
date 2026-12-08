@@ -248,8 +248,8 @@ async function main() {
         'DELETE',
         `${prefix}/${own.id}`,
         { version: own.version },
-        404,
-        'INQUIRY_NOT_FOUND',
+        unit === 'shengxu' ? 403 : 404,
+        unit === 'shengxu' ? 'AUTH_FORBIDDEN' : 'INQUIRY_NOT_FOUND',
       );
       const operated = await h.actor(unit, 'COORDINATOR', 'operation');
       if (unit !== 'shengxu')

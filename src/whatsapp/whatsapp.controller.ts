@@ -57,7 +57,7 @@ export class WhatsappController {
   @Permissions('whatsapp:message:send')
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: MAX_DOCUMENT_BYTES + 1, files: 1, fields: 0 },
+      limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1, fields: 0 },
     }),
   )
   @ApiConsumes('multipart/form-data')

@@ -350,6 +350,37 @@ function restoreItineraryData(
     Object.fromEntries(
       Object.entries(r).filter(([key]) => !keys.includes(key)),
     );
+  const groupBy = <K>(list: Row[], keyOf: (item: Row) => K) => {
+    const map = new Map<K, Row[]>();
+    for (const item of list) {
+      const k = keyOf(item);
+      let bucket = map.get(k);
+      if (!bucket) {
+        bucket = [];
+        map.set(k, bucket);
+      }
+      bucket.push(item);
+    }
+    return map;
+  };
+  const itemsByDay = groupBy(rows.itinerary_items, (i) => i.dayId);
+  const hotelsByTier = groupBy(rows.itinerary_hotels, (h) => h.tier);
+  const vehiclePaxByTier = groupBy(
+    rows.itinerary_vehicle_pax_prices,
+    (p) => p.tier,
+  );
+  const vehicleRangesByTier = groupBy(
+    rows.itinerary_vehicle_ranges,
+    (r) => r.tier,
+  );
+  const rangePaxByKey = groupBy(
+    rows.itinerary_vehicle_range_pax_prices,
+    (p) => `${String(p.tier)}:${String(p.rangeId)}`,
+  );
+  const paxPricesByOption = groupBy(
+    rows.itinerary_pax_prices,
+    (p) => p.optionId,
+  );
   const vehiclesByPax = new Map<string, Row[]>();
   for (const vehicle of rows.itinerary_vehicles) {
     const key = [vehicle.tier, vehicle.pax, vehicle.rangeId].join(':');
@@ -360,9 +391,7 @@ function restoreItineraryData(
   const readDay = (d: Row) => ({
     ...omit(d, ['breakfast', 'lunch', 'dinner', 'isDeleted', 'originalDate']),
     meals: { breakfast: d.breakfast, lunch: d.lunch, dinner: d.dinner },
-    items: rows.itinerary_items
-      .filter((i) => i.dayId === d.id)
-      .map((i) => omit(i, ['dayId'])),
+    items: (itemsByDay.get(d.id) ?? []).map((i) => omit(i, ['dayId'])),
   });
   // The shape is assembled exclusively from the declared columns above.
   row.data = plainToInstance(ItineraryInput, {
@@ -382,33 +411,28 @@ function restoreItineraryData(
       .map((d) => ({ day: readDay(d), originalDate: d.originalDate })),
     hotelPlans: rows.itinerary_hotel_plans.map((p) => ({
       tier: p.tier,
-      hotels: rows.itinerary_hotels
-        .filter((h) => h.tier === p.tier)
-        .map((h) => omit(h, ['tier'])),
+      hotels: (hotelsByTier.get(p.tier) ?? []).map((h) => omit(h, ['tier'])),
     })),
     vehiclePlans: rows.itinerary_vehicle_plans.map((p) => ({
       ...p,
-      paxPrices: rows.itinerary_vehicle_pax_prices
-        .filter((price) => price.tier === p.tier)
-        .map((price) => omit(price, ['tier'])),
-      arrangements: rows.itinerary_vehicle_ranges
-        .filter((a) => a.tier === p.tier)
-        .map((a) => ({
-          ...omit(a, ['tier']),
-          paxPrices: rows.itinerary_vehicle_range_pax_prices
-            .filter((price) => price.tier === p.tier && price.rangeId === a.id)
-            .map((price) => ({
-              ...omit(price, ['tier', 'rangeId']),
-              ...(p.quotationMode === 'itinerary'
-                ? {
-                    vehicles:
-                      vehiclesByPax.get([p.tier, price.pax, a.id].join(':')) ??
-                      [],
-                  }
-                : {}),
-            })),
-          vehicles: [],
+      paxPrices: (vehiclePaxByTier.get(p.tier) ?? []).map((price) =>
+        omit(price, ['tier']),
+      ),
+      arrangements: (vehicleRangesByTier.get(p.tier) ?? []).map((a) => ({
+        ...omit(a, ['tier']),
+        paxPrices: (
+          rangePaxByKey.get(`${String(p.tier)}:${String(a.id)}`) ?? []
+        ).map((price) => ({
+          ...omit(price, ['tier', 'rangeId']),
+          ...(p.quotationMode === 'itinerary'
+            ? {
+                vehicles:
+                  vehiclesByPax.get([p.tier, price.pax, a.id].join(':')) ?? [],
+              }
+            : {}),
         })),
+        vehicles: [],
+      })),
     })),
     guidePlans: rows.itinerary_guides,
     quote: {
@@ -417,9 +441,9 @@ function restoreItineraryData(
       paxOtherCosts: rows.itinerary_pax_other_costs,
       options: rows.itinerary_quote_options.map((option) => ({
         ...option,
-        paxPrices: rows.itinerary_pax_prices
-          .filter((price) => price.optionId === option.id)
-          .map((price) => omit(price, ['optionId'])),
+        paxPrices: (paxPricesByOption.get(option.id) ?? []).map((price) =>
+          omit(price, ['optionId']),
+        ),
       })),
       transportFees: rows.itinerary_transport_fees,
     },

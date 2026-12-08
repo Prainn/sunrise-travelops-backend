@@ -1,3 +1,4 @@
+import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import { Injectable } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -189,7 +190,7 @@ export class ReviewMaterials {
         ? (
             await parseInquiryDocument(
               { originalname: file.name, buffer: file.bytes },
-              20 * 1024 * 1024,
+              MAX_DOCUMENT_BYTES,
             )
           ).text
         : await imageText(file.bytes);

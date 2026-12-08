@@ -121,6 +121,8 @@ export class TourInputDto extends TourScheduleDto {
 export class DirectLedgerTourDto extends OmitType(TourInputDto, [
   'operatorId',
 ] as const) {
+  @IsOptional() @IsUUID() customerId?: string;
+  @IsOptional() @IsBoolean() newCustomer?: boolean;
   @IsUUID() countryItemId!: string;
   @IsDateString({ strict: true }) @Matches(DATE) startDate!: string;
   @IsInt() @Min(1) @Max(365) days!: number;
@@ -133,6 +135,9 @@ export class DirectLedgerTourDto extends OmitType(TourInputDto, [
 }
 
 export class CreateTourDto extends TourInputDto {
+  @IsOptional() @IsUUID() customerId?: string;
+  @IsOptional() @IsBoolean() newCustomer?: boolean;
+
   @ApiPropertyOptional({
     description: '系列询盘本次成团的实际开始日期，系列成团必填',
   })

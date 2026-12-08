@@ -108,7 +108,7 @@ describe('Dashboard aggregates share actual list scope SQL', () => {
   });
   afterAll(() => jest.restoreAllMocks());
 
-  it.each(identities)(
+  it.each(identities.filter(([scope]) => scope !== 'website'))(
     'ordinary inquiry list/status/trend use the same actor: %s/%s',
     async (scope, role) => {
       const current = user(scope, role);

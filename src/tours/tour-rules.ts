@@ -1,4 +1,8 @@
 // Pure tour business rules: schedule times, tour numbers, occupancy, ratings.
+import {
+  fromCents as moneyFromCents,
+  toCents as moneyToCents,
+} from '../inquiries/money';
 
 const DAY_MS = 86_400_000;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -51,6 +55,7 @@ export function tourSchedule(
     ? parseDate(lastServiceDate) + DAY_MS
     : parseDate(startDate) + days * DAY_MS;
   const drop = departureDay + parseTime(departureTime) - 3 * 3_600_000;
+  if (drop < pickup) throw new Error('Drop time cannot precede pickup time');
   return {
     pickupAt: stamp(pickup),
     dropAt: stamp(drop),
@@ -155,8 +160,8 @@ export type RatingInput = Partial<
 /** Scores are 0..100 with at most two decimals; returns integer cents. */
 export function toCents(value: number): number {
   if (!Number.isFinite(value)) throw new Error('Score must be finite');
-  const cents = Math.round(value * 100);
-  if (Math.abs(cents / 100 - value) > 1e-9)
+  const cents = moneyToCents(value);
+  if (moneyFromCents(cents) !== value)
     throw new Error('Score allows at most two decimals');
   return cents;
 }
