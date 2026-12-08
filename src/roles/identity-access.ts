@@ -63,6 +63,7 @@ export function identityDefaults(identity: UserIdentityEntity) {
     ) {
       eligible.delete('website:customer:list');
       eligible.delete('website:customer:update');
+      eligible.delete('website:ai-review:submit');
     }
     eligible.delete('website:ai-review:manage');
     if (scope !== 'website' || !roles.includes('BUSINESS_MANAGER'))

@@ -53,7 +53,7 @@ export class AgenciesService {
   ) {}
 
   async coordinators(businessUnit: BusinessUnit) {
-    if (!['shengxu', 'linxi'].includes(businessUnit))
+    if (businessUnit !== 'shengxu')
       throw new BusinessException({
         code: ErrorCode.VALIDATION_ERROR,
         message: '请选择有效的业务范围。',

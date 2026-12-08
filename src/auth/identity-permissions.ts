@@ -195,6 +195,7 @@ function rolePermissions(
       ...ROLE_PERMISSIONS.ROOT,
       'website:customer:list',
       'website:customer:update',
+      'website:ai-review:submit',
       'website:ai-review:list',
       'website:ai-review:manage',
       ...WHATSAPP_PERMISSIONS,
@@ -215,7 +216,11 @@ function rolePermissions(
   return [
     ...(scope === 'website' &&
     selected.some((role) => ['BUSINESS_MANAGER', 'COORDINATOR'].includes(role))
-      ? ['website:customer:list', 'website:customer:update']
+      ? [
+          'website:customer:list',
+          'website:customer:update',
+          'website:ai-review:submit',
+        ]
       : []),
     ...(scope === 'website' && selected.includes('BUSINESS_MANAGER')
       ? ['website:ai-review:list']
@@ -294,8 +299,11 @@ export function effectiveAccountPermissions(
       (!p.startsWith('website:customer:') || scope === 'website') &&
       (!p.startsWith('website:ai-review:') ||
         (scope === 'website' &&
-          roles.includes('BUSINESS_MANAGER') &&
-          p.endsWith(':list'))) &&
+          ((p === 'website:ai-review:submit' &&
+            roles.some((role) =>
+              ['COORDINATOR', 'BUSINESS_MANAGER'].includes(role),
+            )) ||
+            (roles.includes('BUSINESS_MANAGER') && p.endsWith(':list'))))) &&
       ((!p.startsWith('whatsapp:') && !p.startsWith('mail:')) ||
         scope === 'website'),
   );

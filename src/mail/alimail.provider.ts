@@ -229,6 +229,7 @@ export class AliMailProvider {
   async createReply(input: OutgoingMail) {
     const body = replyBody(input.body, input.name);
     body.bodyHtml += '<!--travelops-reply:' + input.id + '-->';
+    const internetId = input.id + '@lynxtour.cn';
     const references = [...new Set([...input.references, input.parent])]
       .map((x) => '<' + x + '>')
       .join(' ');
@@ -241,9 +242,10 @@ export class AliMailProvider {
           toRecipients: input.to,
           ccRecipients: input.cc,
           subject: input.subject,
-          internetMessageId: `<${input.id}@lynxtour.cn>`,
           body,
           internetMessageHeaders: {
+            // AliMail adds the angle brackets when serializing this header to MIME.
+            'Message-ID': internetId,
             'In-Reply-To': '<' + input.parent + '>',
             References: references,
             'X-TravelOps-Reply': input.id,
@@ -256,12 +258,18 @@ export class AliMailProvider {
     const saved = await this.json<{ message: AliMessage }>(
       this.messagePath(input.mailbox, id) + '?$select=internetMessageId',
     );
-    return {
-      id,
-      internetId:
-        headerIds(saved.message.internetMessageId)[0] ??
-        input.id + '@lynxtour.cn',
-    };
+    if (saved.message.internetMessageId !== internetId) {
+      await this.json(
+        mailboxPath(input.mailbox) + '/messages/batchDelete',
+        'POST',
+        {
+          ids: [id],
+          deleteType: 'USER_DELETED',
+        },
+      );
+      throw new Error('ALI_MAIL_DRAFT_MESSAGE_ID_MISMATCH');
+    }
+    return { id, internetId };
   }
   async upload(mailbox: string, id: string, name: string, bytes: Buffer) {
     const contentType = outboundAttachmentType(name);

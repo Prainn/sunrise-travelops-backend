@@ -14,13 +14,14 @@ import { WebSocket, WebSocketServer } from 'ws';
 import type { JwtPayload } from '../auth/auth.types';
 import { JwtStrategy } from '../auth/jwt.strategy';
 import { parseCorsOrigins } from '../config/environment';
+import type { ReviewView } from './review.dto';
 import { ReviewService } from './review.service';
 
 const path = '/api/website/ai-review-progress';
 interface Subscription {
   type: 'subscribe';
   reviewId: string;
-  view: 'itinerary' | 'management';
+  view: ReviewView;
   accessToken: string;
 }
 function parseSubscription(text: string): Subscription | null {
@@ -28,7 +29,7 @@ function parseSubscription(text: string): Subscription | null {
   if (
     data?.type !== 'subscribe' ||
     !isUUID(data.reviewId) ||
-    !['itinerary', 'management'].includes(data.view ?? '') ||
+    !['itinerary', 'management', 'standalone'].includes(data.view ?? '') ||
     typeof data.accessToken !== 'string' ||
     !data.accessToken
   )
@@ -137,7 +138,11 @@ export class ReviewSocket implements OnApplicationBootstrap, OnModuleDestroy {
           Math.max(0, expiresAt - Date.now()),
         );
         const { reviewId, view } = sub;
-        const management = view === 'management';
+        const permission = {
+          management: 'website:ai-review:list',
+          standalone: 'website:ai-review:submit',
+          itinerary: 'website:itinerary:list',
+        }[view];
         let reading = false;
         let dirty = false;
         const wake = () => {
@@ -150,17 +155,11 @@ export class ReviewSocket implements OnApplicationBootstrap, OnModuleDestroy {
             while (dirty && ws.readyState === WebSocket.OPEN) {
               dirty = false;
               const user = await this.identity.validate(payload);
-              if (
-                !user.permissions.includes(
-                  management
-                    ? 'website:ai-review:list'
-                    : 'website:itinerary:list',
-                )
-              ) {
+              if (!user.permissions.includes(permission)) {
                 ws.close(4403, 'Review unavailable');
                 return;
               }
-              const r = await this.reviews.progress(reviewId, user, management);
+              const r = await this.reviews.progress(reviewId, user, view);
               if (ws.readyState !== WebSocket.OPEN || Date.now() >= expiresAt)
                 return;
               clearTimeout(handshake);

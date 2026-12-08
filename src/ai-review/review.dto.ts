@@ -48,6 +48,11 @@ export class ReviewSettingsDto extends CheckKeyDto {
 export class StartReviewDto extends WebsiteConfirmDto {
   @IsUUID() requestId: string;
 }
+export class StandaloneReviewDto {
+  @IsUUID() requestId: string;
+  @IsOptional() @IsString() @MaxLength(16000) requirements?: string;
+}
+export type ReviewView = 'itinerary' | 'management' | 'standalone';
 export class ReviewListDto extends PaginationQueryDto {
   @IsOptional() @IsUUID() itineraryId?: string;
   @IsOptional() @IsUUID() ownerId?: string;

@@ -32,6 +32,13 @@ export const MENU_DEFINITIONS = [
     scopes: ['headquarters'],
   },
   {
+    key: 'website-ai-review',
+    title: 'websiteAiReview',
+    group: 'websiteInquiries',
+    permissions: ['website:ai-review:submit'],
+    scopes: ['website', 'headquarters'],
+  },
+  {
     key: 'website-ai-reviews',
     title: 'websiteAiReviews',
     group: 'websiteInquiries',
@@ -379,6 +386,7 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
         permissions: ['website:inquiry:list'],
       }),
       menuItem('website-inquiry-summary', 'WebsiteInquiryLogReport'),
+      menuItem('website-ai-review', 'WebsiteAiReview'),
       menuItem('website-ai-reviews', 'WebsiteAiReviews'),
     ],
   },

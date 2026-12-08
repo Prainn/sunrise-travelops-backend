@@ -22,13 +22,13 @@ export class AgencyQueryDto extends ResourceQueryDto {
   @IsOptional() @IsIn(['true', 'false']) parentOnly?: string;
   @IsOptional() @IsUUID('all') parentId?: string;
   // Inquiry selection only: agencies bound to this business unit's coordinators.
-  @IsOptional() @IsIn(['shengxu', 'linxi']) businessUnit?: 'shengxu' | 'linxi';
+  @IsOptional() @IsIn(['shengxu']) businessUnit?: 'shengxu';
 }
 
 class AgencyInputDto extends ResourceInputDto {
   @IsOptional() @IsUUID('all') parentId?: string | null;
-  @IsIn(['shengxu', 'linxi'])
-  businessUnit: 'shengxu' | 'linxi';
+  @IsIn(['shengxu'])
+  businessUnit: 'shengxu';
   @IsUUID() coordinatorId: string;
   @optionalTrimmedString @IsString() @MaxLength(100) city: string;
   @optionalTrimmedString

@@ -8,6 +8,8 @@ const parsePdf = require('pdf-parse/lib/pdf-parse.js') as (
   data: Uint8Array,
 ) => Promise<{ text: string }>;
 
+export const INQUIRY_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
+
 export interface InquiryDocumentFile {
   originalname: string;
   buffer: Buffer;
@@ -15,7 +17,7 @@ export interface InquiryDocumentFile {
 
 export async function parseInquiryDocument(
   file?: InquiryDocumentFile,
-  maxBytes = 2 * 1024 * 1024,
+  maxBytes = INQUIRY_DOCUMENT_MAX_BYTES,
 ) {
   if (!file || !/\.(docx?|pdf)$/i.test(file.originalname)) {
     throw new BusinessException({
