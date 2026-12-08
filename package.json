@@ -9,7 +9,7 @@
   },
   "packageManager": "pnpm@11.29.0",
   "scripts": {
-    "verify:release": "pnpm check:migrations && pnpm lint && pnpm build",
+    "verify:release": "pnpm check:migrations && pnpm lint && tsc --project tsconfig.json --noEmit --incremental false && pnpm build",
     "check:migrations": "node scripts/check-migration-names.mjs",
     "build": "nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
