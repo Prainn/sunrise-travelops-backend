@@ -1,3 +1,4 @@
+import { mailSignature } from './mail-signature';
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
@@ -16,12 +17,7 @@ import {
 import { MailVersionDto, SaveMailDraftDto } from './mail.dto';
 import { MailRuntime } from './mail-runtime.service';
 import { MailService, mailVersion, messageColumns } from './mail.service';
-import {
-  MailMessage,
-  mailFail,
-  mailSignature,
-  outboundAttachmentType,
-} from './mail.types';
+import { MailMessage, mailFail, outboundAttachmentType } from './mail.types';
 import { mailObjectKey, safeMailFileName } from './mail.sync';
 
 @Injectable()

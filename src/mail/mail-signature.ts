@@ -1,0 +1,86 @@
+import { MAILBOX } from './mail.types';
+
+export function signatureImageCid(image: string) {
+  return 'lynxtour-' + image + '@lynxtour.cn';
+}
+
+const CONTACTS = [
+  {
+    icon: 'whatsapp',
+    label: 'WhatsApp: +86 132 1168 5553',
+    href: 'https://wa.me/8613211685553',
+  },
+  { icon: 'email', label: 'Email: ' + MAILBOX, href: 'mailto:' + MAILBOX },
+  {
+    icon: 'website',
+    label: 'Website: www.lynxtour.cn',
+    href: 'https://lynxtour.cn/',
+  },
+];
+
+export const SIGNATURE_IMAGES = [
+  'signature',
+  ...CONTACTS.map(({ icon }) => icon),
+];
+
+export function signatureCard(name: string) {
+  return {
+    name,
+    role: 'Travel Consultant',
+    brand: 'Lynxtour',
+    description:
+      'Bespoke Private Tours & Tailor-Made Journeys in Yunnan, China',
+    contacts: CONTACTS,
+    footer:
+      'HANDCRAFTED ITINERARIES · 24/7 CONCIERGE SUPPORT · 100% PRIVATE TOURS',
+  };
+}
+
+export function mailSignature(name: string) {
+  const card = signatureCard(name);
+  return [
+    card.name,
+    card.role + ' · ' + card.brand,
+    card.description,
+    ...card.contacts.map(({ label }) => label),
+    card.footer,
+  ].join('\n');
+}
+
+function escapeHtml(text: string) {
+  return text.replace(
+    /[&<>"']/g,
+    (c) =>
+      ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;',
+      })[c]!,
+  );
+}
+
+export function replyBody(body: string, name: string) {
+  const card = signatureCard(name);
+  const contacts = card.contacts
+    .map(
+      ({ icon, label, href }) =>
+        `<a href="${href}" style="display:inline-block;color:#17120e;text-decoration:none"><img src="cid:${signatureImageCid(icon)}" width="14" height="14" alt="" style="vertical-align:middle;border:0"> ${escapeHtml(label)}</a>`,
+    )
+    .join(' <span style="color:#b09369">·</span> ');
+  const html = `<table role="presentation" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="max-width:100%;background:#fff;color:#17120e;font-family:Georgia,'Times New Roman',serif">
+<tr><td valign="middle" style="padding-right:14px;border-right:2px solid #a47635"><img src="cid:${signatureImageCid('signature')}" alt="Lynx Tour" width="90" style="display:block;width:90px;height:auto"></td>
+<td valign="middle" style="padding-left:16px;overflow-wrap:anywhere">
+<div style="font-size:26px;line-height:1.1"><strong>${escapeHtml(name)}</strong></div>
+<div style="margin-top:4px;font-size:16px">${card.role} &nbsp;·&nbsp; <strong>${card.brand}</strong></div>
+<div style="margin-top:3px;font-size:14px">${escapeHtml(card.description)}</div>
+<div style="margin-top:8px;font:13px/1.5 Arial,sans-serif">${contacts}</div>
+<div style="margin-top:6px;padding-top:5px;border-top:1px solid #decca9;color:#513f2b;font-size:11px">${card.footer}</div>
+</td></tr></table>`;
+  return {
+    bodyText: body + '\n\n' + mailSignature(name),
+    bodyHtml:
+      '<p>' + escapeHtml(body).replace(/\r?\n/g, '<br>') + '</p>' + html,
+  };
+}

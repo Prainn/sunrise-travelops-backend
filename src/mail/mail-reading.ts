@@ -1,3 +1,4 @@
+import { mailSignature, signatureCard } from './mail-signature';
 import type { MailReadingMessage } from './mail.types';
 
 export type StoredReadingMessage = MailReadingMessage & {
@@ -18,7 +19,14 @@ export function orderMailReadingHistory(
 ): MailReadingMessage[] {
   const originals = new Map<string, MailReadingMessage>();
   const messages = rows.map(({ occurredMinute, ...row }) => {
-    const message: MailReadingMessage = { ...row, quotedHistory: [] };
+    const name = row.signature?.split('\n', 1)[0];
+    const message: MailReadingMessage = {
+      ...row,
+      ...(name && mailSignature(name) === row.signature
+        ? { signatureCard: signatureCard(name) }
+        : {}),
+      quotedHistory: [],
+    };
     if (row.state === 'received' || row.state === 'sent') {
       const body = row.authoredBody ?? row.body;
       originals.set(matchKey(row.sender.email, occurredMinute, body), message);

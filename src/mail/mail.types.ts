@@ -67,6 +67,7 @@ export interface MailQuotedTurn {
   body: string;
 }
 export interface MailReadingMessage extends MailMessage {
+  signatureCard?: ReturnType<typeof import('./mail-signature').signatureCard>;
   authoredBody: string | null;
   quotedHistory: MailQuotedTurn[];
 }
@@ -105,27 +106,6 @@ export function requireMail(user: AuthenticatedUser, permission: string) {
     !user.permissions.includes(permission)
   )
     mailFail('AUTH_FORBIDDEN', '无邮件收件箱操作权限', 403);
-}
-export function mailSignature(name: string) {
-  return `Best regards,\n\n${name}\nTravel Consultant\nLynxtour\nWhatsapp: +8613211685553\nEmail: ${MAILBOX}\nWebsite: https://lynxtour.cn/`;
-}
-function escapeHtml(text: string) {
-  return text.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
-        c
-      ]!,
-  );
-}
-export function replyBody(body: string, name: string) {
-  const signature = mailSignature(name);
-  const lines = signature.split('\n');
-  const contact = lines.slice(2, 6).map(escapeHtml).join('<br>');
-  return {
-    bodyText: `${body}\n\n${signature}`,
-    bodyHtml: `<p>${escapeHtml(body).replace(/\r?\n/g, '<br>')}</p><p>Best regards,</p><p><strong>${contact}<br>Email: <a href="mailto:${MAILBOX}">${MAILBOX}</a><br>Website: <a href="https://lynxtour.cn/">https://lynxtour.cn/</a></strong></p>`,
-  };
 }
 export function headerIds(value: string | undefined) {
   if (!value) return [];

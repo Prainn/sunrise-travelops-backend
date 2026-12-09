@@ -40,6 +40,10 @@ export interface ImageProgress {
 export function scrub(s: string) {
   return s
     .replace(
+      /(?:^|\n)[^\n]+\r?\nTravel Consultant\s*·\s*Lynxtour\s+Bespoke Private Tours & Tailor-Made Journeys in Yunnan, China[\s\S]{0,320}?100% PRIVATE TOURS/gi,
+      '',
+    )
+    .replace(
       /(?:^|\n)(?:Best regards,?|Kind regards,?|此致敬礼)[ \t]*\n[\s\S]*$/i,
       '',
     )
