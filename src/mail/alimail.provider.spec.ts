@@ -135,20 +135,26 @@ describe('AliMail mailbox contract', () => {
         },
         body: {
           bodyText:
-            'Two < three\n\nTaylor\nTravel Consultant · Lynxtour\nBespoke Private Tours & Tailor-Made Journeys in Yunnan, China\nWhatsApp: +86 132 1168 5553\nEmail: biz@lynxtour.cn\nWebsite: www.lynxtour.cn\nHANDCRAFTED ITINERARIES · 24/7 CONCIERGE SUPPORT · 100% PRIVATE TOURS',
+            'Two < three\n\nTaylor\nTravel Consultant · Lynxtour\nBespoke Private Tours & Tailor-Made Journeys in Yunnan, China\nWhatsApp: +86 132 1168 5553\nEmail: biz@lynxtour.cn\nWebsite: www.lynxtour.cn\nHANDCRAFTED ITINERARIES · ROUND-THE-CLOCK CONCIERGE SUPPORT · 100% PRIVATE TOURS',
         },
       },
     });
     const message = payloads[0].message as { body: { bodyHtml: string } };
     expect(message.body.bodyHtml).toContain('Two &lt; three');
     expect(message.body.bodyHtml).not.toContain('Best regards');
+    expect(message.body.bodyHtml).toContain(
+      'ROUND-THE-CLOCK CONCIERGE SUPPORT',
+    );
+    expect(message.body.bodyHtml).toContain(
+      '<!--travelops-reply:reply-1--></body>',
+    );
     for (const href of [
       'https://wa.me/8613211685553',
       'mailto:biz@lynxtour.cn',
       'https://lynxtour.cn/',
     ])
       expect(message.body.bodyHtml).toContain('href="' + href + '"');
-    expect(replyBody('Hi', 'A&B').bodyHtml).toContain('A&amp;B');
+    expect(replyBody('Hi', 'A&B', 'reply-1').bodyHtml).toContain('A&amp;B');
     for (const [index, image] of [
       'signature',
       'whatsapp',
