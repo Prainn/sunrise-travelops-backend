@@ -1,3 +1,4 @@
+import { signatureCard } from './mail-signature';
 import {
   BusinessCandidateQuery,
   LinkBusinessDto,
@@ -40,7 +41,6 @@ import {
   mailManager,
   requireMail,
   mailFail,
-  mailSignature,
 } from './mail.types';
 
 const columns = `t.id,t.mailbox,t.subject,t.customer_email AS "customerEmail",coalesce(t.manual_customer_name,t.customer_name) AS "customerName",t.last_at AS "lastAt",
@@ -287,7 +287,7 @@ export class MailService {
           !ledger &&
           (await canCreateLinkedWebsiteLedger(m, user, t.ownerId)),
         signature: englishName?.trim()
-          ? mailSignature(englishName.trim())
+          ? signatureCard(englishName.trim())
           : null,
         canReply: canWrite && user.permissions.includes('mail:message:send'),
         sendBlockedReason: !outboundAvailable

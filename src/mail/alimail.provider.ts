@@ -1,3 +1,10 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  replyBody,
+  SIGNATURE_IMAGES,
+  signatureImageCid,
+} from './mail-signature';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -7,7 +14,6 @@ import {
   MailAddress,
   headerIds,
   readableText,
-  replyBody,
 } from './mail.types';
 
 const ORIGIN = 'https://alimail-cn.aliyuncs.com';
@@ -196,9 +202,12 @@ export class AliMailProvider {
       throw new Error('ALI_MAIL_INCOMPLETE_MESSAGE');
     const attachments =
       (
-        await this.json<{ attachments?: RemoteMail['attachments'] }>(
-          path + '/attachments',
-        )
+        await this.json<{
+          attachments?: (RemoteMail['attachments'][number] & {
+            isInline?: boolean;
+            contentId?: string;
+          })[];
+        }>(path + '/attachments')
       ).attachments ?? [];
     return {
       providerId: id,
@@ -223,7 +232,15 @@ export class AliMailProvider {
       body: readableText(base.body),
       occurredAt,
       isRead: !!base.isRead,
-      attachments,
+      attachments: attachments.filter(
+        (file) =>
+          !(
+            file.isInline &&
+            SIGNATURE_IMAGES.some(
+              (image) => file.contentId === signatureImageCid(image),
+            )
+          ),
+      ),
     };
   }
   async createReply(input: OutgoingMail) {
@@ -269,16 +286,40 @@ export class AliMailProvider {
       );
       throw new Error('ALI_MAIL_DRAFT_MESSAGE_ID_MISMATCH');
     }
+    for (const image of SIGNATURE_IMAGES) {
+      const fileName = 'lynxtour-' + image + '.png';
+      const bytes = await readFile(join(__dirname, 'assets', fileName));
+      await this.upload(
+        input.mailbox,
+        id,
+        fileName,
+        bytes,
+        signatureImageCid(image),
+      );
+    }
     return { id, internetId };
   }
-  async upload(mailbox: string, id: string, name: string, bytes: Buffer) {
+  async upload(
+    mailbox: string,
+    id: string,
+    name: string,
+    bytes: Buffer,
+    contentId?: string,
+  ) {
     const contentType = outboundAttachmentType(name);
     if (!contentType)
       mailFail('VALIDATION_ERROR', '仅支持发送 PDF 和图片附件', 400);
     const { uploadUrl } = await this.json<{ uploadUrl: string }>(
       this.messagePath(mailbox, id) + '/attachments/createUploadSession',
       'POST',
-      { attachment: { name, contentType, isInline: false } },
+      {
+        attachment: {
+          name,
+          contentType,
+          isInline: !!contentId,
+          ...(contentId ? { contentId } : {}),
+        },
+      },
     );
     const url = new URL(uploadUrl, ORIGIN);
     if (url.origin !== ORIGIN || !url.pathname.startsWith('/v2/stream/'))
