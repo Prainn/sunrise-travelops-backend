@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { AliMailProvider } from './alimail.provider';
-import { MAILBOX, replyBody } from './mail.types';
+import { replyBody, signatureImageCid } from './mail-signature';
+import { MAILBOX } from './mail.types';
 
 describe('AliMail mailbox contract', () => {
   const requestUrl = (input: Parameters<typeof fetch>[0]) =>
@@ -34,7 +35,16 @@ describe('AliMail mailbox contract', () => {
           expect(init?.method).toBe('GET');
           if (url.pathname.endsWith('/attachments'))
             response = json({
-              attachments: [{ id: 'inline', name: 'photo.png', size: 10 }],
+              attachments: [
+                { id: 'inline', name: 'photo.png', size: 10, isInline: true },
+                {
+                  id: 'logo',
+                  name: 'lynxtour-signature.png',
+                  size: 10,
+                  isInline: true,
+                  contentId: signatureImageCid('signature'),
+                },
+              ],
             });
           else if (url.searchParams.has('$select')) {
             const key = url.searchParams.get('$select')!;
@@ -68,7 +78,7 @@ describe('AliMail mailbox contract', () => {
   });
   it('sends one original reply with a signed plain and HTML body plus a binary attachment', async () => {
     const payloads: Record<string, unknown>[] = [];
-    let uploaded: Uint8Array | undefined;
+    const uploads: Buffer[] = [];
     const http = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementation((input, init) => {
@@ -77,7 +87,7 @@ describe('AliMail mailbox contract', () => {
         if (url.pathname.endsWith('/token'))
           response = json({ access_token: 'fixture', expires_in: 3600 });
         else if (url.pathname.endsWith('/v2/stream/attachment')) {
-          uploaded = init?.body as Uint8Array;
+          uploads.push(Buffer.from(init?.body as Uint8Array));
           response = json({});
         } else if (init?.method === 'GET')
           response = json({
@@ -113,7 +123,8 @@ describe('AliMail mailbox contract', () => {
     const bytes = Buffer.from('pdf bytes');
     await provider.upload('groups@example.test', remote.id, 'quote.pdf', bytes);
     await provider.send('groups@example.test', remote.id);
-    expect(Buffer.from(uploaded!)).toEqual(bytes);
+    expect(uploads).toHaveLength(5);
+    expect(uploads.at(-1)).toEqual(bytes);
     expect(payloads[0]).toMatchObject({
       message: {
         from: { email: 'groups@example.test' },
@@ -124,23 +135,55 @@ describe('AliMail mailbox contract', () => {
         },
         body: {
           bodyText:
-            'Two < three\n\nBest regards,\n\nTaylor\nTravel Consultant\nLynxtour\nWhatsapp: +8613211685553\nEmail: biz@lynxtour.cn\nWebsite: https://lynxtour.cn/',
+            'Two < three\n\nTaylor\nTravel Consultant · Lynxtour\nBespoke Private Tours & Tailor-Made Journeys in Yunnan, China\nWhatsApp: +86 132 1168 5553\nEmail: biz@lynxtour.cn\nWebsite: www.lynxtour.cn\nHANDCRAFTED ITINERARIES · ROUND-THE-CLOCK CONCIERGE SUPPORT · 100% PRIVATE TOURS',
         },
       },
     });
     const message = payloads[0].message as { body: { bodyHtml: string } };
     expect(message.body.bodyHtml).toContain('Two &lt; three');
-    expect(replyBody('Hi', 'Taylor').bodyHtml).toContain(
-      '<a href="mailto:biz@lynxtour.cn">',
+    expect(message.body.bodyHtml).not.toContain('Best regards');
+    expect(message.body.bodyHtml).toContain(
+      'ROUND-THE-CLOCK CONCIERGE SUPPORT',
     );
-    expect(payloads[1]).toEqual({
+    expect(message.body.bodyHtml).toContain(
+      '<!--travelops-reply:reply-1--></body>',
+    );
+    for (const href of [
+      'https://wa.me/8613211685553',
+      'mailto:biz@lynxtour.cn',
+      'https://lynxtour.cn/',
+    ])
+      expect(message.body.bodyHtml).toContain('href="' + href + '"');
+    expect(replyBody('Hi', 'A&B', 'reply-1').bodyHtml).toContain('A&amp;B');
+    for (const [index, image] of [
+      'signature',
+      'whatsapp',
+      'email',
+      'website',
+    ].entries()) {
+      expect(message.body.bodyHtml).toContain(
+        'src="cid:' + signatureImageCid(image) + '"',
+      );
+      expect(uploads[index].subarray(0, 8).toString('hex')).toBe(
+        '89504e470d0a1a0a',
+      );
+      expect(payloads[index + 1]).toEqual({
+        attachment: {
+          name: 'lynxtour-' + image + '.png',
+          contentType: 'image/png',
+          isInline: true,
+          contentId: signatureImageCid(image),
+        },
+      });
+    }
+    expect(payloads[5]).toEqual({
       attachment: {
         name: 'quote.pdf',
         contentType: 'application/pdf',
         isInline: false,
       },
     });
-    expect(payloads[2]).toEqual({ saveToSentItems: true });
+    expect(payloads[6]).toEqual({ saveToSentItems: true });
     for (const [url] of http.mock.calls) {
       const pathname = requestUrl(url).pathname;
       if (pathname.startsWith('/v2/users/'))
