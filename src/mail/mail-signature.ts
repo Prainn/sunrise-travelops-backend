@@ -32,7 +32,7 @@ export function signatureCard(name: string) {
       'Bespoke Private Tours & Tailor-Made Journeys in Yunnan, China',
     contacts: CONTACTS,
     footer:
-      'HANDCRAFTED ITINERARIES · 24/7 CONCIERGE SUPPORT · 100% PRIVATE TOURS',
+      'HANDCRAFTED ITINERARIES · ROUND-THE-CLOCK CONCIERGE SUPPORT · 100% PRIVATE TOURS',
   };
 }
 
@@ -61,7 +61,7 @@ function escapeHtml(text: string) {
   );
 }
 
-export function replyBody(body: string, name: string) {
+export function replyBody(body: string, name: string, replyId: string) {
   const card = signatureCard(name);
   const contacts = card.contacts
     .map(
@@ -70,7 +70,7 @@ export function replyBody(body: string, name: string) {
     )
     .join(' <span style="color:#b09369">·</span> ');
   const html = `<table role="presentation" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="max-width:100%;background:#fff;color:#17120e;font-family:Georgia,'Times New Roman',serif">
-<tr><td valign="middle" style="padding-right:14px;border-right:2px solid #a47635"><img src="cid:${signatureImageCid('signature')}" alt="Lynx Tour" width="90" style="display:block;width:90px;height:auto"></td>
+<tr><td valign="middle" style="padding-right:14px;border-right:2px solid #a47635"><img src="cid:${signatureImageCid('signature')}" class="lynxtour-signature-logo" alt="Lynx Tour" width="100" style="display:block;width:100px;max-width:none;height:auto"></td>
 <td valign="middle" style="padding-left:16px;overflow-wrap:anywhere">
 <div style="font-size:26px;line-height:1.1"><strong>${escapeHtml(name)}</strong></div>
 <div style="margin-top:4px;font-size:16px">${card.role} &nbsp;·&nbsp; <strong>${card.brand}</strong></div>
@@ -81,6 +81,10 @@ export function replyBody(body: string, name: string) {
   return {
     bodyText: body + '\n\n' + mailSignature(name),
     bodyHtml:
-      '<p>' + escapeHtml(body).replace(/\r?\n/g, '<br>') + '</p>' + html,
+      '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>@media screen and (min-width:640px){.lynxtour-signature-logo{width:90px!important}}</style></head><body><p>' +
+      escapeHtml(body).replace(/\r?\n/g, '<br>') +
+      '</p>' +
+      html +
+      `<!--travelops-reply:${replyId}--></body></html>`,
   };
 }

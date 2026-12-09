@@ -244,8 +244,7 @@ export class AliMailProvider {
     };
   }
   async createReply(input: OutgoingMail) {
-    const body = replyBody(input.body, input.name);
-    body.bodyHtml += '<!--travelops-reply:' + input.id + '-->';
+    const body = replyBody(input.body, input.name, input.id);
     const internetId = input.id + '@lynxtour.cn';
     const references = [...new Set([...input.references, input.parent])]
       .map((x) => '<' + x + '>')
