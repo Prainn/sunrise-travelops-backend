@@ -43,6 +43,7 @@ function message(
     replyTo: [],
     cc: [],
     subject: 'Trip',
+    replyContent: null,
     body,
     signature: null,
     attachments: [],
@@ -79,6 +80,31 @@ describe('quoted email history', () => {
         body: guestText,
       },
     ]);
+  });
+
+  it('shows saved formatting on sent mail and excludes quoted text from formatted runs', () => {
+    const row = message(
+      'sent',
+      'office@example.test',
+      '  Hello  \n' + chain,
+      '2026-12-10 11:01',
+      'sent',
+    );
+    row.sentContent = [
+      { insert: '  Hello  ', attributes: { bold: true } },
+      { insert: '\n', attributes: { list: 'ordered' } },
+      { insert: chain + '\n' },
+    ];
+    const [result] = orderMailReadingHistory([row]);
+    expect(result?.replyContent).toEqual([
+      { insert: 'Hello', attributes: { bold: true } },
+      { insert: '\n', attributes: { list: 'ordered' } },
+    ]);
+    expect(result).not.toHaveProperty('sentContent');
+    row.authoredBody = null;
+    expect(orderMailReadingHistory([row])[0]?.replyContent).toEqual(
+      row.sentContent,
+    );
   });
 
   it('handles a wrapped attribution and nested quote marks', () => {

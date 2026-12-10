@@ -1,7 +1,11 @@
+import { Type } from 'class-transformer';
+import { ReplyTextRun } from './mail-format';
 import { OmitType } from '@nestjs/swagger';
 import { CustomerNotesDto } from '../whatsapp/whatsapp.dto';
 import {
   IsArray,
+  IsObject,
+  ValidateNested,
   IsEmail,
   IsUUID,
   IsIn,
@@ -34,6 +38,12 @@ export class SaveMailDraftDto extends MailVersionDto {
   @IsArray() @IsEmail({}, { each: true }) cc: string[];
   @IsString() @MaxLength(998) @Matches(/^[^\r\n]*$/) subject: string;
   @IsString() @MaxLength(100000) body: string;
+  @IsOptional()
+  @IsArray()
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => ReplyTextRun)
+  replyContent?: ReplyTextRun[] | null;
 }
 
 export class MailCustomerNotesDto extends OmitType(CustomerNotesDto, [
