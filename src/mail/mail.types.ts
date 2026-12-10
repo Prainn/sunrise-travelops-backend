@@ -24,6 +24,7 @@ export interface MailThread {
   inquiryId: string | null;
   sourceMessageId: string | null;
   assignmentLocked: boolean;
+  archived: boolean;
   version: number;
   lastAt: Date;
   unreadCount: number;
