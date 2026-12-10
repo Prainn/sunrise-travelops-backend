@@ -3,6 +3,7 @@ import type { MailReadingMessage } from './mail.types';
 
 export type StoredReadingMessage = MailReadingMessage & {
   occurredMinute: string;
+  sentContent?: MailReadingMessage['replyContent'];
 };
 
 function matchKey(sender: string, sentAt: string, body: string) {
@@ -14,14 +15,49 @@ function matchKey(sender: string, sentAt: string, body: string) {
   ]);
 }
 
+// Saved editor runs include quoted history. Only expose runs for the visible reply.
+function visibleReplyContent(
+  content: MailReadingMessage['replyContent'],
+  authoredBody: string | null,
+) {
+  if (!content || authoredBody == null) return content;
+  if (!authoredBody) return null;
+  const raw = content.map((run) => run.insert).join('');
+  const trimmed = raw.trimStart();
+  if (!trimmed.startsWith(authoredBody)) return null;
+  const start = raw.length - trimmed.length;
+  const end = start + authoredBody.length;
+  const newline = raw.indexOf('\n', end);
+  const visible: NonNullable<typeof content> = [];
+  let offset = 0;
+  for (const run of content) {
+    const next = offset + run.insert.length;
+    if (offset < end && next > start) {
+      visible.push({
+        ...run,
+        insert: run.insert.slice(Math.max(0, start - offset), end - offset),
+      });
+    }
+    if (newline >= offset && newline < next) {
+      visible.push({ ...run, insert: '\n' });
+      return visible;
+    }
+    offset = next;
+  }
+  return null;
+}
+
 export function orderMailReadingHistory(
   rows: StoredReadingMessage[],
 ): MailReadingMessage[] {
   const originals = new Map<string, MailReadingMessage>();
-  const messages = rows.map(({ occurredMinute, ...row }) => {
+  const messages = rows.map(({ occurredMinute, sentContent, ...row }) => {
     const name = row.signature?.split('\n', 1)[0];
     const message: MailReadingMessage = {
       ...row,
+      replyContent: sentContent
+        ? visibleReplyContent(sentContent, row.authoredBody)
+        : row.replyContent,
       ...(name && mailSignature(name) === row.signature
         ? { signatureCard: signatureCard(name) }
         : {}),

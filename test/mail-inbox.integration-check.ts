@@ -630,12 +630,36 @@ async function main() {
       body: 'Quote ready\nOn 5 Nov 2026, at 19:06, Guest <first@example.test> wrote:\nEarlier request',
       version: draft.version,
     };
+    const replyContent = [
+      { insert: 'Quote ready', attributes: { bold: true } },
+      { insert: draftInput.body.slice(11) + '\n' },
+    ];
+    for (const invalid of [
+      [{ insert: 'different text\n' }],
+      [
+        {
+          insert: draftInput.body + '\n',
+          attributes: { color: 'red;display:none' },
+        },
+      ],
+    ]) {
+      await h.call(
+        alice,
+        'PUT',
+        draftPath,
+        { ...draftInput, replyContent: invalid },
+        400,
+        'VALIDATION_ERROR',
+      );
+    }
     draft = await h.call<MailMessage>(alice, 'PUT', draftPath, {
+      replyContent,
       ...draftInput,
       to: [...draftInput.to, MAILBOX.toUpperCase()],
     });
     await h.call(alice, 'PUT', draftPath, draftInput, 409, 'CONFLICT');
     assert.equal((await open()).body, draftInput.body);
+    assert.deepEqual((await open()).replyContent, replyContent);
     const png = await sharp({
       create: { width: 2, height: 2, channels: 3, background: 'red' },
     })
@@ -702,6 +726,10 @@ async function main() {
     assert.equal(sendCalls, 1);
     const delivered = (await detail()).messages.find((m) => m.id === draft.id)!;
     assert.equal(delivered.authoredBody, 'Quote ready');
+    assert.deepEqual(delivered.replyContent, [
+      replyContent[0],
+      { insert: '\n' },
+    ]);
     assert.equal(delivered.quotedHistory[0].body, 'Earlier request');
     await h.call(
       alice,
@@ -711,6 +739,7 @@ async function main() {
       409,
       'CONFLICT',
     );
+    assert.deepEqual(drafts[0].replyContent, replyContent);
     assert.equal(drafts[0].name, 'Alice');
     assert.equal(drafts[0].parent, b.internetId);
     assert.deepEqual(delivered.refs, [a.internetId, b.internetId]);
