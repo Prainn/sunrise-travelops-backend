@@ -1,4 +1,4 @@
-FROM node:24.23.0-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS dependencies
+FROM node:24.24.0-alpine@sha256:f20c179292581ef2924be1cd1ccbde34a37d485fe5fa4abeca0cb703c3b20b53 AS dependencies
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -30,7 +30,7 @@ RUN case "$SUNRISE_BUILD_CHECKS" in \
     esac && \
     if [ -f ops/whatsapp-backfill/main.cjs ]; then node ops/whatsapp-backfill/build.cjs; fi
 
-FROM node:24.23.0-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS runtime
+FROM node:24.24.0-alpine@sha256:f20c179292581ef2924be1cd1ccbde34a37d485fe5fa4abeca0cb703c3b20b53 AS runtime
 # Fetch the same signed Alpine branch from a mirror reachable by the ECS builder.
 RUN sed 's#https://dl-cdn.alpinelinux.org/alpine#https://mirrors.aliyun.com/alpine#g' /etc/apk/repositories > /tmp/ocr-repositories && \
     apk --repositories-file /tmp/ocr-repositories add --no-cache tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-chi_sim && \
