@@ -29,6 +29,7 @@ import {
   DeleteLocalMailDto,
   MailCustomerNotesDto,
   MailListQuery,
+  SetMailArchiveDto,
 } from './mail.dto';
 import { orderMailReadingHistory, StoredReadingMessage } from './mail-reading';
 import { AliMailProvider } from './alimail.provider';
@@ -45,7 +46,7 @@ import {
 
 const columns = `t.id,t.mailbox,t.subject,t.customer_email AS "customerEmail",coalesce(t.manual_customer_name,t.customer_name) AS "customerName",t.last_at AS "lastAt",
  t.owner_id AS "ownerId",u.nickname AS "ownerName",t.inquiry_id AS "inquiryId",(SELECT s.id FROM mail_messages s WHERE s.id=t.source_message_id AND s.deleted_at IS NULL) AS "sourceMessageId",
- t.assignment_locked AS "assignmentLocked",t.version,(SELECT count(*)::int FROM mail_messages m WHERE m.thread_id=t.id AND m.direction='inbound' AND m.deleted_at IS NULL AND NOT m.is_read) AS "unreadCount"`;
+ t.archived,t.assignment_locked AS "assignmentLocked",t.version,(SELECT count(*)::int FROM mail_messages m WHERE m.thread_id=t.id AND m.direction='inbound' AND m.deleted_at IS NULL AND NOT m.is_read) AS "unreadCount"`;
 const threadFrom = 'FROM mail_threads t LEFT JOIN users u ON u.id=t.owner_id';
 export const messageColumns = `m.id,m.thread_id AS "threadId",m.direction,m.state,m.subject,m.sender,m.recipients,m.cc,m.reply_to AS "replyTo",
  CASE WHEN m.authored_body IS NOT NULL AND EXISTS(
@@ -140,6 +141,9 @@ export class MailService {
   async list(query: MailListQuery, user: AuthenticatedUser) {
     const params: unknown[] = [];
     const filters = [this.scope(user, params)];
+    filters.push(
+      't.archived=$' + params.push(query.archiveStatus === 'archived'),
+    );
     if (query.mailbox) filters.push('t.mailbox=$' + params.push(query.mailbox));
     if (query.view && query.view !== 'mine' && !mailManager(user))
       mailFail('AUTH_FORBIDDEN', '只有主管可查看此视图', 403);
@@ -166,6 +170,26 @@ export class MailService {
       [...params, query.pageSize, (query.page - 1) * query.pageSize],
     );
     return { list, total, page: query.page, pageSize: query.pageSize };
+  }
+  async setArchived(
+    id: string,
+    input: SetMailArchiveDto,
+    user: AuthenticatedUser,
+  ) {
+    return this.db.transaction(async (manager) => {
+      const thread = await this.thread(id, user, manager, true);
+      this.writable(thread, user, 'mail:thread:update');
+      mailVersion(thread.version, input.version);
+      if (thread.archived === input.archived)
+        return { id, archived: thread.archived, version: thread.version };
+      const [updated] = await manager.query<
+        { id: string; archived: boolean; version: number }[]
+      >(
+        'WITH changed AS (UPDATE mail_threads SET archived=$2,version=version+1 WHERE id=$1 RETURNING id,archived,version) SELECT * FROM changed',
+        [id, input.archived],
+      );
+      return updated;
+    });
   }
   async deleteMessage(
     id: string,
@@ -282,6 +306,7 @@ export class MailService {
         assignments,
         ledger: ledger ?? null,
         ...linkActions('mail', t, user, !!ledger),
+        canArchive: canWrite && user.permissions.includes('mail:thread:update'),
         canUpdateCustomer:
           canWrite && user.permissions.includes('mail:thread:update'),
         canCreateLedger:
