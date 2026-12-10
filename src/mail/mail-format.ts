@@ -66,27 +66,41 @@ function inlineText(value: string, style: ReplyAttributes) {
 export function renderReplyContent(content: ReplyTextRun[]) {
   const blocks: string[] = [];
   let line = '';
-  let list = '';
+  let inList = false;
+  let number = 0;
   for (const { insert, attributes } of content) {
     const style = attributes ?? {};
     const parts = insert.split('\n');
     for (const [index, part] of parts.entries()) {
       if (index > 0) {
-        const next =
-          style.list === 'ordered' ? 'ol' : style.list === 'bullet' ? 'ul' : '';
-        if (list !== next) {
-          if (list) blocks.push('</' + list + '>');
-          if (next)
-            blocks.push('<' + next + ' style="margin:0;padding-left:1.5em">');
-          list = next;
+        if (style.list) {
+          // Quill aligns item text 3em (42px) from the body edge at 14px.
+          // A fixed marker column also keeps wrapped lines aligned in Outlook.
+          if (!inList) {
+            blocks.push(
+              '<table role="list" width="100%" cellpadding="0" cellspacing="0" border="0" style="table-layout:fixed;border-collapse:collapse;font:14px/21px Arial,sans-serif">',
+            );
+            inList = true;
+          }
+          const marker = style.list === 'ordered' ? ++number + '.' : '•';
+          blocks.push(
+            '<tr role="listitem"><td width="42" align="right" valign="top" style="width:42px;white-space:nowrap">' +
+              marker +
+              '&nbsp;</td><td valign="top" style="white-space:pre-wrap;overflow-wrap:anywhere">' +
+              (line || '<br>') +
+              '</td></tr>',
+          );
+        } else {
+          if (inList) blocks.push('</table>');
+          inList = false;
+          number = 0;
+          blocks.push('<div>' + (line || '<br>') + '</div>');
         }
-        const tag = list ? 'li' : 'div';
-        blocks.push('<' + tag + '>' + (line || '<br>') + '</' + tag + '>');
         line = '';
       }
       if (part) line += inlineText(part, style);
     }
   }
-  if (list) blocks.push('</' + list + '>');
+  if (inList) blocks.push('</table>');
   return blocks.join('');
 }
