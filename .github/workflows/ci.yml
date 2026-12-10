@@ -94,7 +94,7 @@ jobs:
         env:
           KEY: ${{ secrets.ISOLATED_CI_SSH_KEY }}
           HOST_KEY: ${{ vars.ISOLATED_CI_HOST_KEY }}
-          SHA: ${{ github.sha }}
+          REQUEST: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('main {0}', github.sha) || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -105,7 +105,7 @@ jobs:
           unset KEY
           ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
-            -o UserKnownHostsFile="$temp/hosts" -i "$temp/key" sunrise-ci-check@ops-dev.sunrisevacation.cn "$SHA"
+            -o UserKnownHostsFile="$temp/hosts" -i "$temp/key" sunrise-ci-check@ops-dev.sunrisevacation.cn "$REQUEST"
       - name: Await the isolated check for this exact fork merge commit
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         env:
