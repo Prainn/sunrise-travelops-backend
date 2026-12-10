@@ -13,23 +13,29 @@ describe('AliMail mailbox contract', () => {
     ALIMAIL_CLIENT_SECRET: 'fixture',
   });
   afterEach(() => jest.restoreAllMocks());
-  it('aligns mixed list items in one fixed column and resumes numbering across bullets', () => {
+  it('keeps numbers flush left, matches their opening text weight and resumes across bullets', () => {
     const body = replyBody('', 'Taylor', 'id', [
-      { insert: 'First' },
+      { insert: ' ' },
+      { insert: 'First', attributes: { bold: true } },
+      { insert: ' explanation' },
       { insert: '\n', attributes: { list: 'ordered' } },
-      { insert: 'Bullet' },
+      { insert: 'Bullet', attributes: { bold: true } },
       { insert: '\n', attributes: { list: 'bullet' } },
       { insert: 'Second' },
+      { insert: ' bold suffix', attributes: { bold: true } },
       { insert: '\n', attributes: { list: 'ordered' } },
       { insert: 'Paragraph\nNew list' },
       { insert: '\n', attributes: { list: 'ordered' } },
     ]).bodyHtml;
-    expect(body.match(/<table role="list"/g)).toHaveLength(2);
-    expect(body.match(/<td width="42"/g)).toHaveLength(4);
+    expect(body.match(/<div role="list">/g)).toHaveLength(2);
+    expect(body.match(/<td width="1" align="left"/g)).toHaveLength(3);
+    expect(body.match(/<td width="28" align="right"/g)).toHaveLength(1);
     expect(
-      Array.from(body.matchAll(/>([•\d.]+)&nbsp;<\/td>/g), (m) => m[1]),
-    ).toEqual(['1.', '•', '2.', '1.']);
-    expect(body).toContain('</table><div>Paragraph</div><table role="list"');
+      Array.from(
+        body.matchAll(/white-space:nowrap">(.+?)&nbsp;<\/td>/g),
+        (m) => m[1],
+      ),
+    ).toEqual(['<strong>1.</strong>', '•', '2.', '1.']);
   });
 
   it('reads individual optional projections and inline attachments without marking the inbox read', async () => {
