@@ -367,6 +367,88 @@ async function main() {
       403,
       'AUTH_FORBIDDEN',
     );
+    const archiveTarget = list.list.find((row) => row.id !== thread.id)!;
+    assert.equal(archiveTarget.archived, false);
+    assert.equal((await detail()).archived, false);
+    const archivePath = '/mail/threads/' + archiveTarget.id + '/archive';
+    const setArchive = (archived: boolean, version: number) =>
+      h.call<{ id: string; archived: boolean; version: number }>(
+        mgr,
+        'PUT',
+        archivePath,
+        { archived, version },
+      );
+    const version = archiveTarget.version;
+    const beforeArchive = await unread(mgr);
+    const archived = await setArchive(true, version);
+    assert.deepEqual(archived, {
+      id: archiveTarget.id,
+      archived: true,
+      version: version + 1,
+    });
+    assert.deepEqual(await setArchive(true, archived.version), archived);
+    await h.call(
+      mgr,
+      'PUT',
+      archivePath,
+      { archived: false, version },
+      409,
+      'CONFLICT',
+    );
+    await h.call(
+      bob,
+      'PUT',
+      archivePath,
+      { archived: false, version: archived.version },
+      404,
+      'NOT_FOUND',
+    );
+    await h.call(
+      mgr,
+      'PUT',
+      archivePath,
+      { archived: 'false', version: archived.version },
+      400,
+      'VALIDATION_ERROR',
+    );
+    await h.call(
+      mgr,
+      'GET',
+      '/mail/threads?archiveStatus=unknown',
+      undefined,
+      400,
+      'VALIDATION_ERROR',
+    );
+    const filtered = await h.call<{ list: MailThread[]; total: number }>(
+      mgr,
+      'GET',
+      '/mail/threads?archiveStatus=archived&view=unassigned&pageSize=1&mailbox=' +
+        MAILBOX,
+    );
+    assert.equal(filtered.total, 1);
+    assert.equal(filtered.list[0].id, archiveTarget.id);
+    assert.equal(filtered.list[0].archived, true);
+    const activePage = () =>
+      h.call<{ list: MailThread[]; total: number }>(
+        mgr,
+        'GET',
+        '/mail/threads',
+      );
+    assert(
+      !(await activePage()).list.some((row) => row.id === archiveTarget.id),
+    );
+    assert.deepEqual(await unread(mgr), beforeArchive);
+    const archivedDetail = await h.call<MailThread & { canArchive: boolean }>(
+      mgr,
+      'GET',
+      '/mail/threads/' + archiveTarget.id,
+    );
+    assert.equal(archivedDetail.archived, true);
+    assert.equal(archivedDetail.canArchive, true);
+    await setArchive(false, archived.version);
+    assert(
+      (await activePage()).list.some((row) => row.id === archiveTarget.id),
+    );
     const managerDetail = await detail();
     assert.equal(managerDetail.canAssign, false);
     assert.equal(managerDetail.assignmentBlockedReason, 'permission');

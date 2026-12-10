@@ -26,6 +26,7 @@ const whatsappCommands: Record<string, string> = {
 };
 const mailCommands: Record<string, string> = {
   assign: '分配邮件会话',
+  archive: '变更邮件归档状态',
   saveCustomerNotes: '保存客户备注',
   open: '打开回复草稿',
   save: '保存回复草稿',

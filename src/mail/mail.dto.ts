@@ -4,6 +4,7 @@ import { OmitType } from '@nestjs/swagger';
 import { CustomerNotesDto } from '../whatsapp/whatsapp.dto';
 import {
   IsArray,
+  IsBoolean,
   IsObject,
   ValidateNested,
   IsEmail,
@@ -19,6 +20,8 @@ import {
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 
 export class MailListQuery extends PaginationQueryDto {
+  @IsOptional() @IsIn(['unarchived', 'archived']) archiveStatus?:
+    'unarchived' | 'archived';
   @IsOptional() @IsEmail() @MaxLength(254) mailbox?: string;
   @IsOptional() @IsIn(['all', 'unassigned', 'mine']) view?:
     'all' | 'unassigned' | 'mine';
@@ -29,6 +32,9 @@ export class ReadMailDto {
 }
 export class MailVersionDto {
   @IsInt() @Min(1) version: number;
+}
+export class SetMailArchiveDto extends MailVersionDto {
+  @IsBoolean() archived: boolean;
 }
 export class DeleteLocalMailDto extends MailVersionDto {
   @IsOptional() @IsInt() @Min(1) quotePosition?: number;

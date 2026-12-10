@@ -37,6 +37,7 @@ import {
   MailListQuery,
   MailVersionDto,
   SaveMailDraftDto,
+  SetMailArchiveDto,
   ReadMailDto,
 } from './mail.dto';
 import { MailService } from './mail.service';
@@ -106,6 +107,15 @@ export class MailController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.mail.detail(id, user);
+  }
+  @Put('threads/:id/archive')
+  @Permissions('mail:thread:update')
+  archive(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: SetMailArchiveDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.mail.setArchived(id, input, user);
   }
   @Post('threads/:id/read')
   @Permissions('mail:thread:list')
