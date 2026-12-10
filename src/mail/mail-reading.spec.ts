@@ -43,6 +43,7 @@ function message(
     replyTo: [],
     cc: [],
     subject: 'Trip',
+    replyContent: null,
     body,
     signature: null,
     attachments: [],

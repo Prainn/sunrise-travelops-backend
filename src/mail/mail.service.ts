@@ -52,6 +52,7 @@ export const messageColumns = `m.id,m.thread_id AS "threadId",m.direction,m.stat
    SELECT 1 FROM mail_message_quotes q JOIN mail_hidden_quotes h ON h.thread_id=m.thread_id
      AND h.fingerprint=mail_quote_fingerprint(q.sender,q.sent_at_text,q.body) WHERE q.message_id=m.id)
       AND m.state IN ('received','sent') THEN m.authored_body ELSE m.body END AS body,m.occurred_at AS "occurredAt",
+ CASE WHEN m.state IN ('draft','failed') THEN m.reply_content END AS "replyContent",
  m.actor_id AS "actorId",m.original_id AS "originalId",m.signature,m.version,m.is_read AS "isRead",m.internet_id AS "internetId",m.refs,
  coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'fileName',a.file_name,'sizeBytes',a.size_bytes,'available',a.object_key IS NOT NULL) ORDER BY a.file_name,a.id)
  FROM mail_attachments a WHERE a.message_id=m.id AND a.removed_at IS NULL),'[]') AS attachments`;

@@ -1,3 +1,8 @@
+import {
+  escapeHtml,
+  renderReplyContent,
+  type ReplyTextRun,
+} from './mail-format';
 import { MAILBOX } from './mail.types';
 
 export function signatureImageCid(image: string) {
@@ -47,21 +52,12 @@ export function mailSignature(name: string) {
   ].join('\n');
 }
 
-function escapeHtml(text: string) {
-  return text.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;',
-      })[c]!,
-  );
-}
-
-export function replyBody(body: string, name: string, replyId: string) {
+export function replyBody(
+  body: string,
+  name: string,
+  replyId: string,
+  content?: ReplyTextRun[] | null,
+) {
   const card = signatureCard(name);
   const contacts = card.contacts
     .map(
@@ -81,9 +77,12 @@ export function replyBody(body: string, name: string, replyId: string) {
   return {
     bodyText: body + '\n\n' + mailSignature(name),
     bodyHtml:
-      '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>@media screen and (min-width:640px){.lynxtour-signature-logo{width:90px!important}}</style></head><body><p>' +
-      escapeHtml(body).replace(/\r?\n/g, '<br>') +
-      '</p>' +
+      '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>@media screen and (min-width:640px){.lynxtour-signature-logo{width:90px!important}}</style></head><body>' +
+      '<div style="margin-bottom:12px;font:14px/1.5 Arial,sans-serif;color:#111111;white-space:pre-wrap">' +
+      renderReplyContent(
+        content ?? [{ insert: body.replace(/\r\n/g, '\n') + '\n' }],
+      ) +
+      '</div>' +
       html +
       `<!--travelops-reply:${replyId}--></body></html>`,
   };

@@ -35,6 +35,7 @@ export interface MailFile {
   available: boolean;
 }
 export interface MailMessage {
+  replyContent: import('./mail-format').ReplyTextRun[] | null;
   id: string;
   threadId: string;
   direction: 'inbound' | 'outbound';
