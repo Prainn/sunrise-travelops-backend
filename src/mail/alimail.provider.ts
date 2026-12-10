@@ -55,6 +55,7 @@ export interface RemoteMail {
   attachments: { id: string; name: string; size: number }[];
 }
 export interface OutgoingMail {
+  replyContent?: import('./mail-format').ReplyTextRun[] | null;
   mailbox: string;
   id: string;
   parent: string;
@@ -244,7 +245,12 @@ export class AliMailProvider {
     };
   }
   async createReply(input: OutgoingMail) {
-    const body = replyBody(input.body, input.name, input.id);
+    const body = replyBody(
+      input.body,
+      input.name,
+      input.id,
+      input.replyContent,
+    );
     const internetId = input.id + '@lynxtour.cn';
     const references = [...new Set([...input.references, input.parent])]
       .map((x) => '<' + x + '>')

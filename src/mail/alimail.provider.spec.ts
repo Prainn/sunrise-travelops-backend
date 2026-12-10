@@ -118,6 +118,20 @@ describe('AliMail mailbox contract', () => {
       to: [{ email: 'customer@example.test' }],
       cc: [],
       body: 'Two < three',
+      replyContent: [
+        {
+          insert: 'Two < three',
+          attributes: {
+            bold: true,
+            italic: true,
+            underline: true,
+            strike: true,
+            color: '#223344',
+            background: '#ffff00',
+          },
+        },
+        { insert: '\n', attributes: { list: 'ordered' } },
+      ],
     });
     expect(remote.internetId).toBe('reply-1@lynxtour.cn');
     const bytes = Buffer.from('pdf bytes');
@@ -140,7 +154,19 @@ describe('AliMail mailbox contract', () => {
       },
     });
     const message = payloads[0].message as { body: { bodyHtml: string } };
-    expect(message.body.bodyHtml).toContain('Two &lt; three');
+    expect(message.body.bodyHtml).toContain(
+      '<ol style="margin:0;padding-left:1.5em"><li><span style="color:#223344;background-color:#ffff00"><s><u><em><strong>Two &lt; three</strong></em></u></s></span></li></ol>',
+    );
+    expect(
+      message.body.bodyHtml.match(/<table role="presentation"/g),
+    ).toHaveLength(1);
+    expect(
+      replyBody('one\ntwo', 'Taylor', 'id', [
+        { insert: 'one' },
+        { insert: '\n', attributes: { list: 'bullet' } },
+        { insert: 'two\n' },
+      ]).bodyHtml,
+    ).toContain('<li>one</li></ul><div>two</div>');
     expect(message.body.bodyHtml).not.toContain('Best regards');
     expect(message.body.bodyHtml).toContain(
       'ROUND-THE-CLOCK CONCIERGE SUPPORT',

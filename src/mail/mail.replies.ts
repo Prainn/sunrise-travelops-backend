@@ -1,3 +1,4 @@
+import { validateReplyContent } from './mail-format';
 import { mailSignature } from './mail-signature';
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -125,11 +126,13 @@ export class MailReplies {
     return this.db.transaction(async (m) => {
       const draft = await this.reply(m, thread, id, user, true);
       this.editable(draft, input.version);
+      if (input.replyContent)
+        validateReplyContent(input.body, input.replyContent);
       const { authoredBody, quotes } = splitMailBody(input.body);
       const addresses = (items: string[]) =>
         JSON.stringify(items.map((email) => ({ email })));
       await m.query(
-        `UPDATE mail_messages SET state='draft',body=$2,subject=$3,recipients=$4,cc=$5,authored_body=$6,version=version+1,updated_at=now() WHERE id=$1`,
+        `UPDATE mail_messages SET state='draft',body=$2,subject=$3,recipients=$4,cc=$5,authored_body=$6,reply_content=$7,version=version+1,updated_at=now() WHERE id=$1`,
         [
           id,
           input.body,
@@ -137,6 +140,7 @@ export class MailReplies {
           addresses(input.to),
           addresses(input.cc),
           authoredBody,
+          input.replyContent ? JSON.stringify(input.replyContent) : null,
         ],
       );
       await m.query('DELETE FROM mail_message_quotes WHERE message_id=$1', [
@@ -319,6 +323,7 @@ export class MailReplies {
         to: job.draft.recipients,
         cc: job.draft.cc,
         body: job.draft.body,
+        replyContent: job.draft.replyContent,
       });
       for (const file of job.draft.attachments) {
         const [row] = await this.db.query<{ key: string }[]>(
