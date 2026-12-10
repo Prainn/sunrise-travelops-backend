@@ -13,6 +13,25 @@ describe('AliMail mailbox contract', () => {
     ALIMAIL_CLIENT_SECRET: 'fixture',
   });
   afterEach(() => jest.restoreAllMocks());
+  it('aligns mixed list items in one fixed column and resumes numbering across bullets', () => {
+    const body = replyBody('', 'Taylor', 'id', [
+      { insert: 'First' },
+      { insert: '\n', attributes: { list: 'ordered' } },
+      { insert: 'Bullet' },
+      { insert: '\n', attributes: { list: 'bullet' } },
+      { insert: 'Second' },
+      { insert: '\n', attributes: { list: 'ordered' } },
+      { insert: 'Paragraph\nNew list' },
+      { insert: '\n', attributes: { list: 'ordered' } },
+    ]).bodyHtml;
+    expect(body.match(/<table role="list"/g)).toHaveLength(2);
+    expect(body.match(/<td width="42"/g)).toHaveLength(4);
+    expect(
+      Array.from(body.matchAll(/>([•\d.]+)&nbsp;<\/td>/g), (m) => m[1]),
+    ).toEqual(['1.', '•', '2.', '1.']);
+    expect(body).toContain('</table><div>Paragraph</div><table role="list"');
+  });
+
   it('reads individual optional projections and inline attachments without marking the inbox read', async () => {
     const selected: string[] = [];
     const full: Record<string, unknown> = {
@@ -155,18 +174,11 @@ describe('AliMail mailbox contract', () => {
     });
     const message = payloads[0].message as { body: { bodyHtml: string } };
     expect(message.body.bodyHtml).toContain(
-      '<ol style="margin:0;padding-left:1.5em"><li><span style="color:#223344;background-color:#ffff00"><s><u><em><strong>Two &lt; three</strong></em></u></s></span></li></ol>',
+      '<span style="color:#223344;background-color:#ffff00"><s><u><em><strong>Two &lt; three</strong></em></u></s></span></td></tr></table>',
     );
     expect(
       message.body.bodyHtml.match(/<table role="presentation"/g),
     ).toHaveLength(1);
-    expect(
-      replyBody('one\ntwo', 'Taylor', 'id', [
-        { insert: 'one' },
-        { insert: '\n', attributes: { list: 'bullet' } },
-        { insert: 'two\n' },
-      ]).bodyHtml,
-    ).toContain('<li>one</li></ul><div>two</div>');
     expect(message.body.bodyHtml).not.toContain('Best regards');
     expect(message.body.bodyHtml).toContain(
       'ROUND-THE-CLOCK CONCIERGE SUPPORT',
