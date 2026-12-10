@@ -66,6 +66,7 @@ function inlineText(value: string, style: ReplyAttributes) {
 export function renderReplyContent(content: ReplyTextRun[]) {
   const blocks: string[] = [];
   let line = '';
+  let firstTextBold: boolean | undefined;
   let inList = false;
   let number = 0;
   for (const { insert, attributes } of content) {
@@ -74,33 +75,41 @@ export function renderReplyContent(content: ReplyTextRun[]) {
     for (const [index, part] of parts.entries()) {
       if (index > 0) {
         if (style.list) {
-          // Quill aligns item text 3em (42px) from the body edge at 14px.
-          // A fixed marker column also keeps wrapped lines aligned in Outlook.
           if (!inList) {
-            blocks.push(
-              '<table role="list" width="100%" cellpadding="0" cellspacing="0" border="0" style="table-layout:fixed;border-collapse:collapse;font:14px/21px Arial,sans-serif">',
-            );
+            blocks.push('<div role="list">');
             inList = true;
           }
-          const marker = style.list === 'ordered' ? ++number + '.' : '•';
+          const ordered = style.list === 'ordered';
+          const label = ordered ? ++number + '.' : '•';
+          const marker =
+            ordered && firstTextBold ? '<strong>' + label + '</strong>' : label;
+          const width = ordered ? 1 : 28;
+          const align = ordered ? 'left' : 'right';
+          const layout = ordered ? 'auto' : 'fixed';
           blocks.push(
-            '<tr role="listitem"><td width="42" align="right" valign="top" style="width:42px;white-space:nowrap">' +
-              marker +
-              '&nbsp;</td><td valign="top" style="white-space:pre-wrap;overflow-wrap:anywhere">' +
+            '<table role="listitem" width="100%" cellpadding="0" cellspacing="0" border="0" ' +
+              `style="margin:0;mso-table-lspace:0pt;mso-table-rspace:0pt;table-layout:${layout};border-collapse:collapse;font:14px/21px Arial,sans-serif"><tr>` +
+              `<td width="${width}" align="${align}" valign="top" nowrap style="padding:0;width:${width}px;white-space:nowrap">` +
+              `${marker}&nbsp;</td><td valign="top" style="padding:0;white-space:pre-wrap;overflow-wrap:anywhere">` +
               (line || '<br>') +
-              '</td></tr>',
+              '</td></tr></table>',
           );
         } else {
-          if (inList) blocks.push('</table>');
+          if (inList) blocks.push('</div>');
           inList = false;
           number = 0;
           blocks.push('<div>' + (line || '<br>') + '</div>');
         }
         line = '';
+        firstTextBold = undefined;
       }
-      if (part) line += inlineText(part, style);
+      if (part) {
+        if (firstTextBold === undefined && part.trim())
+          firstTextBold = Boolean(style.bold);
+        line += inlineText(part, style);
+      }
     }
   }
-  if (inList) blocks.push('</table>');
+  if (inList) blocks.push('</div>');
   return blocks.join('');
 }
