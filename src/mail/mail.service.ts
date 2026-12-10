@@ -235,7 +235,8 @@ export class MailService {
       const { outboundEnabled, outboundAvailable } =
         await this.runtime.state(m);
       const messages = await m.query<StoredReadingMessage[]>(
-        `SELECT ${messageColumns}, CASE WHEN m.state IN ('received','sent') THEN m.authored_body END AS "authoredBody",
+        `SELECT ${messageColumns}, CASE WHEN m.state='sent' THEN m.reply_content END AS "sentContent",
+          CASE WHEN m.state IN ('received','sent') THEN m.authored_body END AS "authoredBody",
           to_char(m.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS "occurredMinute",
           coalesce((SELECT jsonb_agg(jsonb_build_object('sourceMessageId',q.message_id,'position',q.position,
             'sender',q.sender,'sentAt',q.sent_at_text,'to',q.recipient_text,'cc',q.cc_text,'subject',q.subject,'body',q.body)

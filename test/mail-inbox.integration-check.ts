@@ -726,6 +726,10 @@ async function main() {
     assert.equal(sendCalls, 1);
     const delivered = (await detail()).messages.find((m) => m.id === draft.id)!;
     assert.equal(delivered.authoredBody, 'Quote ready');
+    assert.deepEqual(delivered.replyContent, [
+      replyContent[0],
+      { insert: '\n' },
+    ]);
     assert.equal(delivered.quotedHistory[0].body, 'Earlier request');
     await h.call(
       alice,
