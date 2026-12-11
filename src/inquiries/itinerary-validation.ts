@@ -14,11 +14,12 @@ import { TransportEntity } from '../resources/transports/transport.entity';
 import { GuideEntity } from '../resources/guides/guide.entity';
 import { RestaurantEntity } from '../resources/restaurants/restaurant.entity';
 import { AttractionEntity } from '../resources/attractions/attraction.entity';
+import type { QuoteHotelTier } from './itinerary.types';
 import { ItineraryInput } from './inquiry.dto';
 import { divideMoney, multiplyMoney, roundMoney } from './money';
 import { randomUUID } from 'node:crypto';
 import { missingItineraryPrices } from './quote-pricing';
-import { hotelForDay } from './hotel-days';
+import { hotelForDay, mixedHotelNights } from './hotel-days';
 export function invalid(message: string): never {
   throw new BusinessException({
     code: 'ITINERARY_INVALID',
@@ -147,6 +148,7 @@ export class ItineraryValidation {
     plannedDays = input.dailyPlans.length,
     checkReason = true,
     isSeries = false,
+    allowMixedHotels = false,
   ): Promise<ItineraryInput> {
     const plan = structuredClone(input);
     plan.startDate =
@@ -552,13 +554,17 @@ export class ItineraryValidation {
         checkReason,
       );
     }
+    const mixedHotels = allowMixedHotels
+      ? mixedHotelNights(plan.hotelPlans)
+      : undefined;
+    const activeHotelPlans = mixedHotels
+      ? [{ hotels: mixedHotels }]
+      : plan.hotelPlans.filter((p) => p.hotels.length);
     plan.dailyPlans.forEach((day, index) => {
       const overnight = plan.dailyPlans[index - 1]?.overnightDestination;
       const previousDay = plan.dailyPlans[index - 1];
       const hotels = previousDay
-        ? plan.hotelPlans
-            .filter((p) => p.hotels.length)
-            .map((p) => hotelForDay(p.hotels, previousDay))
+        ? activeHotelPlans.map((p) => hotelForDay(p.hotels, previousDay))
         : [];
       day.meals.breakfast = Boolean(
         overnight && hotels.length && hotels.every((h) => Boolean(h)),
@@ -651,9 +657,11 @@ export class ItineraryValidation {
       if (option.paxPrices.some((price) => !plan.paxTiers.includes(price.pax)))
         invalid('报价档位不属于行程');
     }
-    const hotelTiers = noAccommodation
+    const hotelTiers: QuoteHotelTier[] = noAccommodation
       ? [null]
-      : plan.hotelPlans.filter((p) => p.hotels.length).map((p) => p.tier);
+      : mixedHotels
+        ? ['mixed']
+        : plan.hotelPlans.filter((p) => p.hotels.length).map((p) => p.tier);
     plan.quote.options = hotelTiers.flatMap((hotelTier) =>
       plan.vehiclePlans
         .filter((p) => p.arrangements.length)
@@ -705,11 +713,26 @@ export class ItineraryValidation {
       invalid('中文和第二语言小费只能填写一种');
     return plan;
   }
-  assertPdfReady(plan: ItineraryInput, plannedDays = plan.dailyPlans.length) {
+  assertPdfReady(
+    plan: ItineraryInput,
+    plannedDays = plan.dailyPlans.length,
+    allowMixedHotels = false,
+  ) {
     plannedDays = plan.dailyPlans.length;
     const issues: string[] = missingItineraryPrices(plan);
     if (!plan.startDate) issues.unshift('startDate');
-    const hotels = plan.hotelPlans.filter((p) => p.hotels.length);
+    const mixedHotels = allowMixedHotels
+      ? mixedHotelNights(plan.hotelPlans)
+      : undefined;
+    if (
+      plan.quote.options.some(
+        (option) => (option.hotelTier === 'mixed') !== Boolean(mixedHotels),
+      )
+    )
+      issues.push('hotelVehicleQuote');
+    const hotels = mixedHotels
+      ? [{ hotels: mixedHotels }]
+      : plan.hotelPlans.filter((p) => p.hotels.length);
     if (
       (!hotels.length &&
         !plan.dailyPlans.every((d) => d.overnightDestination === '')) ||

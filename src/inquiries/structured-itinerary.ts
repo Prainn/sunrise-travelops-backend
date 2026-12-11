@@ -231,7 +231,11 @@ export function itineraryRows(data: ItineraryInput): Record<Table, Row[]> {
     ),
     itinerary_guides: data.guidePlans.map((row) => ({ ...row })),
     itinerary_quote_settings: [{ ...data.quote }],
-    itinerary_quote_options: data.quote.options.map((row) => ({ ...row })),
+    // The draft column is integer. Zero identifies a mixed quote, never a resource rating.
+    itinerary_quote_options: data.quote.options.map((row) => ({
+      ...row,
+      hotelTier: row.hotelTier === 'mixed' ? 0 : row.hotelTier,
+    })),
     itinerary_shared_staff_room_costs: data.quote.staffRoomCosts.map(
       (cost) => ({ ...cost }),
     ),
@@ -441,6 +445,7 @@ function restoreItineraryData(
       paxOtherCosts: rows.itinerary_pax_other_costs,
       options: rows.itinerary_quote_options.map((option) => ({
         ...option,
+        hotelTier: option.hotelTier === 0 ? 'mixed' : option.hotelTier,
         paxPrices: (paxPricesByOption.get(option.id) ?? []).map((price) =>
           omit(price, ['optionId']),
         ),
