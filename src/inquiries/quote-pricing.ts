@@ -4,7 +4,7 @@ import type {
 } from './itinerary.types';
 import { divideMoney, multiplyMoney, roundMoney, sumMoney } from './money';
 import { BusinessException } from '../common/exceptions/business.exception';
-import { hotelForDay } from './hotel-days';
+import { hotelForDay, mixedHotelNights } from './hotel-days';
 
 type QuotePlan = Pick<
   ItineraryRecord,
@@ -153,8 +153,10 @@ export function calculateItineraryQuote(
     guideCost,
     options: itinerary.quote.options.map((option) => {
       const hotels =
-        itinerary.hotelPlans.find((plan) => plan.tier === option.hotelTier)
-          ?.hotels ?? [];
+        option.hotelTier === 'mixed'
+          ? (mixedHotelNights(itinerary.hotelPlans) ?? [])
+          : (itinerary.hotelPlans.find((plan) => plan.tier === option.hotelTier)
+              ?.hotels ?? []);
       let accumulatedRoomCost = 0;
       // Each overnight day carries its own hotel night; days of one city may differ.
       const hotelCityCosts = itinerary.dailyPlans

@@ -7,6 +7,7 @@ import {
   applyIsolationMigrations,
   IsolationHarness,
   type Page,
+  type Actor,
 } from './business-isolation.harness';
 import { InquiryRemindersService } from '../src/inquiries/inquiry-reminders.service';
 import type { FeishuService } from '../src/feishu/feishu.service';
@@ -253,6 +254,185 @@ async function upgrade() {
   }
 }
 
+async function checkMixedHotels(owner: Actor, inquiryId: string) {
+  const hotels = await h.db.query<{ id: string; rating: 4 | 5 }[]>(
+    `INSERT INTO resource_hotels(code,name,english_name,city,rating,individual_price,unit)
+     VALUES ('HTL-964','四钻测试','Four','昆明',4,400,'roomNight'),
+            ('HTL-965','五钻测试','Five','昆明',5,601,'roomNight') RETURNING id,rating`,
+  );
+  const data = draft();
+  for (const night of data.dailyPlans) night.overnightDestination = '昆明';
+  data.hotelPlans = hotels.map(({ id, rating }) => ({
+    tier: rating,
+    hotels: [
+      {
+        dayId: rating === 4 ? 'day1' : 'day2',
+        destination: '昆明',
+        hotelId: id,
+        hotelName: '',
+        rating,
+        breakfast: '',
+        unit: 'roomNight',
+        unitCost: rating === 4 ? 400 : 601,
+        referenceBasis: 'hotel_individual',
+      },
+    ],
+  }));
+  const plan = await h.call<Plan>(
+    owner,
+    'POST',
+    `/inquiries/${inquiryId}/itineraries`,
+    data,
+    201,
+  );
+  const path = `/itineraries/${plan.id}`;
+  assert.deepEqual(
+    plan.quote.options.map((option) => option.hotelTier),
+    ['mixed'],
+  );
+  assert(plan.dailyPlans[1].meals.breakfast);
+  data.quote.options = plan.quote.options;
+  data.quote.options[0].paxPrices[0].adultUnitPrice = 780;
+  const edited = await h.call<Plan>(owner, 'PUT', path, {
+    ...data,
+    version: plan.version,
+  });
+  const reopened = await h.call<Plan>(owner, 'GET', path);
+  assert.deepEqual(reopened.quote.options, edited.quote.options);
+
+  // The same city on two different nights must keep both prices and names.
+  const parent = await h.call<Inquiry>(owner, 'GET', `/inquiries/${inquiryId}`);
+  const pdf = await h.call<CurrentPdfData>(
+    owner,
+    'POST',
+    path + '/confirm-pdf',
+    {
+      version: edited.version,
+      inquiryVersion: parent.version,
+      language: 'en',
+    },
+    201,
+  );
+  assert.deepEqual(
+    pdf.calculation.options.map((option) => option.hotelTier),
+    ['mixed'],
+  );
+  const cost = await h.call<CurrentPdfData['calculation']>(
+    owner,
+    'GET',
+    path + '/quote-calculation',
+  );
+  assert.equal(cost.options[0].hotelUnitCost, '500.50');
+  assert.equal(
+    Object.hasOwn(pdf.calculation.options[0], 'hotelUnitCost'),
+    false,
+  );
+  assert.equal(
+    pdf.calculation.options[0].paxPrices[0].adultUnitPrice,
+    '780.00',
+  );
+  assert.equal(
+    pdf.calculation.options[0].paxPrices[0].singleSupplementQuote,
+    '500.50',
+  );
+  assert.deepEqual(
+    pdf.customerPresentation?.en.days.map((night) => night.hotels),
+    [[{ tier: 4, name: 'Four' }], [{ tier: 5, name: 'Five' }]],
+  );
+  const locked = await h.call<Plan>(owner, 'GET', path);
+  const copy = await h.call<Plan>(
+    owner,
+    'POST',
+    path + '/copy',
+    { version: locked.version, title: '混住副本' },
+    201,
+  );
+  assert.equal(copy.quote.options[0].hotelTier, 'mixed');
+  assert.deepEqual(
+    copy.hotelPlans.map((group) => group.hotels[0].dayId),
+    copy.dailyPlans.map((night) => night.id),
+  );
+  const copyPdf = await h.call<CurrentPdfData>(
+    owner,
+    'GET',
+    `/itineraries/${copy.id}/pdf-data`,
+  );
+  assert.equal(
+    copyPdf.calculation.options[0].paxPrices[0].singleSupplementQuote,
+    '500.50',
+  );
+
+  const missingNight = structuredClone(data);
+  missingNight.dailyPlans.push({
+    ...day('day3', '2030-01-03'),
+    overnightDestination: '昆明',
+  });
+  const pending = await h.call<Plan>(
+    owner,
+    'POST',
+    `/inquiries/${inquiryId}/itineraries`,
+    missingNight,
+    201,
+  );
+  assert.equal(pending.quote.options[0].hotelTier, 'mixed');
+  await h.call(
+    owner,
+    'GET',
+    `/itineraries/${pending.id}/pdf-data`,
+    undefined,
+    400,
+    'PDF_NOT_READY',
+  );
+
+  // Two hotels on the same night require complete whole-trip tiers.
+  data.hotelPlans[0].hotels.push({
+    ...data.hotelPlans[0].hotels[0],
+    dayId: 'day2',
+  });
+  const overlapping = await h.call<Plan>(
+    owner,
+    'POST',
+    `/inquiries/${inquiryId}/itineraries`,
+    data,
+    201,
+  );
+  await h.call(
+    owner,
+    'GET',
+    `/itineraries/${overlapping.id}/pdf-data`,
+    undefined,
+    400,
+    'PDF_NOT_READY',
+  );
+  data.hotelPlans[1].hotels.push({
+    ...data.hotelPlans[1].hotels[0],
+    dayId: 'day1',
+  });
+  await h.call(owner, 'PUT', `/itineraries/${overlapping.id}`, {
+    ...data,
+    version: overlapping.version,
+  });
+  const tiered = await h.call<CurrentPdfData>(
+    owner,
+    'GET',
+    `/itineraries/${overlapping.id}/pdf-data`,
+  );
+  assert.deepEqual(
+    tiered.calculation.options.map((o) => [
+      o.hotelTier,
+      o.paxPrices[0].singleSupplementQuote,
+    ]),
+    [
+      [4, '400.00'],
+      [5, '601.00'],
+    ],
+  );
+  assert.deepEqual(
+    await h.call(owner, 'GET', path + '/pdf-data?language=en'),
+    pdf,
+  );
+}
+
 async function main() {
   await upgrade();
   try {
@@ -268,6 +448,14 @@ async function main() {
     await h.db.query(
       `UPDATE resource_cities SET english_name=CASE name WHEN '昆明' THEN 'Kunming' WHEN '大理' THEN 'Dali' ELSE name END`,
     );
+    const mixedInquiry = await h.call<Inquiry>(
+      owner,
+      'POST',
+      '/inquiries',
+      { isSeries: true, countryItemId: country.id },
+      201,
+    );
+    await checkMixedHotels(owner, mixedInquiry.id);
     let inquiry = await h.call<Inquiry>(
       owner,
       'POST',
@@ -341,10 +529,14 @@ async function main() {
       pdf.customerPresentation?.en.returnArrival?.date,
       '2030-01-03',
     );
-    assert('pricingVersion' in pdf.calculation);
-    assert.equal(pdf.calculation.options[0].hotelUnitCost, '0.00');
+    const noHotelCost = await h.call<CurrentPdfData['calculation']>(
+      owner,
+      'GET',
+      `/itineraries/${plan.id}/quote-calculation`,
+    );
+    assert.equal(noHotelCost.options[0].hotelUnitCost, '0.00');
     assert.equal(
-      pdf.calculation.options[0].paxPrices[0].singleSupplementUnitCost,
+      pdf.calculation.options[0].paxPrices[0].singleSupplementQuote,
       '0.00',
     );
     const bad = draft();

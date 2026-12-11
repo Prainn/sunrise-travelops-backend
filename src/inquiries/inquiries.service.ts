@@ -838,6 +838,7 @@ export class InquiriesService {
       inquiry.data.plannedDays ?? input.dailyPlans.length,
       false,
       inquiry.isSeries,
+      inquiry.businessUnit === 'shengxu',
     );
     return this.calculateQuote(data);
   }
@@ -864,6 +865,7 @@ export class InquiriesService {
         inquiry.data.plannedDays ?? input.dailyPlans.length,
         true,
         inquiry.isSeries,
+        inquiry.businessUnit === 'shengxu',
       );
       const row = await manager.save(
         ItineraryEntity,
@@ -914,6 +916,7 @@ export class InquiriesService {
         inquiry.data.plannedDays ?? input.dailyPlans.length,
         true,
         inquiry.isSeries,
+        inquiry.businessUnit === 'shengxu',
       );
       const changes = contextualChanges(itinerary.data, data);
       if (!changes.length)
@@ -1074,6 +1077,7 @@ export class InquiriesService {
       this.validation.assertPdfReady(
         itinerary.data,
         inquiry.data.plannedDays ?? itinerary.data.dailyPlans.length,
+        inquiry.businessUnit === 'shengxu',
       );
       return exportSnapshot(
         await this.pdfSnapshot(inquiry, itinerary, manager),
@@ -1107,6 +1111,7 @@ export class InquiriesService {
       this.validation.assertPdfReady(
         itinerary.data,
         inquiry.data.plannedDays ?? itinerary.data.dailyPlans.length,
+        inquiry.businessUnit === 'shengxu',
       );
       const snapshot = await this.pdfSnapshot(inquiry, itinerary, manager);
       exportSnapshot(snapshot, language);

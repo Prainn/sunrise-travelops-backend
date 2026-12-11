@@ -362,7 +362,7 @@ class StaffRoomCostInput {
 }
 class QuoteOptionInput {
   @IsString() @MinLength(1) @MaxLength(100) id: string;
-  @IsIn([null, 3, 4, 5]) hotelTier: 3 | 4 | 5 | null;
+  @IsIn([null, 3, 4, 5, 'mixed']) hotelTier: 3 | 4 | 5 | 'mixed' | null;
   @IsIn(['standard', 'vip']) vehicleTier: 'standard' | 'vip';
   @IsArray()
   @ArrayMaxSize(20)
