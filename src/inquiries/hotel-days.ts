@@ -1,5 +1,6 @@
 import type {
   ItineraryDayRecord,
+  ItineraryHotelPlan,
   ItineraryHotelSelection,
 } from './itinerary.types';
 
@@ -19,4 +20,15 @@ export function hotelForDay<
       ? hotel.dayId === day.id
       : hotel.destination === day.overnightDestination,
   );
+}
+
+// Mixed stays use one actual hotel per day across different tiers. Overlapping
+// selections remain independent whole-trip tiers until each is complete.
+export function mixedHotelNights(plans: ItineraryHotelPlan[]) {
+  const active = plans.filter((plan) => plan.hotels.length);
+  if (active.length < 2) return;
+  const hotels = active.flatMap((plan) => plan.hotels);
+  const days = new Set(hotels.map((hotel) => hotel.dayId));
+  if (days.has(undefined) || days.size !== hotels.length) return;
+  return hotels;
 }
