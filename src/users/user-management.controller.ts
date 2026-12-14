@@ -164,7 +164,11 @@ export class UserManagementController {
   @Delete()
   @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('sys:user:delete')
-  @ApiOperation({ summary: 'Soft-delete users' })
+  @ApiOperation({
+    summary: 'Soft-delete users',
+    description:
+      'Returns 409 USER_HAS_WHATSAPP_HISTORY if WhatsApp messages or documents reference a selected user as the actor. The entire batch rolls back.',
+  })
   @ApiNoContentResponse()
   delete(
     @Query() query: UserBatchIdsQueryDto,

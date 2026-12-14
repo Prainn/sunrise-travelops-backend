@@ -1,6 +1,6 @@
 import { FeishuService } from '../feishu/feishu.service';
 import { ConfigService } from '@nestjs/config';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { RoleEntity } from '../roles/role.entity';
 import { UserEntity } from './user.entity';
@@ -111,6 +111,37 @@ describe('UserManagementService.delete', () => {
     });
     expect(manager.delete).not.toHaveBeenCalled();
     expect(manager.softDelete).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'whatsapp_messages_actor_identity_id_fkey',
+    'whatsapp_documents_actor_identity_id_fkey',
+  ])('explains why %s prevents account deletion', async (constraint) => {
+    const { service, manager } = setup(['COORDINATOR']);
+    const cause = Object.assign(new Error(), { code: '23503', constraint });
+    manager.delete.mockRejectedValueOnce(new QueryFailedError('', [], cause));
+
+    await expect(service.delete(['target-id'], actor)).rejects.toMatchObject({
+      status: 409,
+      response: {
+        code: 'USER_HAS_WHATSAPP_HISTORY',
+        message:
+          '该账号关联了 WhatsApp 消息或文档。为保留操作人记录，账号可以停用，但不能删除。',
+      },
+    });
+    expect(manager.softDelete).not.toHaveBeenCalled();
+  });
+
+  it('propagates unrelated identity constraint errors', async () => {
+    const { service, manager } = setup(['COORDINATOR']);
+    const cause = Object.assign(new Error(), {
+      code: '23503',
+      constraint: 'other_identity_id_fkey',
+    });
+    const error = new QueryFailedError('', [], cause);
+    manager.delete.mockRejectedValueOnce(error);
+
+    await expect(service.delete(['target-id'], actor)).rejects.toBe(error);
   });
 
   it('allows deleting an ordinary account in the same business', async () => {
