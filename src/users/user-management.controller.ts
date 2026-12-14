@@ -167,7 +167,7 @@ export class UserManagementController {
   @ApiOperation({
     summary: 'Soft-delete users',
     description:
-      'Returns 409 USER_HAS_WHATSAPP_HISTORY if WhatsApp messages or documents reference a selected user as the actor. The entire batch rolls back.',
+      'Preserves WhatsApp message and document authors. Transfer unfinished inquiries before deleting users.',
   })
   @ApiNoContentResponse()
   delete(

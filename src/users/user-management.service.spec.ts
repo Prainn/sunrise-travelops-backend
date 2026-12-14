@@ -113,26 +113,7 @@ describe('UserManagementService.delete', () => {
     expect(manager.softDelete).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'whatsapp_messages_actor_identity_id_fkey',
-    'whatsapp_documents_actor_identity_id_fkey',
-  ])('explains why %s prevents account deletion', async (constraint) => {
-    const { service, manager } = setup(['COORDINATOR']);
-    const cause = Object.assign(new Error(), { code: '23503', constraint });
-    manager.delete.mockRejectedValueOnce(new QueryFailedError('', [], cause));
-
-    await expect(service.delete(['target-id'], actor)).rejects.toMatchObject({
-      status: 409,
-      response: {
-        code: 'USER_HAS_WHATSAPP_HISTORY',
-        message:
-          '该账号关联了 WhatsApp 消息或文档。为保留操作人记录，账号可以停用，但不能删除。',
-      },
-    });
-    expect(manager.softDelete).not.toHaveBeenCalled();
-  });
-
-  it('propagates unrelated identity constraint errors', async () => {
+  it('propagates unexpected identity constraint errors', async () => {
     const { service, manager } = setup(['COORDINATOR']);
     const cause = Object.assign(new Error(), {
       code: '23503',

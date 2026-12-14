@@ -50,6 +50,12 @@ const BROWSING_ACTIONS = new Set<ClientOperationDto['action']>([
   'paginate',
   'tab',
   'expand',
+  'select',
+  'open',
+  'close',
+  'layout',
+  'language',
+  'theme',
 ]);
 
 @Injectable()
@@ -104,7 +110,7 @@ export class OperationLogQueryDto extends PaginationQueryDto {
   end?: string;
 
   @ApiPropertyOptional({
-    description: '按日志操作人名称包含搜索，不区分大小写',
+    description: '按操作人当前姓名或日志中的原始账号搜索，不区分大小写',
     maxLength: 80,
   })
   @IsOptional()
@@ -159,11 +165,7 @@ export class OperationLogsController {
     )
       throw new UnauthorizedException();
     if (!isUserAction(request)) return;
-    if (
-      BROWSING_ACTIONS.has(input.action) ||
-      (input.action === 'select' && input.page !== 'Login')
-    )
-      return;
+    if (BROWSING_ACTIONS.has(input.action)) return;
     await this.logs.append([
       clientEntry(input, request.user, request.ip ?? ''),
     ]);
