@@ -22,7 +22,13 @@ import { randomBytes } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as argon2 from 'argon2';
-import { DataSource, EntityManager, In, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  QueryFailedError,
+  Repository,
+} from 'typeorm';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { RoleEntity } from '../roles/role.entity';
 import { AuthenticatedUser } from '../auth/auth.types';
@@ -588,7 +594,27 @@ export class UserManagementService {
           'DELETE FROM auth_account_sessions WHERE user_id=$1 OR origin_user_id=$1',
           [id],
         );
-        await manager.delete(UserIdentityEntity, { userId: id });
+        try {
+          await manager.delete(UserIdentityEntity, { userId: id });
+        } catch (error) {
+          if (!(error instanceof QueryFailedError)) throw error;
+          const { code, constraint } = error.driverError as {
+            code?: string;
+            constraint?: string;
+          };
+          if (
+            code === '23503' &&
+            (constraint === 'whatsapp_messages_actor_identity_id_fkey' ||
+              constraint === 'whatsapp_documents_actor_identity_id_fkey')
+          )
+            throw new BusinessException({
+              code: 'USER_HAS_WHATSAPP_HISTORY',
+              message:
+                '该账号关联了 WhatsApp 消息或文档。为保留操作人记录，账号可以停用，但不能删除。',
+              status: HttpStatus.CONFLICT,
+            });
+          throw error;
+        }
         await manager.update(UserEntity, id, { updatedBy: actor.id });
         await manager.softDelete(UserEntity, id);
       }
