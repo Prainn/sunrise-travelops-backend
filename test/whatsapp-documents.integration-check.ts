@@ -9,6 +9,7 @@ import { MediaStorage } from '../src/media/media.storage';
 import { WhatsappDocuments } from '../src/media/media.whatsapp-documents';
 import type { MediaService } from '../src/media/media.service';
 import { AddWhatsappDocuments1796256007000 } from '../src/migrations/1796256007000-AddWhatsappDocuments';
+import { PreserveWhatsappActors1796256045000 } from '../src/migrations/1796256045000-PreserveWhatsappActors';
 import { WhatsappEvents } from '../src/whatsapp/whatsapp.events';
 import { WhatsappProvider } from '../src/whatsapp/whatsapp.provider';
 import { WhatsappService } from '../src/whatsapp/whatsapp.service';
@@ -38,12 +39,15 @@ type Batch = { messages: ChatMessage[] };
 
 async function main() {
   await h.start();
-  const runner = h.db.createQueryRunner();
-  await new AddWhatsappDocuments1796256007000().down(runner);
-  await runner.release();
-  await h.db.query('DELETE FROM migrations WHERE name=$1', [
-    'AddWhatsappDocuments1796256007000',
-  ]);
+  await h.db.transaction(async (tx) => {
+    assert(tx.queryRunner);
+    await new PreserveWhatsappActors1796256045000().down(tx.queryRunner);
+    await new AddWhatsappDocuments1796256007000().down(tx.queryRunner);
+    await tx.query('DELETE FROM migrations WHERE name IN ($1, $2)', [
+      PreserveWhatsappActors1796256045000.name,
+      AddWhatsappDocuments1796256007000.name,
+    ]);
+  });
   const manager = await h.actor('website', 'BUSINESS_MANAGER');
   const planner = await h.actor('website', 'COORDINATOR');
   const events = h.get(WhatsappEvents);
@@ -72,7 +76,7 @@ async function main() {
     ).total,
     2,
   );
-  assert.equal((await h.db.runMigrations()).length, 1);
+  assert.equal((await h.db.runMigrations()).length, 2);
   assert.equal((await h.db.runMigrations()).length, 0);
   const chats = await h.call<Page<Conversation>>(
     manager,
@@ -400,10 +404,171 @@ async function main() {
   });
   assert.equal(file.originalUrl, null);
   assert.equal(await service.cleanupExpiredDraft(), false);
+  await checkDeletedSender(manager, planner, path, (who) =>
+    upload(pdf, 'history.pdf', 201, who),
+  );
+  // An unused draft also used to prevent deleting a disabled account.
+  const unused = await upload(pdf, 'unused.pdf', 201, otherManager);
+  await h.db.query("UPDATE users SET status='disabled' WHERE id=$1", [
+    otherManager.id,
+  ]);
+  await h.call(root, 'DELETE', '/users?ids=' + otherManager.id, undefined, 204);
+  assert.deepEqual(
+    await h.db.query(
+      'SELECT actor_identity_id FROM whatsapp_documents WHERE id=$1',
+      [unused.id],
+    ),
+    [{ actor_identity_id: otherManager.identityId }],
+  );
   console.log(
-    'WhatsApp documents: additive upgrade, authorization, draft validation/expiry, idempotency, private links and outbox; ' +
+    'WhatsApp documents: upgrade, authorization, drafts, idempotency, private links, outbox and deleted sender history; ' +
       h.requests +
       ' HTTP requests',
+  );
+}
+
+async function checkDeletedSender(
+  manager: Actor,
+  receiver: Actor,
+  path: string,
+  upload: (who: Actor) => Promise<Draft>,
+) {
+  const username = 'former_coordinator';
+  const sender = await h.actor(
+    'website',
+    'COORDINATOR',
+    'both',
+    undefined,
+    username,
+  );
+  const assign = async (ownerId: string) => {
+    const { version } = await h.call<Conversation>(manager, 'GET', path);
+    await h.call(manager, 'POST', path + '/assign', {
+      ownerId,
+      version,
+      reason: 'Handover',
+    });
+  };
+  await assign(sender.id);
+  const migration = new PreserveWhatsappActors1796256045000();
+  await h.db.transaction(async (tx) => {
+    assert(tx.queryRunner);
+    await migration.down(tx.queryRunner);
+    await tx.query('DELETE FROM migrations WHERE name=$1', [
+      migration.constructor.name,
+    ]);
+  });
+  const draft = await upload(sender);
+  const { messages } = await h.call<Batch>(
+    sender,
+    'POST',
+    path + '/document-messages',
+    {
+      documentId: draft.id,
+      clientRequestId: randomUUID(),
+      textMessage: { clientRequestId: randomUUID(), text: 'Historical reply' },
+    },
+    201,
+  );
+  assert.equal((await h.db.runMigrations()).length, 1);
+  assert.equal((await h.db.runMigrations()).length, 0);
+  await assign(receiver.id);
+  const [inquiry] = await h.db.query<{ id: string }[]>(
+    `INSERT INTO website_inquiries(id,code,business_unit,customer_name,planned_days,requirements,owner_id,owner,status)
+     VALUES(gen_random_uuid(),'HISTORY','website','Test',1,'Test',$1,'Owner','new') RETURNING id`,
+    [sender.id],
+  );
+  const remove = '/users?ids=' + sender.id;
+  await h.call(
+    manager,
+    'DELETE',
+    remove,
+    undefined,
+    409,
+    'INQUIRY_OWNER_INVALID',
+  );
+  await h.call(sender, 'GET', '/auth/me');
+  await h.call(
+    manager,
+    'POST',
+    '/website/inquiries/' + inquiry.id + '/transfer',
+    { ownerId: receiver.id, version: 1, reason: 'Handover' },
+    201,
+  );
+  await h.call(manager, 'DELETE', remove, undefined, 204);
+  await assert.rejects(
+    h.db.query(
+      `INSERT INTO whatsapp_documents(id,conversation_id,actor_identity_id,file_name,extension,mime_type,size_bytes,state)
+       SELECT gen_random_uuid(),conversation_id,actor_identity_id,file_name,extension,mime_type,size_bytes,'uploading'
+       FROM whatsapp_documents WHERE id=$1`,
+      [draft.id],
+    ),
+    { code: '23503' },
+  );
+  await h.call(sender, 'GET', '/auth/me', undefined, 401, 'AUTH_TOKEN_INVALID');
+  await h.call(
+    undefined,
+    'POST',
+    '/auth/login',
+    {
+      username,
+      password: 'isolation-fixture-password',
+      scope: 'website',
+    },
+    401,
+    'AUTH_INVALID_CREDENTIALS',
+  );
+  assert.equal(
+    (await h.call<Page>(manager, 'GET', '/users?keyword=' + username)).total,
+    0,
+  );
+  const replacement = await h.actor(
+    'website',
+    'COORDINATOR',
+    'both',
+    undefined,
+    username,
+  );
+  assert.notEqual(replacement.id, sender.id);
+  assert.notEqual(replacement.identityId, sender.identityId);
+  await h.db.query("UPDATE users SET nickname='Replacement' WHERE id=$1", [
+    replacement.id,
+  ]);
+  await h.call(replacement, 'GET', path, undefined, 404, 'NOT_FOUND');
+  assert.equal(
+    (await h.call<Conversation>(receiver, 'GET', path)).ownerId,
+    receiver.id,
+  );
+  const history = await h.call<Page<ChatMessage & { actorName: string }>>(
+    receiver,
+    'GET',
+    path + '/messages',
+  );
+  for (const message of messages) {
+    const saved = history.list.find((row) => row.id === message.id);
+    assert.equal(saved?.actorId, sender.id);
+    assert.equal(saved.actorIdentityId, sender.identityId);
+    assert.equal(saved.actorName, username);
+  }
+  await h.call(
+    receiver,
+    'GET',
+    path + '/messages/' + messages[0].id + '/document-download',
+  );
+  assert.deepEqual(
+    await h.db.query(
+      `SELECT a.id,a.user_id,a.scope FROM whatsapp_documents d
+     JOIN whatsapp_actor_identities a ON a.id=d.actor_identity_id WHERE d.id=$1`,
+      [draft.id],
+    ),
+    [{ id: sender.identityId, user_id: sender.id, scope: 'website' }],
+  );
+  await assert.rejects(
+    h.db.transaction(async (tx) => {
+      assert(tx.queryRunner);
+      await migration.down(tx.queryRunner);
+    }),
+    { code: '23503' },
   );
 }
 

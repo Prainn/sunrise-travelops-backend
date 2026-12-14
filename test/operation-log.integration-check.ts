@@ -143,7 +143,6 @@ async function main() {
       await qr.release();
     }
     const admin = await h.actor('headquarters', 'ADMIN');
-    const user = await h.actor('shengxu');
     const base = '/system/operation-logs';
     const post = base + '/client-events';
     const rows = () =>
@@ -171,6 +170,8 @@ async function main() {
     assert.equal(menuLogs.length, 1);
     assert.equal(menuLogs[0].actor_id, root.id);
     assert.equal(detail(menuLogs[0]).roleCode, 'COORDINATOR');
+    // Updating coordinator permissions expires existing coordinator sessions.
+    const user = await h.actor('shengxu');
     await h.call(user, 'GET', '/auth/me');
     await h.call(undefined, 'GET', base, undefined, 401, 'AUTH_TOKEN_INVALID');
     await h.call(user, 'GET', base, undefined, 403, 'AUTH_FORBIDDEN');
@@ -208,6 +209,11 @@ async function main() {
       'tab',
       'expand',
       'select',
+      'open',
+      'close',
+      'layout',
+      'language',
+      'theme',
     ]) {
       await h.call(
         user,
@@ -236,14 +242,7 @@ async function main() {
       },
       204,
     );
-    assert(
-      (await rows()).some(
-        (row) =>
-          row.category === 'client' &&
-          detail(row).page === 'Login' &&
-          detail(row).action === 'select',
-      ),
-    );
+    assert.equal((await rows()).length, beforeBrowsing);
     await Promise.all([
       h.call(user, 'POST', post, event, 204),
       h.call(user, 'POST', post, event, 204),
@@ -275,6 +274,7 @@ async function main() {
       204,
     );
     await h.call(undefined, 'POST', post, event, 401, 'AUTH_TOKEN_INVALID');
+    assert.equal((await rows()).length, beforeBrowsing + 1);
     await h.call(
       undefined,
       'POST',

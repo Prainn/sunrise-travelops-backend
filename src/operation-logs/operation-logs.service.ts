@@ -10,8 +10,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { OperationLogJournal, StoredOperation } from './operation-log-journal';
-import { ILike, Raw, Repository } from 'typeorm';
+import { In, Raw, Repository } from 'typeorm';
 import { BusinessException } from '../common/exceptions/business.exception';
+import { UserEntity } from '../users/user.entity';
 import type { LoginScope } from '../users/user-identity.entity';
 import { OperationLogEntity } from './operation-log.entity';
 
@@ -188,7 +189,14 @@ export class OperationLogsService implements OnModuleInit, OnModuleDestroy {
         ...(category ? { category } : {}),
         ...(scope ? { scope } : {}),
         ...(actorName
-          ? { actorName: ILike(`%${actorName.replace(/[\\%_]/g, '\\$&')}%`) }
+          ? {
+              actorName: Raw(
+                (column) =>
+                  `(${column} ILIKE :actor OR actor_id IN
+                    (SELECT id FROM users WHERE nickname ILIKE :actor))`,
+                { actor: `%${actorName.replace(/[\\%_]/g, '\\$&')}%` },
+              ),
+            }
           : {}),
         time: Raw(
           (column) =>
@@ -210,9 +218,24 @@ export class OperationLogsService implements OnModuleInit, OnModuleDestroy {
       skip: (page - 1) * pageSize,
       take: pageSize,
     });
+    // 只按本页记录的用户 ID 取姓名，账号被重新使用也不会串到新用户。
+    const actorIds = new Set(
+      list.flatMap((row) => (row.actorId ? [row.actorId] : [])),
+    );
+    const actors = actorIds.size
+      ? await this.logs.manager.find(UserEntity, {
+          select: { id: true, nickname: true },
+          where: { id: In([...actorIds]) },
+          withDeleted: true,
+        })
+      : [];
+    const names = new Map(
+      actors.map(({ id, nickname }) => [id, nickname.trim()]),
+    );
     return {
       list: list.map((row) => ({
         ...row,
+        actorNickname: row.actorId ? names.get(row.actorId) || null : null,
         action: displayAction(row),
         result: row.result ?? (row.success ? 'success' : 'failure'),
       })),

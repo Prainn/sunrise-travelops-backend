@@ -1,6 +1,6 @@
 import { FeishuService } from '../feishu/feishu.service';
 import { ConfigService } from '@nestjs/config';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { RoleEntity } from '../roles/role.entity';
 import { UserEntity } from './user.entity';
@@ -111,6 +111,18 @@ describe('UserManagementService.delete', () => {
     });
     expect(manager.delete).not.toHaveBeenCalled();
     expect(manager.softDelete).not.toHaveBeenCalled();
+  });
+
+  it('propagates unexpected identity constraint errors', async () => {
+    const { service, manager } = setup(['COORDINATOR']);
+    const cause = Object.assign(new Error(), {
+      code: '23503',
+      constraint: 'other_identity_id_fkey',
+    });
+    const error = new QueryFailedError('', [], cause);
+    manager.delete.mockRejectedValueOnce(error);
+
+    await expect(service.delete(['target-id'], actor)).rejects.toBe(error);
   });
 
   it('allows deleting an ordinary account in the same business', async () => {
