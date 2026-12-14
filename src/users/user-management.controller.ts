@@ -164,7 +164,11 @@ export class UserManagementController {
   @Delete()
   @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('sys:user:delete')
-  @ApiOperation({ summary: 'Soft-delete users' })
+  @ApiOperation({
+    summary: 'Soft-delete users',
+    description:
+      'Preserves WhatsApp message and document authors. Transfer unfinished inquiries before deleting users.',
+  })
   @ApiNoContentResponse()
   delete(
     @Query() query: UserBatchIdsQueryDto,

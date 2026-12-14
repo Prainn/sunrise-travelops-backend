@@ -1,17 +1,9 @@
-import { AddFeishuNotificationManagement1796256000000 } from '../src/migrations/1796256000000-AddFeishuNotificationManagement';
-import { AddWhatsappDocuments1796256007000 } from '../src/migrations/1796256007000-AddWhatsappDocuments';
-import { AddOssMedia1796256004000 } from '../src/migrations/1796256004000-AddOssMedia';
-import { AddWhatsappDocumentArchives1796256011000 } from '../src/migrations/1796256011000-AddWhatsappDocumentArchives';
-import { AddWhatsappReleaseBackfill1796256012000 } from '../src/migrations/1796256012000-AddWhatsappReleaseBackfill';
 /** Isolated local PostgreSQL only; mock sends, no cloud credentials or real customer data. */
 import assert from 'node:assert/strict';
 import { ConfigService } from '@nestjs/config';
 import { MessagePresentation } from '../src/whatsapp/whatsapp.presentation';
 import { randomUUID } from 'node:crypto';
 import { CreateWhatsappWorkbench1795651200000 } from '../src/migrations/1795651200000-CreateWhatsappWorkbench';
-import { AddWhatsappQuickReplies1795824000000 } from '../src/migrations/1795824000000-AddWhatsappQuickReplies';
-import { AddWhatsappCustomerNotes1795910400000 } from '../src/migrations/1795910400000-AddWhatsappCustomerNotes';
-import { AddWhatsappEventMessageIndex1795996800000 } from '../src/migrations/1795996800000-AddWhatsappEventMessageIndex';
 import { Actor, IsolationHarness, Page } from './business-isolation.harness';
 import { WhatsappEvents } from '../src/whatsapp/whatsapp.events';
 import { WhatsappService } from '../src/whatsapp/whatsapp.service';
@@ -32,29 +24,7 @@ const config = {
     'test-only-source-link-token-not-a-production-key',
 };
 const h = new IsolationHarness(config);
-const workbenchMigrations = [
-  AddWhatsappReleaseBackfill1796256012000,
-  AddWhatsappDocumentArchives1796256011000,
-  AddWhatsappDocuments1796256007000,
-  AddOssMedia1796256004000,
-  AddFeishuNotificationManagement1796256000000,
-  AddWhatsappEventMessageIndex1795996800000,
-  AddWhatsappCustomerNotes1795910400000,
-  AddWhatsappQuickReplies1795824000000,
-  CreateWhatsappWorkbench1795651200000,
-];
-async function undoWhatsappMigration() {
-  // Dev may contain newer migrations; only undo this feature in the disposable DB.
-  assert.match(String(h.db.options.database), /^travelops_isolation_/);
-  await h.db.transaction(async (manager) => {
-    assert(manager.queryRunner);
-    for (const Migration of workbenchMigrations)
-      await new Migration().down(manager.queryRunner);
-    await manager.query('DELETE FROM migrations WHERE name=ANY($1::text[])', [
-      workbenchMigrations.map((Migration) => Migration.name),
-    ]);
-  });
-}
+const workbenchMigration = new CreateWhatsappWorkbench1795651200000();
 async function call<T = Record<string, unknown>>(
   actor: Actor | undefined,
   method: string,
@@ -85,7 +55,26 @@ async function check(name: string, fn: () => Promise<void>) {
   console.log(`PASS ${++checks}: ${name}`);
 }
 async function main() {
-  await h.start();
+  const oldInquiryId = randomUUID();
+  await h.start({
+    from: 1795651200000,
+    seed: async () => {
+      // Exercise the original rollback before later migrations add dependent views.
+      await h.db.transaction(async (tx) => {
+        assert(tx.queryRunner);
+        await workbenchMigration.up(tx.queryRunner);
+        await workbenchMigration.down(tx.queryRunner);
+      });
+      await h.db.query(
+        `WITH owner AS (
+          INSERT INTO users(id,username,nickname,english_name,password_hash)
+          VALUES(gen_random_uuid(),'old_owner','Old','Old','fixture') RETURNING id
+        ) INSERT INTO website_inquiries(id,code,business_unit,customer_name,planned_days,requirements,owner_id,owner,status)
+          SELECT $1,'OLD-CHAT','website','Synthetic baseline',1,'Test',id,'Old','new' FROM owner`,
+        [oldInquiryId],
+      );
+    },
+  });
   const events = h.get(WhatsappEvents),
     service = h.get(WhatsappService),
     provider = h.get(WhatsappProvider);
@@ -133,26 +122,16 @@ async function main() {
   await check(
     'migration rollback on empty WhatsApp data, representative old inquiry survives upgrade and repeat run',
     async () => {
-      await undoWhatsappMigration();
-      const [country] = await h.db.query<{ id: string }[]>(
-        `SELECT id FROM system_business_dictionary_items WHERE code='UNKNOWN' LIMIT 1`,
-      );
-      assert(country);
-      const old = await call<{ id: string }>(a, 'POST', '/website/inquiries', {
-        countryItemId: country.id,
-        customerName: 'Synthetic baseline',
-        plannedDays: 1,
-        requirements: 'Synthetic baseline',
-      });
-      assert.equal(
-        (await h.db.runMigrations()).length,
-        workbenchMigrations.length,
-      );
       assert.equal((await h.db.runMigrations()).length, 0);
       assert.equal(
-        (await call<{ id: string }>(a, 'GET', `/website/inquiries/${old.id}`))
-          .id,
-        old.id,
+        (
+          await call<{ id: string }>(
+            manager,
+            'GET',
+            `/website/inquiries/${oldInquiryId}`,
+          )
+        ).id,
+        oldInquiryId,
       );
     },
   );
@@ -1638,8 +1617,11 @@ async function main() {
     'down migration refuses destructive rollback with messages',
     async () => {
       await assert.rejects(
-        undoWhatsappMigration(),
-        /Refusing rollback|Notification settings and delivery audit must be retained/,
+        h.db.transaction(async (tx) => {
+          assert(tx.queryRunner);
+          await workbenchMigration.down(tx.queryRunner);
+        }),
+        /Refusing rollback with WhatsApp data/,
       );
       assert.equal((await page()).total, 1);
     },

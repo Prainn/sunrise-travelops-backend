@@ -1,6 +1,7 @@
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
+import { UserEntity } from '../users/user.entity';
 import { OperationLogEntity } from './operation-log.entity';
 import {
   OperationLogQueryDto,
@@ -27,9 +28,12 @@ describe('Operation log filters', () => {
   const service = new OperationLogsService(repository);
   const controller = new OperationLogsController(service);
   const findAndCount = jest.spyOn(repository, 'findAndCount');
+  const findActors = jest.spyOn(repository.manager, 'find');
 
   beforeAll(() => db.prepare());
   beforeEach(() => {
+    findActors.mockReset();
+    findActors.mockResolvedValue([]);
     findAndCount.mockReset();
     findAndCount.mockResolvedValue([[], 0]);
   });
@@ -81,6 +85,45 @@ describe('Operation log filters', () => {
     expect(result.total).toBe(rows.length);
   });
 
+  it('looks up only distinct verified IDs on the page and keeps the recorded account', async () => {
+    const rows = ['old', 'old', 'missing', null].map((actorId) =>
+      Object.assign(new OperationLogEntity(), { actorId, actorName: 'linlin' }),
+    );
+    findAndCount.mockResolvedValue([rows, 50]);
+    findActors.mockResolvedValue([{ id: 'old', nickname: ' 林琳 ' }]);
+    const result = await service.page(2, 4);
+    expect(findActors).toHaveBeenCalledTimes(1);
+    expect(findActors).toHaveBeenCalledWith(UserEntity, {
+      select: { id: true, nickname: true },
+      where: { id: In(['old', 'missing']) },
+      withDeleted: true,
+    });
+    expect(result.list.map((row) => row.actorNickname)).toEqual([
+      '林琳',
+      '林琳',
+      null,
+      null,
+    ]);
+    expect(result.list.every((row) => row.actorName === 'linlin')).toBe(true);
+    expect(result.total).toBe(50);
+  });
+
+  it('does not resolve an unauthenticated login by the submitted name', async () => {
+    const row = Object.assign(new OperationLogEntity(), {
+      category: 'login',
+      result: 'denied',
+      actorId: null,
+      actorName: '林琳',
+    });
+    findAndCount.mockResolvedValue([[row], 1]);
+    const result = await service.page(1, 20);
+    expect(findActors).not.toHaveBeenCalled();
+    expect(result.list[0]).toMatchObject({
+      actorName: '林琳',
+      actorNickname: null,
+    });
+  });
+
   it('combines all filters in the database query before counting and paging', async () => {
     const query = plainToInstance(OperationLogQueryDto, {
       page: '2',
@@ -103,6 +146,8 @@ describe('Operation log filters', () => {
     expect(sql).toContain('"log"."category" = $1');
     expect(sql).toContain('"log"."scope" = $2');
     expect(sql).toContain('"log"."actor_name" ILIKE $3');
+    expect(sql).toContain('OR actor_id IN');
+    expect(sql).toContain('SELECT id FROM users WHERE nickname ILIKE $3');
     expect(sql).toContain('"log"."time" >= $4::timestamptz');
     expect(sql).toContain(
       '"log"."time" < $5::timestamptz + interval \'24 hours\'',
