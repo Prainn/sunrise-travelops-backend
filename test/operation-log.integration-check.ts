@@ -214,6 +214,7 @@ async function main() {
       'layout',
       'language',
       'theme',
+      'validate',
     ]) {
       await h.call(
         user,
@@ -242,6 +243,21 @@ async function main() {
       },
       204,
     );
+    for (const page of ['Login', 'InquiryItineraries']) {
+      await h.call(
+        page === 'Login' ? undefined : user,
+        'POST',
+        post,
+        {
+          ...event,
+          eventId: randomUUID(),
+          page,
+          action: 'validate',
+          result: 'failure',
+        },
+        204,
+      );
+    }
     assert.equal((await rows()).length, beforeBrowsing);
     await Promise.all([
       h.call(user, 'POST', post, event, 204),
