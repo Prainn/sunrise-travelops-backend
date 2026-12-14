@@ -42,7 +42,7 @@ import {
 } from './operation-logs.service';
 
 const AUDIT_SCOPES = [...LOGIN_SCOPES, 'unknown'];
-const BROWSING_ACTIONS = new Set<ClientOperationDto['action']>([
+const IGNORED_CLIENT_ACTIONS = new Set<ClientOperationDto['action']>([
   'navigate',
   'refresh',
   'filter',
@@ -56,6 +56,7 @@ const BROWSING_ACTIONS = new Set<ClientOperationDto['action']>([
   'layout',
   'language',
   'theme',
+  'validate',
 ]);
 
 @Injectable()
@@ -165,7 +166,7 @@ export class OperationLogsController {
     )
       throw new UnauthorizedException();
     if (!isUserAction(request)) return;
-    if (BROWSING_ACTIONS.has(input.action)) return;
+    if (IGNORED_CLIENT_ACTIONS.has(input.action)) return;
     await this.logs.append([
       clientEntry(input, request.user, request.ip ?? ''),
     ]);
