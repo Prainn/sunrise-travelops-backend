@@ -381,7 +381,7 @@ async function run() {
     await h.call(
       root,
       'DELETE',
-      `${base}/${type}/items?ids=${item.id}`,
+      `${base}/${type}/items/${item.id}`,
       undefined,
       409,
       'CONFLICT',

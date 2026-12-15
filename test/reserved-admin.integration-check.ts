@@ -142,7 +142,7 @@ async function run() {
   await h.call(
     sunrise,
     'DELETE',
-    `/users?ids=${mango.id}`,
+    `/users/${mango.id}`,
     undefined,
     404,
     'USER_NOT_FOUND',

@@ -1,11 +1,8 @@
 import { Transform } from 'class-transformer';
 import {
-  ArrayNotEmpty,
-  IsArray,
   IsEnum,
   IsOptional,
   IsString,
-  IsUUID,
   Matches,
   MaxLength,
   MinLength,
@@ -27,18 +24,6 @@ export class ResourceQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsEnum(ResourceStatus)
   status?: ResourceStatus;
-}
-
-export class BatchIdsQueryDto {
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string'
-      ? [...new Set(value.split(',').map((id) => id.trim()))].filter(Boolean)
-      : value,
-  )
-  @IsArray()
-  @ArrayNotEmpty()
-  @IsUUID('all', { each: true })
-  ids: string[];
 }
 
 export abstract class ResourceInputDto {

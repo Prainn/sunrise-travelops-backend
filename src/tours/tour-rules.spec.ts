@@ -10,8 +10,40 @@ import {
 describe('tourSchedule', () => {
   it('uses the last selected service day for the departure flight across a gap', () => {
     expect(
-      tourSchedule('2026-11-21', 4, '08:00', '02:30', '2026-11-26').dropAt,
+      tourSchedule('2026-11-21', 4, '08:00', '02:30', {
+        serviceDates: ['2026-11-21', '2026-11-22', '2026-11-25', '2026-11-26'],
+      }).dropAt,
     ).toBe('2026-11-26 23:30');
+  });
+  it.each([
+    ['2027-04-05', '2027-04-09'],
+    ['2027-04-12', '2027-04-16'],
+  ])('counts the series start %s as D1', (start, last) => {
+    expect(
+      tourSchedule(start, 5, '16:55', '17:55', { isSeries: true }),
+    ).toEqual({
+      pickupAt: `${start} 16:55`,
+      dropAt: `${last} 14:55`,
+      occupyFrom: start,
+      occupyTo: last,
+    });
+  });
+  it('subtracts three hours across midnight for series flights', () => {
+    expect(
+      tourSchedule('2026-12-30', 3, '16:55', '02:30', { isSeries: true }),
+    ).toMatchObject({
+      dropAt: '2026-12-31 23:30',
+      occupyTo: '2026-12-31',
+    });
+  });
+  it('keeps one-day series tours on D1 and rejects reversed times', () => {
+    expect(
+      tourSchedule('2027-04-05', 1, '08:00', '17:55', { isSeries: true })
+        .dropAt,
+    ).toBe('2027-04-05 14:55');
+    expect(() =>
+      tourSchedule('2027-04-05', 1, '16:55', '17:55', { isSeries: true }),
+    ).toThrow('Drop time cannot precede pickup time');
   });
   it('uses S+N and subtracts three hours', () => {
     expect(tourSchedule('2026-08-01', 10, '12:20', '15:20')).toMatchObject({

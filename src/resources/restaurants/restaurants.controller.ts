@@ -25,7 +25,6 @@ import {
   ApiPaginatedResponse,
   ApiSuccessResponse,
 } from '../../common/swagger/api-response.decorator';
-import { BatchIdsQueryDto } from '../common/resource.dto';
 import {
   CreateRestaurantDto,
   RestaurantResponse,
@@ -77,15 +76,15 @@ export class RestaurantsController {
   ) {
     return this.service.update(id, input, user.id);
   }
-  @Delete()
+  @Delete(':id')
   @Permissions('resource:restaurant:delete')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete restaurants' })
+  @ApiOperation({ summary: 'Delete a restaurant' })
   @ApiNoContentResponse()
   delete(
-    @Query() query: BatchIdsQueryDto,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.delete(query.ids, user.id);
+    return this.service.delete(id, user.id);
   }
 }

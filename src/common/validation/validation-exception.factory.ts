@@ -57,7 +57,6 @@ const fieldLabels: Record<string, string> = {
   scenario: '场景',
   content: '内容',
   id: '记录标识',
-  ids: '记录标识',
   leaderRoomTotal: '领队用房（总计）',
   driverTipTotal: '司机小费（总计）',
   guideLeaderTransportTotal: '导游领队交通费（总计）',

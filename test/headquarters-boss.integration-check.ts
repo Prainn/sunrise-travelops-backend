@@ -98,7 +98,7 @@ async function main() {
   await h.call(
     mango,
     'DELETE',
-    `/users?ids=${sunrise.id}`,
+    `/users/${sunrise.id}`,
     undefined,
     404,
     'USER_NOT_FOUND',

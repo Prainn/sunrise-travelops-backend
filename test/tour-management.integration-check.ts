@@ -3,6 +3,7 @@ import type { InquiryRemindersService } from '../src/inquiries/inquiry-reminders
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { applyIsolationMigrations } from './business-isolation.harness';
 import { ValidationPipe } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
@@ -19,6 +20,7 @@ import { DataSource, QueryFailedError } from 'typeorm';
 import { FlightsService } from '../src/resources/flights/flights.service';
 import { FlightEntity } from '../src/resources/flights/flight.entity';
 import { ResourceStatus } from '../src/resources/common/resource.constants';
+import { addDays } from '../src/tours/tour-rules';
 import { ToursService } from '../src/tours/tours.service';
 import { GuideLeavesService } from '../src/tours/guide-leaves.service';
 import { WebsiteService } from '../src/website/website.service';
@@ -40,7 +42,9 @@ const connection = {
   password: 'isolated-test-only',
 };
 const admin = new DataSource({ ...connection, database: 'postgres' });
-const names = ['tour_check_empty', 'tour_check_old'];
+const names = ['empty', 'old'].map(
+  (kind) => `tour_check_${kind}_${randomUUID().replaceAll('-', '')}`,
+);
 const source = (database: string) =>
   new DataSource({
     ...connection,
@@ -170,7 +174,7 @@ async function fixture(
       ],
     );
   }
-  return { sourceModule: module, inquiryId, quoteId, itineraryId };
+  return { sourceModule: module, inquiryId, quoteId, itineraryId, start };
 }
 async function main() {
   await admin.initialize();
@@ -183,49 +187,40 @@ async function main() {
     });
     await db.destroy();
     db = await source(names[1]).initialize();
-    const added = db.migrations.filter((m) =>
-      [
-        'AddTourManagement1791452400000',
-        'RefineTourFlightConstraints1791532800000',
-        'UnifyResourceLibrary1791619200000',
-        'DropUnusedItineraryFields1791705600000',
-      ].includes(m.name!),
-    );
-    db.migrations.splice(
-      0,
-      db.migrations.length,
-      ...db.migrations.filter((m) => !added.includes(m)),
-    );
-    await db.runMigrations();
     const legacyId = randomUUID();
-    await db.query(
-      `INSERT INTO users(id,username,password_hash,nickname) VALUES($1,'legacy','test-only','Legacy')`,
-      [legacyId],
-    );
-    const [legacyFlight] = await db.query<{ id: string }[]>(
-      `INSERT INTO resource_flights(library,departure_city,arrival_city,flight_number,departure_time,arrival_time) VALUES('shengxu','上海','昆明','MU5820','01:00','02:00') RETURNING id`,
-    );
-    // Existing frozen payloads are intentionally incomplete and remain byte-for-byte unchanged.
-    await db.query(
-      `INSERT INTO inquiries(code,owner_id,owner,creator,business_unit,agency_id,contact_id,agency_code,agency_name,contact_name,email,phone,country_or_region,source_channel,original_message,internal_remark,planned_days,lost_reason) VALUES('IQ-OLD',$1,'Legacy','Legacy','shengxu',$2,$3,'OLD','OLD','','','','unmatched','','','',1,'')`,
-      [legacyId, randomUUID(), randomUUID()],
-    );
-    const [oldInquiry] = await db.query<{ id: string }[]>(
-      `SELECT id FROM inquiries WHERE code='IQ-OLD'`,
-    );
-    const [oldPlan] = await db.query<{ id: string }[]>(
-      `INSERT INTO itineraries(inquiry_id,code,creator,title,start_date,pax_tiers,status) VALUES($1,'IT-OLD','Legacy','Old','2020-01-01','{10}','quoted') RETURNING id`,
-      [oldInquiry.id],
-    );
-    await db.query(
-      `INSERT INTO itinerary_quotes(itinerary_id,source_version,created_by,snapshot,quote_code,quote_version,inquiry_id,inquiry_version,daily_resource_cost,guide_cost) VALUES($1,1,$2,'{"unchanged":"历史"}', 'QT-OLD',1,$3,1,0,0)`,
-      [oldPlan.id, legacyId, oldInquiry.id],
-    );
-    db.migrations.push(...added);
+    let legacyFlightId = '';
+    await applyIsolationMigrations(db, {
+      from: 1791452400000,
+      seed: async () => {
+        await db.query(
+          `INSERT INTO users(id,username,password_hash,nickname) VALUES($1,'legacy','test-only','Legacy')`,
+          [legacyId],
+        );
+        const [legacyFlight] = await db.query<{ id: string }[]>(
+          `INSERT INTO resource_flights(library,departure_city,arrival_city,flight_number,departure_time,arrival_time) VALUES('shengxu','上海','昆明','MU5820','01:00','02:00') RETURNING id`,
+        );
+        legacyFlightId = legacyFlight.id;
+        // Existing frozen payloads are intentionally incomplete and remain byte-for-byte unchanged.
+        await db.query(
+          `INSERT INTO inquiries(code,owner_id,owner,creator,business_unit,agency_id,contact_id,agency_code,agency_name,contact_name,email,phone,country_or_region,source_channel,original_message,internal_remark,planned_days,lost_reason) VALUES('IQ-OLD',$1,'Legacy','Legacy','shengxu',$2,$3,'OLD','OLD','','','','unmatched','','','',1,'')`,
+          [legacyId, randomUUID(), randomUUID()],
+        );
+        const [oldInquiry] = await db.query<{ id: string }[]>(
+          `SELECT id FROM inquiries WHERE code='IQ-OLD'`,
+        );
+        const [oldPlan] = await db.query<{ id: string }[]>(
+          `INSERT INTO itineraries(inquiry_id,code,creator,title,start_date,pax_tiers,status) VALUES($1,'IT-OLD','Legacy','Old','2020-01-01','{10}','quoted') RETURNING id`,
+          [oldInquiry.id],
+        );
+        await db.query(
+          `INSERT INTO itinerary_quotes(itinerary_id,source_version,created_by,snapshot,quote_code,quote_version,inquiry_id,inquiry_version,daily_resource_cost,guide_cost) VALUES($1,1,$2,'{"unchanged":"历史"}', 'QT-OLD',1,$3,1,0,0)`,
+          [oldPlan.id, legacyId, oldInquiry.id],
+        );
+      },
+    });
     await check(
       'old data incremental migrations preserve IDs/text/freeze and backfill English',
       async () => {
-        assert.equal((await db.runMigrations()).length, 4);
         assert.equal((await db.runMigrations()).length, 0);
         const [u] = await db.query<
           { english_name: string; tour_code: string | null }[]
@@ -235,7 +230,7 @@ async function main() {
           { departure_city: string; departure_airport_id: string | null }[]
         >(
           'SELECT departure_city,departure_airport_id FROM resource_flights WHERE id=$1',
-          [legacyFlight.id],
+          [legacyFlightId],
         );
         assert.deepEqual(f, {
           departure_city: '上海',
@@ -360,6 +355,7 @@ async function main() {
     const input = (
       owner: AuthenticatedUser,
       guideId: string | null = null,
+      start = '2026-09-05',
     ): TourInputDto => ({
       operatorId: owner.id,
       adults: 2,
@@ -374,8 +370,8 @@ async function main() {
             {
               guideId,
               language: 'English',
-              serviceStartDate: '2026-09-05',
-              serviceEndDate: '2026-09-07',
+              serviceStartDate: start,
+              serviceEndDate: addDays(start, 1),
               remark: '',
             },
           ]
@@ -399,10 +395,10 @@ async function main() {
       requestId: 'test',
     });
     const create = (
-      src: Awaited<ReturnType<typeof fixture>>,
+      { start, ...src }: Awaited<ReturnType<typeof fixture>>,
       u: AuthenticatedUser,
       guideId: string | null = null,
-    ) => tours.create({ ...src, ...input(u, guideId) }, u);
+    ) => tours.create({ ...src, ...input(u, guideId, start) }, u);
     const one = await fixture(web, 'website');
     await check(
       'freeze without download is ineligible; reads do not mark; repeat click retains first time',
@@ -448,7 +444,7 @@ async function main() {
         ).value;
         assert.equal(t.dropAt, '2026-09-06 23:30');
         assert.equal(t.totalPeople, 4);
-        assert.equal(t.tourNo, 'KMLX-260905AS1-MYS');
+        assert.equal(t.tourNo, 'LYNX-260905AS1-MYS');
       },
     );
     await check(
@@ -503,7 +499,7 @@ async function main() {
           web.id,
         );
         assert.equal((await leaves.get(l.id as string)).id, l.id);
-        await leaves.delete([l.id as string], sx.id);
+        await leaves.delete(l.id as string, sx.id);
         await rejects(leaves.get(l.id as string), 'RESOURCE_NOT_FOUND');
       },
     );
@@ -515,15 +511,28 @@ async function main() {
       true,
     );
     await check(
-      'same shared guide cannot overlap between website and linxi; conflict has no foreign details',
+      'cross-business overlap requires confirmation and exposes only the allowed tour summary',
       async () => {
-        await assert.rejects(
-          create(otherScope, linxi, g),
-          (e) =>
-            e instanceof BusinessException &&
-            (e.getResponse() as { message: string }).message ===
-              '导游在该服务时段已有安排',
-        );
+        await assert.rejects(create(otherScope, linxi, g), (e) => {
+          assert(e instanceof BusinessException);
+          assert.equal(e.code, 'CONFLICT');
+          assert.equal(e.getStatus(), 409);
+          assert.equal(
+            e.details.reason,
+            'GUIDE_SCHEDULE_CONFIRMATION_REQUIRED',
+          );
+          const [reason] = e.details.reasons as Row[];
+          assert.equal(reason.code, 'SCHEDULE_CONFLICT');
+          assert.deepEqual(reason.tours, [
+            {
+              tourNo: t.tourNo,
+              businessUnit: 'website',
+              serviceStartDate: '2026-09-05',
+              serviceEndDate: '2026-09-06',
+            },
+          ]);
+          return true;
+        });
       },
     );
     await check(
@@ -616,7 +625,7 @@ async function main() {
             businessUnit: 'website',
             language: 'English',
             serviceStartDate: '2026-09-05',
-            serviceEndDate: '2026-09-07',
+            serviceEndDate: '2026-09-06',
             excludeTourId: t.id as string,
           },
           web,
@@ -630,7 +639,7 @@ async function main() {
         await tours.cancel(
           t.id as string,
           { version: t.version as number, reason: 'test' },
-          web,
+          manager,
         );
         await rejects(
           tours.update(t.id as string, { ...input(web, g), version: 3 }, web),
@@ -645,10 +654,9 @@ async function main() {
           pageSize: 20,
           guidePersonId: g,
         });
-        await leaves.delete(
-          existingLeaves.list.map((l) => l.id as string),
-          web.id,
-        );
+        for (const leave of existingLeaves.list) {
+          await leaves.delete(leave.id as string, web.id);
+        }
         const replacement = await create(latest, web, g);
         assert.notEqual(replacement.tourNo, t.tourNo);
         assert.equal(
@@ -659,8 +667,8 @@ async function main() {
         );
         await tours.cancel(
           replacement.id as string,
-          { version: 1, reason: '' },
-          web,
+          { version: 1, reason: 'test' },
+          manager,
         );
       },
     );
@@ -752,7 +760,11 @@ async function main() {
           ]),
           before,
         );
-        await tours.cancel(st.id as string, { version: 1, reason: '' }, sx);
+        await tours.cancel(
+          st.id as string,
+          { version: 1, reason: 'test' },
+          sxManager,
+        );
         assert.equal(
           (await inquiries.detail(standard.inquiryId, actor(sx))).hasActiveTour,
           false,

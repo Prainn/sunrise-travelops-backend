@@ -1,7 +1,5 @@
 import { Transform, Type } from 'class-transformer';
 import {
-  ArrayNotEmpty,
-  IsArray,
   IsIn,
   IsInt,
   IsOptional,
@@ -101,26 +99,6 @@ export class DictionaryItemInputDto {
   @ApiPropertyOptional({ enum: DICTIONARY_TAG_TYPES, default: '' })
   @IsIn(DICTIONARY_TAG_TYPES)
   tagType: DictionaryTagType = '';
-}
-
-export class BatchIdsQueryDto {
-  @ApiProperty({
-    type: [String],
-    format: 'uuid',
-    description: 'Comma-separated UUIDs are also accepted',
-  })
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string'
-      ? value
-          .split(',')
-          .map((id) => id.trim())
-          .filter(Boolean)
-      : value,
-  )
-  @IsArray()
-  @ArrayNotEmpty()
-  @IsUUID('4', { each: true })
-  ids: string[];
 }
 
 export class DictionaryCodeParamDto {

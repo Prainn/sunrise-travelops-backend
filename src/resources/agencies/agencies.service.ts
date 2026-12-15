@@ -4,7 +4,14 @@ import { ResourceValidationService } from '../common/resource-validation.service
 import { ResourceStatus } from '../common/resource.constants';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, Not, Repository } from 'typeorm';
+import {
+  DataSource,
+  EntityManager,
+  In,
+  IsNull,
+  Not,
+  Repository,
+} from 'typeorm';
 import { AuthenticatedUser } from '../../auth/auth.types';
 import { UserEntity, UserStatus } from '../../users/user.entity';
 import { BusinessUnit } from '../../users/user-identity.entity';
@@ -28,16 +35,11 @@ import {
   actualPage,
   auditResponse,
 } from '../common/resource.dto';
-import {
-  assertAllFound,
-  assertMatchingId,
-  assertVersion,
-} from '../common/resource-errors';
+import { assertMatchingId, assertVersion } from '../common/resource-errors';
 import {
   ensureCodeAvailable,
   requireResource,
   requireResourceForUpdate,
-  requireResources,
   insertResource,
 } from '../common/resource-service.helpers';
 
@@ -415,50 +417,26 @@ export class AgenciesService {
     });
   }
 
-  async delete(ids: string[], actorId: string): Promise<void> {
+  async delete(id: string, actorId: string): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(AgencyEntity);
-      const entities = await requireResources(
+      await requireResourceForUpdate(
         repository,
-        ids,
+        id,
         ErrorCode.AGENCY_NOT_FOUND,
       );
-      const uniqueIds = entities.map((entity) => entity.id);
-      await repository
-        .createQueryBuilder('agency')
-        .whereInIds([...uniqueIds].sort())
-        .orderBy('agency.id', 'ASC')
-        .setLock('pessimistic_write')
-        .getMany();
-      if (
-        await repository.existsBy({
-          parentId: In(uniqueIds),
-          id: Not(In(uniqueIds)),
-        })
-      )
+      if (await repository.existsBy({ parentId: id }))
         throw new BusinessException({
           code: ErrorCode.RESOURCE_IN_USE,
           message: '请先删除或移出父级下的二级组团社',
           status: HttpStatus.CONFLICT,
         });
-      await manager
-        .getRepository(AgencyContactEntity)
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .where('agency_id IN (:...ids)', { ids: uniqueIds })
-        .andWhere('deleted_at IS NULL')
-        .execute();
-      await manager
-        .getRepository(AgencyContactEntity)
-        .softDelete({ agencyId: In(uniqueIds) });
-      await repository
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .whereInIds(uniqueIds)
-        .execute();
-      await repository.softDelete(uniqueIds);
+      const contacts = manager.getRepository(AgencyContactEntity);
+      const active = { agencyId: id, deletedAt: IsNull() };
+      await contacts.update(active, { updatedBy: actorId });
+      await contacts.softDelete(active);
+      await repository.update(id, { updatedBy: actorId });
+      await repository.softDelete(id);
     });
   }
 
@@ -560,33 +538,31 @@ export class AgenciesService {
     });
   }
 
-  async deleteContacts(
+  async deleteContact(
     agencyId: string,
-    ids: string[],
+    contactId: string,
     actorId: string,
   ): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
-      await requireResource(
+      await requireResourceForUpdate(
         manager.getRepository(AgencyEntity),
         agencyId,
         ErrorCode.AGENCY_NOT_FOUND,
       );
-      const uniqueIds = [...new Set(ids)];
       const repository = manager.getRepository(AgencyContactEntity);
-      const entities = await repository.findBy({ agencyId, id: In(uniqueIds) });
-      assertAllFound(
-        uniqueIds,
-        entities.map((item) => item.id),
-        ErrorCode.AGENCY_CONTACT_NOT_FOUND,
-      );
-      await repository
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .where('agency_id = :agencyId', { agencyId })
-        .andWhere('id IN (:...ids)', { ids: uniqueIds })
-        .execute();
-      await repository.softDelete({ agencyId, id: In(uniqueIds) });
+      const where = { agencyId, id: contactId };
+      const contact = await repository.findOne({
+        where,
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!contact)
+        throw new BusinessException({
+          code: ErrorCode.AGENCY_CONTACT_NOT_FOUND,
+          message: '该组团社下找不到所选联系人，请重新选择。',
+          status: HttpStatus.NOT_FOUND,
+        });
+      await repository.update(where, { updatedBy: actorId });
+      await repository.softDelete(where);
     });
   }
 

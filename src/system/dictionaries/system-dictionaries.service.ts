@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
-import { ErrorCode, ErrorCodeValue } from '../../common/constants/error-code';
+import { DataSource, IsNull, Repository } from 'typeorm';
+import { ErrorCode } from '../../common/constants/error-code';
 import { BusinessException } from '../../common/exceptions/business.exception';
 import { PageResult } from '../../common/types/page-result';
 import { DictionaryItemEntity } from './dictionary-item.entity';
@@ -117,40 +117,16 @@ export class SystemDictionariesService {
     );
   }
 
-  async deleteDictionaryTypes(ids: string[], actorId: string): Promise<void> {
-    const uniqueIds = [...new Set(ids)];
-    const existing = await this.dictionaryTypes.findBy({ id: In(uniqueIds) });
-    this.assertAllFound(
-      uniqueIds,
-      existing.map((entity) => entity.id),
-      ErrorCode.DICTIONARY_TYPES_NOT_FOUND,
-      '部分系统分类已不存在，请刷新后重新选择。',
-    );
-
+  async deleteDictionaryType(id: string, actorId: string): Promise<void> {
+    await this.requireDictionaryTypeById(id);
     await this.dataSource.transaction(async (manager) => {
-      await manager
-        .getRepository(DictionaryItemEntity)
-        .createQueryBuilder()
-        .update(DictionaryItemEntity)
-        .set({ updatedBy: actorId })
-        .where('type_id IN (:...typeIds)', { typeIds: uniqueIds })
-        .andWhere('deleted_at IS NULL')
-        .execute();
-      await manager
-        .getRepository(DictionaryItemEntity)
-        .softDelete({ typeId: In(uniqueIds) });
-
-      await manager
-        .getRepository(DictionaryTypeEntity)
-        .createQueryBuilder()
-        .update(DictionaryTypeEntity)
-        .set({ updatedBy: actorId })
-        .where('id IN (:...ids)', { ids: uniqueIds })
-        .andWhere('deleted_at IS NULL')
-        .execute();
-      await manager
-        .getRepository(DictionaryTypeEntity)
-        .softDelete({ id: In(uniqueIds) });
+      const items = manager.getRepository(DictionaryItemEntity);
+      const active = { typeId: id, deletedAt: IsNull() };
+      await items.update(active, { updatedBy: actorId });
+      await items.softDelete(active);
+      const types = manager.getRepository(DictionaryTypeEntity);
+      await types.update(id, { updatedBy: actorId });
+      await types.softDelete(id);
     });
   }
 
@@ -278,38 +254,18 @@ export class SystemDictionariesService {
     );
   }
 
-  async deleteDictionaryItems(
+  async deleteDictionaryItem(
     dictCode: string,
-    ids: string[],
+    id: string,
     actorId: string,
   ): Promise<void> {
-    const dictionaryType = await this.requireDictionaryTypeByCode(dictCode);
-    const uniqueIds = [...new Set(ids)];
-    const existing = await this.dictionaryItems.findBy({
-      id: In(uniqueIds),
-      typeId: dictionaryType.id,
-    });
-    this.assertAllFound(
-      uniqueIds,
-      existing.map((entity) => entity.id),
-      ErrorCode.DICTIONARY_ITEMS_NOT_FOUND,
-      '部分项目不属于该系统分类或已不存在，请刷新后重新选择。',
-    );
-
+    const type = await this.requireDictionaryTypeByCode(dictCode);
+    await this.requireDictionaryItem(id, type.id);
     await this.dataSource.transaction(async (manager) => {
-      await manager
-        .getRepository(DictionaryItemEntity)
-        .createQueryBuilder()
-        .update(DictionaryItemEntity)
-        .set({ updatedBy: actorId })
-        .where('id IN (:...ids)', { ids: uniqueIds })
-        .andWhere('type_id = :typeId', { typeId: dictionaryType.id })
-        .andWhere('deleted_at IS NULL')
-        .execute();
-      await manager.getRepository(DictionaryItemEntity).softDelete({
-        id: In(uniqueIds),
-        typeId: dictionaryType.id,
-      });
+      const items = manager.getRepository(DictionaryItemEntity);
+      const where = { id, typeId: type.id };
+      await items.update(where, { updatedBy: actorId });
+      await items.softDelete(where);
     });
   }
 
@@ -399,26 +355,6 @@ export class SystemDictionariesService {
         message: '该系统分类下已有相同的项目值。',
         status: HttpStatus.CONFLICT,
         details: { value },
-      });
-    }
-  }
-
-  private assertAllFound(
-    requestedIds: string[],
-    foundIds: string[],
-    code: ErrorCodeValue,
-    message: string,
-  ): void {
-    const found = new Set(foundIds);
-    const missingIds = requestedIds.filter((id) => !found.has(id));
-    if (missingIds.length > 0) {
-      throw new BusinessException({
-        code,
-        message,
-        status: HttpStatus.NOT_FOUND,
-        details: {
-          missingIds,
-        },
       });
     }
   }

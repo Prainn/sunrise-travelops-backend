@@ -1743,13 +1743,8 @@ async function main() {
         );
       }
       assert.equal(
-        (
-          await request(
-            'DELETE',
-            `/resources/guide-people?ids=${person.id}`,
-            root,
-          )
-        ).status,
+        (await request('DELETE', `/resources/guide-people/${person.id}`, root))
+          .status,
         204,
       );
       assert.equal(

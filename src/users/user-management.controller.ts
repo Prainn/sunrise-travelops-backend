@@ -39,7 +39,6 @@ import {
   CreateUserDto,
   CreatedUserResponse,
   ResetUserPasswordDto,
-  UserBatchIdsQueryDto,
   UserQueryDto,
   UpdateUserDto,
   UserItemResponse,
@@ -161,20 +160,20 @@ export class UserManagementController {
     return this.userManagement.updateBusinessGroup(id, input, user);
   }
 
-  @Delete()
+  @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('sys:user:delete')
   @ApiOperation({
-    summary: 'Soft-delete users',
+    summary: 'Soft-delete a user',
     description:
-      'Preserves WhatsApp message and document authors. Transfer unfinished inquiries before deleting users.',
+      'Preserves WhatsApp message and document authors. Transfer unfinished inquiries before deleting the user.',
   })
   @ApiNoContentResponse()
   delete(
-    @Query() query: UserBatchIdsQueryDto,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.userManagement.delete(query.ids, user);
+    return this.userManagement.delete(id, user);
   }
 
   @Post(':id/feishu-test')

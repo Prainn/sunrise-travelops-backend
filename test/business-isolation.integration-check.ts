@@ -1126,10 +1126,80 @@ async function tourNumbers() {
   assert.equal(loser.reason.details.reasonCode, 'TOUR_NUMBER_TAKEN');
 }
 
+async function singleRecordDeletion() {
+  const base = '/system/dictionaries';
+  const items = base + '/iso_delete/items';
+  const type = await h.call(
+    root,
+    'POST',
+    base,
+    { name: '隔离分类', dictCode: 'iso_delete' },
+    201,
+  );
+  const first = await h.call(
+    root,
+    'POST',
+    items,
+    { label: '第一项', value: 'first' },
+    201,
+  );
+  const second = await h.call(
+    root,
+    'POST',
+    items,
+    { label: '第二项', value: 'second' },
+    201,
+  );
+  const pair = first.id + ',' + second.id;
+  for (const path of [
+    '/users',
+    base,
+    items,
+    '/system/business-dictionaries',
+    '/system/business-dictionaries/country-region/items',
+    '/resources/agencies/' + randomUUID() + '/contacts',
+    ...[
+      'agencies',
+      'attractions',
+      'cities',
+      'flights',
+      'guides',
+      'guide-people',
+      'hotels',
+      'restaurants',
+      'transports',
+      'guide-leaves',
+    ].map((type) => '/resources/' + type),
+  ]) {
+    await h.call(
+      root,
+      'DELETE',
+      path + '?ids=' + pair,
+      undefined,
+      404,
+      'NOT_FOUND',
+    );
+  }
+  await h.call(root, 'DELETE', '/users/' + pair, undefined, 400, 'BAD_REQUEST');
+  await h.call(
+    root,
+    'DELETE',
+    items + '/' + pair,
+    undefined,
+    400,
+    'VALIDATION_ERROR',
+  );
+  await h.call(root, 'DELETE', items + '/' + first.id, undefined, 204);
+  const remaining = await h.call(root, 'GET', items + '/' + second.id);
+  assert.equal(remaining.id, second.id);
+  await h.call(root, 'DELETE', base + '/' + type.id, undefined, 204);
+}
+
 async function main() {
   try {
     await h.start();
     await fixtures();
+    await check('删除接口只接受单条记录，保留同级数据', singleRecordDeletion);
     await check('未认证请求401；有效 JWT 绑定真实会话和当前身份', async () => {
       for (const path of [
         '/ledgers/direct',

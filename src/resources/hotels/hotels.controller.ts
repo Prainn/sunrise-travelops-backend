@@ -25,7 +25,6 @@ import {
   ApiPaginatedResponse,
   ApiSuccessResponse,
 } from '../../common/swagger/api-response.decorator';
-import { BatchIdsQueryDto } from '../common/resource.dto';
 import {
   CreateHotelDto,
   HotelQueryDto,
@@ -74,15 +73,15 @@ export class HotelsController {
   ) {
     return this.service.update(id, input, user.id);
   }
-  @Delete()
+  @Delete(':id')
   @Permissions('resource:hotel:delete')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete hotels' })
+  @ApiOperation({ summary: 'Delete a hotel' })
   @ApiNoContentResponse()
   delete(
-    @Query() query: BatchIdsQueryDto,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.delete(query.ids, user.id);
+    return this.service.delete(id, user.id);
   }
 }

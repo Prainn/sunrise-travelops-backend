@@ -282,7 +282,7 @@ async function run() {
       /不能改为二级/,
     );
     await assert.rejects(
-      scoped(() => service.delete([parent.id], owner.id)),
+      scoped(() => service.delete(parent.id, owner.id)),
       /二级/,
     );
     const missingCoordinator = Object.assign(
@@ -400,8 +400,8 @@ async function run() {
     );
     assert.equal(child.parentId, null);
     assert.equal(child.name, 'HAHNEMANN TRAVEL');
-    await scoped(() => service.delete([parent.id], owner.id));
-    await scoped(() => service.delete([child.id], owner.id));
+    await scoped(() => service.delete(parent.id, owner.id));
+    await scoped(() => service.delete(child.id, owner.id));
     assert.equal(
       await contactRepository.existsBy({ agencyId: child.id }),
       false,

@@ -157,25 +157,17 @@ export class GuidePeopleService {
     });
   }
 
-  async delete(ids: string[], actorId: string): Promise<void> {
+  async delete(id: string, actorId: string): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(GuidePersonEntity);
-      const uniqueIds = [...new Set(ids)].sort();
-      for (const id of uniqueIds) {
-        await requireResourceForUpdate(
-          repository,
-          id,
-          ErrorCode.RESOURCE_NOT_FOUND,
-        );
-        await this.assertNoUpcomingTours(manager, id);
-      }
-      await repository
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .whereInIds(uniqueIds)
-        .execute();
-      await repository.softDelete(uniqueIds);
+      await requireResourceForUpdate(
+        repository,
+        id,
+        ErrorCode.RESOURCE_NOT_FOUND,
+      );
+      await this.assertNoUpcomingTours(manager, id);
+      await repository.update(id, { updatedBy: actorId });
+      await repository.softDelete(id);
     });
   }
 

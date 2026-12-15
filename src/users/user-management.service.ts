@@ -556,8 +556,8 @@ export class UserManagementService {
       return this.getFormDataWithManager(id, actor, manager);
     });
   }
-  async delete(ids: string[], actor: AuthenticatedUser) {
-    if (ids.includes(actor.id))
+  async delete(id: string, actor: AuthenticatedUser) {
+    if (id.toLowerCase() === actor.id.toLowerCase())
       throw new BusinessException({
         code: 'CURRENT_USER_CANNOT_BE_DELETED',
         message: '不能删除当前账号',
@@ -565,33 +565,31 @@ export class UserManagementService {
       });
     await this.dataSource.transaction(async (manager) => {
       await lockAccountLinks(manager);
-      for (const id of [...new Set(ids)].sort()) {
-        const user = await this.requireUser(id, actor, manager, true);
-        if (
-          actor.scope !== 'headquarters' &&
-          actor.roles.includes('BUSINESS_MANAGER') &&
-          user.identities.some(
-            (identity) =>
-              identity.scope === actor.scope &&
-              identity.roles.some((role) => role.code === 'BUSINESS_MANAGER'),
-          )
+      const user = await this.requireUser(id, actor, manager, true);
+      if (
+        actor.scope !== 'headquarters' &&
+        actor.roles.includes('BUSINESS_MANAGER') &&
+        user.identities.some(
+          (identity) =>
+            identity.scope === actor.scope &&
+            identity.roles.some((role) => role.code === 'BUSINESS_MANAGER'),
         )
-          denied('业务部负责人不能删除其他业务部负责人');
-        if (user.accountLinkId)
-          linkError(
-            '请先解除账号关联，再删除账号',
-            'CONFLICT',
-            HttpStatus.CONFLICT,
-          );
-        await this.assertNoUnfinished(id, manager);
-        await manager.query(
-          'DELETE FROM auth_account_sessions WHERE user_id=$1 OR origin_user_id=$1',
-          [id],
+      )
+        denied('业务部负责人不能删除其他业务部负责人');
+      if (user.accountLinkId)
+        linkError(
+          '请先解除账号关联，再删除账号',
+          'CONFLICT',
+          HttpStatus.CONFLICT,
         );
-        await manager.delete(UserIdentityEntity, { userId: id });
-        await manager.update(UserEntity, id, { updatedBy: actor.id });
-        await manager.softDelete(UserEntity, id);
-      }
+      await this.assertNoUnfinished(id, manager);
+      await manager.query(
+        'DELETE FROM auth_account_sessions WHERE user_id=$1 OR origin_user_id=$1',
+        [id],
+      );
+      await manager.delete(UserIdentityEntity, { userId: id });
+      await manager.update(UserEntity, id, { updatedBy: actor.id });
+      await manager.softDelete(UserEntity, id);
     });
   }
   async forceLogout(id: string, actor: AuthenticatedUser): Promise<void> {

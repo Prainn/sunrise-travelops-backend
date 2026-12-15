@@ -412,7 +412,7 @@ async function main() {
   await h.db.query("UPDATE users SET status='disabled' WHERE id=$1", [
     otherManager.id,
   ]);
-  await h.call(root, 'DELETE', '/users?ids=' + otherManager.id, undefined, 204);
+  await h.call(root, 'DELETE', '/users/' + otherManager.id, undefined, 204);
   assert.deepEqual(
     await h.db.query(
       'SELECT actor_identity_id FROM whatsapp_documents WHERE id=$1',
@@ -478,7 +478,7 @@ async function checkDeletedSender(
      VALUES(gen_random_uuid(),'HISTORY','website','Test',1,'Test',$1,'Owner','new') RETURNING id`,
     [sender.id],
   );
-  const remove = '/users?ids=' + sender.id;
+  const remove = '/users/' + sender.id;
   await h.call(
     manager,
     'DELETE',

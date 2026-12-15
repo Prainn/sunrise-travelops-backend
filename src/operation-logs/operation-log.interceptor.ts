@@ -335,16 +335,6 @@ function actionFor(
   return { category: 'resource', label, parentKey };
 }
 
-function ids(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(ids);
-  return typeof value === 'string'
-    ? value
-        .split(',')
-        .map((id) => id.trim())
-        .filter(Boolean)
-    : [];
-}
-
 function safeId(value: unknown): string | undefined {
   if (typeof value !== 'string' && typeof value !== 'number') return undefined;
   const id = String(value);
@@ -596,34 +586,19 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
             item.id ??
             (controller === 'AuthController' ? actor.actorId : undefined)),
     );
-    const targets = handler.startsWith('delete')
-      ? [
-          ...new Set(
-            ids(params.id ?? query.ids)
-              .map(safeId)
-              .filter(Boolean),
-          ),
-        ]
-      : [];
-    const rows = (targets.length ? targets : [id]).map(
-      (recordId): OperationEntry => {
-        const data = { ...(recordId ? { recordId } : {}), ...details };
-        if (
-          !Object.values(data).some((v) => v !== undefined) ||
-          (!recordId && !error)
-        )
-          Object.assign(data, { operation: controller + '.' + handler });
-        return {
-          ...actor,
-          category: action.category,
-          action: action.label,
-          success: result === 'success',
-          result,
-          ip: (req.ip ?? '').slice(0, 64),
-          detail: JSON.stringify(data),
-        };
+    const data = { ...(id ? { recordId: id } : {}), ...details };
+    if (!Object.values(data).some((v) => v !== undefined) || (!id && !error))
+      Object.assign(data, { operation: controller + '.' + handler });
+    await this.logs.append([
+      {
+        ...actor,
+        category: action.category,
+        action: action.label,
+        success: result === 'success',
+        result,
+        ip: (req.ip ?? '').slice(0, 64),
+        detail: JSON.stringify(data),
       },
-    );
-    await this.logs.append(rows);
+    ]);
   }
 }
