@@ -121,6 +121,16 @@ export class TourInputDto extends TourScheduleDto {
 export class DirectLedgerTourDto extends OmitType(TourInputDto, [
   'operatorId',
 ] as const) {
+  @ApiPropertyOptional({
+    maxLength: 160,
+    description: '手动团号，省略时自动生成',
+  })
+  @ValidateIf((_o, value) => value !== undefined)
+  @Transform(trim)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(160)
+  tourNo?: string;
   @IsOptional() @IsUUID() customerId?: string;
   @IsOptional() @IsBoolean() newCustomer?: boolean;
   @IsUUID() countryItemId!: string;
@@ -134,7 +144,35 @@ export class DirectLedgerTourDto extends OmitType(TourInputDto, [
   @Transform(trim) @IsString() @MaxLength(200) contactName = '';
 }
 
+export class TourNumberPreviewDto {
+  @IsIn(UNITS) businessUnit!: (typeof UNITS)[number];
+  @IsDateString({ strict: true }) @Matches(DATE) startDate!: string;
+  @IsOptional() @IsUUID() countryItemId?: string;
+  @IsOptional() @IsString() @MinLength(1) @MaxLength(100) countryCode?: string;
+  @IsOptional() @IsUUID() numberCoordinatorId?: string;
+}
+
+export class TourNumberPreviewResponse {
+  @ApiProperty() tourNo!: string;
+}
+
 export class CreateTourDto extends TourInputDto {
+  @ApiPropertyOptional({
+    maxLength: 160,
+    description: '手动团号，省略时自动生成',
+  })
+  @ValidateIf((_o, value) => value !== undefined)
+  @Transform(trim)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(160)
+  tourNo?: string;
+  @ApiPropertyOptional({
+    description: '自动编号所用的本业务计调，默认当前账号',
+  })
+  @IsOptional()
+  @IsUUID()
+  numberCoordinatorId?: string;
   @IsOptional() @IsUUID() customerId?: string;
   @IsOptional() @IsBoolean() newCustomer?: boolean;
 

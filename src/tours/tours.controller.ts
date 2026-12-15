@@ -37,6 +37,8 @@ import {
   RatingScoreDto,
   TourFlightQueryDto,
   TourFlightOptionResponse,
+  TourNumberPreviewDto,
+  TourNumberPreviewResponse,
   TourOperatorQueryDto,
   TourGuideQueryDto,
   TourGuideSearchResponse,
@@ -68,6 +70,17 @@ export class ToursController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.service.filterOptions(query, actor);
+  }
+
+  @Get('number-preview')
+  @Permissions('tour:create')
+  @ApiOperation({ summary: '预览团号，不占用流水号' })
+  @ApiSuccessResponse({ type: TourNumberPreviewResponse })
+  previewNumber(
+    @Query() query: TourNumberPreviewDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.previewNumber(query, user);
   }
 
   @Get('sources')

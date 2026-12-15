@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { plainToInstance } from 'class-transformer';
+import { CreateTourDto } from '../src/tours/tour.dto';
+import { ToursService } from '../src/tours/tours.service';
+import { BusinessException } from '../src/common/exceptions/business.exception';
 import {
   Actor,
   IsolationHarness,
@@ -183,6 +187,7 @@ async function fixtures() {
             actor.id,
             JSON.stringify({
               itinerary: {
+                title: '普通冻结行程',
                 code: `IT-${planId}`,
                 startDate: '2030-01-01',
                 days: 1,
@@ -205,6 +210,7 @@ async function fixtures() {
             planId,
             `WQT-${quoteId}`,
             JSON.stringify({
+              chinese: { title: '直客冻结行程' },
               itinerary: {
                 code: `WIT-${planId}`,
                 startDate: '2030-01-01',
@@ -869,7 +875,7 @@ async function tours() {
   );
   await check('成团来源：相同有效关联载荷由 ROOT 创建和撤销成功', async () => {
     for (const b of businesses) {
-      const created = await h.call(
+      const created = await h.call<RecordRef & { itinerarySummary: string }>(
         root,
         'POST',
         '/tours',
@@ -877,6 +883,10 @@ async function tours() {
         201,
       );
       assert.equal(created.businessUnit, b.unit);
+      assert.equal(
+        created.itinerarySummary,
+        b.unit === 'shengxu' ? '普通冻结行程' : '直客冻结行程',
+      );
       await h.call(
         root,
         'POST',
@@ -970,6 +980,152 @@ async function tours() {
   );
 }
 
+async function tourNumbers() {
+  const [b, foreign] = businesses;
+  const day = '2031-03-01';
+  const path = `/tours/number-preview?businessUnit=shengxu&startDate=${day}&countryItemId=${countryId}`;
+  await deny(foreign.a, 'GET', path);
+  await deny(admin, 'GET', path);
+  await deny(
+    b.a,
+    'GET',
+    `${path}&numberCoordinatorId=${foreign.a.id}`,
+    undefined,
+    400,
+    'VALIDATION_ERROR',
+  );
+  const preview = () =>
+    h.call<{ tourNo: string }>(
+      b.a,
+      'GET',
+      `${path}&numberCoordinatorId=${b.b.id}`,
+    );
+  const expected = await preview();
+  assert.deepEqual(await preview(), expected);
+  const input = (startDate: string, time: string) => ({
+    ...b.tourInputs[0],
+    manualSource: { ...(b.tourInputs[0].manualSource as object), startDate },
+    pickupAt: `${startDate} ${time}`,
+    dropAt: `${startDate} 23:00`,
+  });
+  type Tour = RecordRef & {
+    tourNo: string;
+    creatorId: string;
+    collectCoordinatorId: string;
+  };
+  const automatic = await h.call<Tour>(
+    b.a,
+    'POST',
+    '/tours',
+    {
+      ...input(day, '14:00'),
+      numberCoordinatorId: b.b.id,
+    },
+    201,
+  );
+  assert.equal(automatic.tourNo, expected.tourNo);
+  assert.equal(automatic.creatorId, b.a.id);
+  assert.equal(automatic.collectCoordinatorId, b.a.id);
+  await deny(b.b, 'GET', `/tours/${automatic.id}`, undefined, 404, 'NOT_FOUND');
+  const manual = { ...input(day, '09:00'), tourNo: '  Test-Manual  ' };
+  const saved = await h.call<Tour>(b.a, 'POST', '/tours', manual, 201);
+  assert.equal(saved.tourNo, 'Test-Manual');
+  const duplicate = { ...manual, tourNo: 'TEST-MANUAL' };
+  await deny(b.a, 'POST', '/tours', duplicate, 409, 'CONFLICT');
+  await h.call(
+    b.manager,
+    'POST',
+    `/tours/${saved.id}/cancel`,
+    { version: saved.version, reason: '验证团号不可复用' },
+    201,
+  );
+  await deny(b.a, 'POST', '/tours', duplicate, 409, 'CONFLICT');
+  await deny(
+    b.a,
+    'POST',
+    '/tours',
+    { ...manual, tourNo: '  ' },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const last = await h.call<Tour>(
+    b.a,
+    'POST',
+    '/tours',
+    input('2031-03-31', '08:00'),
+    201,
+  );
+  for (const [index, item] of [saved, automatic, last].entries()) {
+    const page = await h.call<Page>(
+      b.a,
+      'GET',
+      `/tours?from=${day}&to=2031-03-31&pageSize=1&page=${index + 1}`,
+    );
+    assert.equal(page.list[0].id, item.id);
+  }
+  const normal = await h.call<Page>(b.a, 'GET', '/tours?pageSize=1');
+  assert.equal(normal.list[0].id, last.id);
+  const ledger = {
+    ...foreign.ledgerInputs[1],
+    orderStatus: 'converted',
+    tour: {
+      tourNo: saved.tourNo,
+      countryItemId: countryId,
+      itinerarySummary: '台账补团',
+      startDate: day,
+      days: 1,
+      adults: 2,
+      children: 0,
+      leaders: 0,
+      shopping: false,
+      guideServices: [],
+      scheduleMode: 'manual',
+      pickupAt: `${day} 09:00`,
+      dropAt: `${day} 18:00`,
+    },
+  };
+  await h.unchanged(() =>
+    deny(foreign.b, 'POST', '/ledgers/direct', ledger, 409, 'CONFLICT'),
+  );
+  ledger.tour.tourNo = 'Ledger-Unique';
+  const converted = await h.call<{ tours: Tour[] }>(
+    foreign.b,
+    'POST',
+    '/ledgers/direct',
+    ledger,
+    201,
+  );
+  assert.equal(converted.tours[0].tourNo, ledger.tour.tourNo);
+  const service = h.get(ToursService);
+  // 不同账号的流水互不阻塞，手填同一团号时必须只有一个事务成功。
+  const race = await Promise.allSettled(
+    [b.a, b.b].map((actor, index) =>
+      service.create(
+        plainToInstance(CreateTourDto, {
+          ...b.tourInputs[index],
+          tourNo: index ? 'race-123' : 'RACE-123',
+        }),
+        {
+          ...actor,
+          username: 'test',
+          nickname: 'test',
+          deptId: null,
+          deptName: '',
+          scopeName: '',
+          menuKeys: [],
+          roles: ['COORDINATOR'],
+          permissions: ['tour:create', 'tour:list', 'resource:agency:list'],
+        },
+      ),
+    ),
+  );
+  assert.equal(race.filter((r) => r.status === 'fulfilled').length, 1);
+  const loser = race.find((r) => r.status === 'rejected');
+  assert(loser?.reason instanceof BusinessException);
+  assert.equal(loser.reason.getStatus(), 409);
+  assert.equal(loser.reason.details.reasonCode, 'TOUR_NUMBER_TAKEN');
+}
+
 async function main() {
   try {
     await h.start();
@@ -996,6 +1152,7 @@ async function main() {
     await inquiries();
     await boundaries();
     await agencyCountry();
+    await check('成团编号预览、代建、撤销查重与日期分页', tourNumbers);
     console.log(
       `Business isolation passed: ${groups} groups, ${h.requests} HTTP checks; real JWT/guards/services/PostgreSQL. No business database accessed.`,
     );
