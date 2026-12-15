@@ -46,6 +46,7 @@ import {
   TourGuideSearchResponse,
   TourLanguageQueryDto,
   TourInputDto,
+  TourNumberPreviewDto,
   TourQueryDto,
   TourSourceQueryDto,
   UpdateTourDto,
@@ -78,6 +79,13 @@ const invalid = (message: string): never =>
   fail(ErrorCode.VALIDATION_ERROR, message, HttpStatus.BAD_REQUEST);
 const conflict = (message: string): never =>
   fail(ErrorCode.CONFLICT, message, HttpStatus.CONFLICT);
+const duplicateTourNumber = (): never =>
+  fail(
+    ErrorCode.CONFLICT,
+    '团号已使用，已撤销的团号也不能重复，请修改后保存',
+    HttpStatus.CONFLICT,
+    { reasonCode: 'TOUR_NUMBER_TAKEN' },
+  );
 const forbidden = (): never =>
   fail(ErrorCode.AUTH_FORBIDDEN, '', HttpStatus.FORBIDDEN);
 const notFound = (): never =>
@@ -118,7 +126,12 @@ const TOUR_SELECT = `t.id, t.tour_no AS "tourNo", t.source_module AS "sourceModu
   t.adults, t.children, t.leaders, (t.adults + t.children + t.leaders) AS "totalPeople",
   t.language, t.shopping, t.pickup_flight_id AS "pickupFlightId", t.drop_flight_id AS "dropFlightId",
   t.pickup_flight AS "pickupFlight", t.drop_flight AS "dropFlight",
-  t.schedule_mode AS "scheduleMode", t.itinerary_summary AS "itinerarySummary",
+  t.schedule_mode AS "scheduleMode",
+  CASE t.source_module
+    WHEN 'standard' THEN COALESCE((SELECT q.snapshot #>> '{itinerary,title}' FROM itinerary_quotes q WHERE q.id=t.quote_id AND q.itinerary_id=t.itinerary_id), '')
+    WHEN 'website' THEN COALESCE((SELECT q.snapshot #>> '{chinese,title}' FROM website_quotations q WHERE q.id=t.quote_id AND q.itinerary_id=t.itinerary_id), '')
+    ELSE t.itinerary_summary
+  END AS "itinerarySummary",
   ${guideServicesJson('t')} AS "guideServices", t.remark, t.status,
   t.cancelled_at AS "cancelledAt", t.cancel_reason AS "cancelReason", t.version,
   t.created_at AS "createdAt", t.updated_at AS "updatedAt"`;
@@ -384,9 +397,13 @@ export class ToursService {
       `SELECT count(*) FROM ${TOUR_FROM} ${where}`,
       params,
     );
+    const order =
+      query.from || query.to
+        ? 't.start_date ASC, t.pickup_at ASC, t.tour_no, t.id'
+        : 't.start_date DESC, t.created_at DESC, t.id';
     const list = await this.db.query<Row[]>(
       `SELECT ${TOUR_SELECT} FROM ${TOUR_FROM} ${where}
-       ORDER BY t.start_date DESC, t.created_at DESC, t.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+       ORDER BY ${order} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, query.pageSize, (query.page - 1) * query.pageSize],
     );
     return {
@@ -792,8 +809,10 @@ export class ToursService {
   }
 
   private async operator(manager: EntityManager, id: string, unit: Unit) {
-    const rows = await manager.query<{ id: string; name: string }[]>(
-      `SELECT u.id, u.nickname AS name FROM users u
+    const rows = await manager.query<
+      { id: string; name: string; tourCode: string | null }[]
+    >(
+      `SELECT u.id, u.nickname AS name, u.tour_code AS "tourCode" FROM users u
        JOIN user_identities i ON i.user_id = u.id AND i.scope = $2
        WHERE u.id = $1 AND u.status = 'enabled' AND u.deleted_at IS NULL AND EXISTS (
          SELECT 1 FROM identity_roles ir JOIN roles r ON r.id = ir.role_id
@@ -935,6 +954,101 @@ export class ToursService {
     };
   }
 
+  private async numberingAccount(
+    manager: EntityManager,
+    user: AuthenticatedUser,
+    unit: Unit,
+    coordinatorId?: string,
+  ) {
+    const [creator] = await manager.query<{ tour_code: string | null }[]>(
+      'SELECT tour_code FROM users WHERE id = $1',
+      [user.id],
+    );
+    const creatorCode = creator?.tour_code || invalid('当前账号未设置团号标识');
+    if (!coordinatorId || coordinatorId === user.id)
+      return { id: user.id, code: creatorCode, creatorCode };
+    const coordinator = await this.operator(manager, coordinatorId, unit);
+    return {
+      id: coordinator.id,
+      code: coordinator.tourCode || invalid('所选计调未设置团号标识'),
+      creatorCode,
+    };
+  }
+
+  async previewNumber(query: TourNumberPreviewDto, user: AuthenticatedUser) {
+    this.require(user, 'tour:create');
+    if (!this.unitAllowed(user, query.businessUnit)) forbidden();
+    if (Boolean(query.countryItemId) === Boolean(query.countryCode))
+      invalid('请选择一个国家或地区');
+    let country = query.countryCode;
+    if (query.countryItemId) {
+      const [item] = await this.db.query<{ code: string }[]>(
+        `SELECT i.code FROM system_business_dictionary_items i
+          JOIN system_business_dictionary_types t ON t.id=i.type_id
+          WHERE i.id=$1 AND t.code='country-region' AND t.deleted_at IS NULL AND i.status='enabled' AND i.deleted_at IS NULL`,
+        [query.countryItemId],
+      );
+      country = item?.code;
+    }
+    if (!country?.trim()) invalid('请选择有效的国家和地区');
+    const account = await this.numberingAccount(
+      this.db.manager,
+      user,
+      query.businessUnit,
+      query.numberCoordinatorId,
+    );
+    const [counter] = await this.db.query<{ last_value: number }[]>(
+      'SELECT last_value FROM tour_number_counters WHERE creator_id=$1 AND pickup_date=$2',
+      [account.id, query.startDate],
+    );
+    const tourNo = await this.automaticNumber(
+      this.db.manager,
+      query.businessUnit,
+      query.startDate,
+      country!,
+      account.code,
+      (counter?.last_value ?? 0) + 1,
+      false,
+    );
+    return { tourNo };
+  }
+
+  // 预览不占号。正式保存时手填与自动编号共用同一把锁，撤销记录也参与查重。
+  private async numberTaken(
+    manager: EntityManager,
+    value: string,
+    lock: boolean,
+  ) {
+    if (lock)
+      await manager.query('SELECT pg_advisory_xact_lock(hashtext(lower($1)))', [
+        value,
+      ]);
+    const rows = await manager.query<unknown[]>(
+      'SELECT 1 FROM tours WHERE lower(tour_no) = lower($1) LIMIT 1',
+      [value],
+    );
+    return rows.length > 0;
+  }
+
+  private async automaticNumber(
+    manager: EntityManager,
+    unit: Unit,
+    date: string,
+    country: string,
+    code: string,
+    sequence: number,
+    lock: boolean,
+  ) {
+    const prefix = { shengxu: 'YNSS', website: 'LYNX', linxi: 'KMLX' }[unit];
+    const base = tourNumberBase(prefix, date, code, country);
+    const taken = new Set<string>();
+    for (;;) {
+      const candidate = pickTourNumber(base, sequence, taken);
+      if (!(await this.numberTaken(manager, candidate, lock))) return candidate;
+      taken.add(candidate);
+    }
+  }
+
   async create(
     input: CreateTourDto,
     user: AuthenticatedUser,
@@ -1062,12 +1176,14 @@ export class ToursService {
       invalid('询盘缺少国家和地区，请先补齐');
     if (!Number.isInteger(src.days) || src.days < 1 || src.days > 365)
       invalid('服务天数须为 1–365 之间的整数');
-    const creator = await manager.query<{ tour_code: string | null }[]>(
-      'SELECT tour_code FROM users WHERE id = $1',
-      [user.id],
+    if (input.tourNo !== undefined && input.numberCoordinatorId)
+      invalid('手填团号时无需指定编号计调');
+    const account = await this.numberingAccount(
+      manager,
+      user,
+      src.businessUnit,
+      input.numberCoordinatorId,
     );
-    const creatorCode = creator[0]?.tour_code;
-    if (!creatorCode) invalid('当前账号未设置团号标识');
     const {
       pickup,
       drop,
@@ -1090,36 +1206,30 @@ export class ToursService {
       onChange,
     );
 
-    // Per creator and pickup date; gaps from cancelled tours are never reused.
+    // 手填保留创建账号的流水记录，指定计调生成时按该计调的接团日取号。
     const counter = await manager.query<{ last_value: number }[]>(
       `INSERT INTO tour_number_counters (creator_id, pickup_date, last_value) VALUES ($1, $2, 1)
          ON CONFLICT (creator_id, pickup_date) DO UPDATE SET last_value = tour_number_counters.last_value + 1
          RETURNING last_value`,
-      [user.id, src.startDate],
+      [account.id, src.startDate],
     );
     const sequence = counter[0].last_value;
-    const base = tourNumberBase(
-      src.businessUnit === 'shengxu'
-        ? 'YNSS'
-        : src.businessUnit === 'website'
-          ? 'LYNX'
-          : 'KMLX',
-      src.startDate!,
-      creatorCode!,
-      src.countryCode!,
-    );
-    await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
-      base.head + base.tail,
-    ]);
-    const taken = await manager.query<{ tour_no: string }[]>(
-      'SELECT tour_no FROM tours WHERE tour_no LIKE $1',
-      [`${base.head}%${base.tail}`],
-    );
-    const tourNo = pickTourNumber(
-      base,
-      sequence,
-      new Set(taken.map((r) => r.tour_no)),
-    );
+    const tourNo =
+      input.tourNo ??
+      (await this.automaticNumber(
+        manager,
+        src.businessUnit,
+        src.startDate!,
+        src.countryCode!,
+        account.code,
+        sequence,
+        true,
+      ));
+    if (
+      input.tourNo !== undefined &&
+      (await this.numberTaken(manager, tourNo, true))
+    )
+      duplicateTourNumber();
     if (src.businessUnit === 'website')
       await manager.query("SET LOCAL travelops.customer_selection = 'enabled'");
     let customerId = input.customerId ?? null;
@@ -1178,7 +1288,7 @@ export class ToursService {
           src.countryCode,
           src.countryName,
           user.id,
-          creatorCode,
+          account.creatorCode,
           sequence,
           src.ownerId,
           src.ownerName,
@@ -1203,6 +1313,14 @@ export class ToursService {
         ],
       )
       .catch((err: unknown) => {
+        if (
+          err instanceof Error &&
+          'code' in err &&
+          err.code === '23505' &&
+          'constraint' in err &&
+          err.constraint === 'uq_tours_tour_no'
+        )
+          duplicateTourNumber();
         if (err instanceof Error && 'code' in err && err.code === 'P7401') {
           throw new BusinessException({
             code: 'CONFLICT',

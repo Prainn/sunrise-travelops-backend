@@ -211,9 +211,12 @@ describe('manual tour contract and scope', () => {
     ]);
     expect(write[1]?.slice(32, 36)).toEqual([null, null, null, null]);
     expect(
-      query.mock.calls.some(([sql]) =>
-        /FROM (inquiries|website_inquiries|itinerary_quotes)/.test(sql),
-      ),
+      // 创建手工团不解析询盘；写入后的通用详情 SQL 按来源分支读取冻结标题。
+      query.mock.calls
+        .slice(0, query.mock.calls.indexOf(write))
+        .some(([sql]) =>
+          /FROM (inquiries|website_inquiries|itinerary_quotes)/.test(sql),
+        ),
     ).toBe(false);
   });
   it.each(['UNKNOWN', 'custom-region-123', 'C'.repeat(100)])(
