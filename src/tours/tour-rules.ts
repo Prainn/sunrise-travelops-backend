@@ -39,21 +39,24 @@ export interface TourSchedule {
   occupyTo: string;
 }
 
-/**
- * pickup = S + arrival time; drop = (S + N days) + departure time - 3h.
- * The full timestamp is shifted so cross-day/month/year results are exact.
- */
+export interface TourCalendar {
+  isSeries?: boolean;
+  serviceDates?: string[] | null;
+}
+
+/** 系列团在第 N 天离境，其他团沿用末次服务日的次日。 */
 export function tourSchedule(
   startDate: string,
   days: number,
   arrivalTime: string,
   departureTime: string,
-  lastServiceDate?: string,
+  { isSeries, serviceDates }: TourCalendar = {},
 ): TourSchedule {
   const pickup = parseDate(startDate) + parseTime(arrivalTime);
+  const lastServiceDate = serviceDates?.at(-1);
   const departureDay = lastServiceDate
     ? parseDate(lastServiceDate) + DAY_MS
-    : parseDate(startDate) + days * DAY_MS;
+    : parseDate(startDate) + (isSeries ? days - 1 : days) * DAY_MS;
   const drop = departureDay + parseTime(departureTime) - 3 * 3_600_000;
   if (drop < pickup) throw new Error('Drop time cannot precede pickup time');
   return {
