@@ -1,3 +1,4 @@
+import { NotificationPoller } from '../notifications/notification-poller';
 import type { LoginScope } from '../users/user-identity.entity';
 import { notificationAccess } from '../notifications/identity-notifications';
 import { notificationPolicy } from '../notifications/notification-settings';
@@ -25,27 +26,22 @@ interface Recipient {
 }
 @Injectable()
 export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
-  private timer?: ReturnType<typeof setInterval>;
-  private running?: Promise<void>;
+  private readonly poller = new NotificationPoller(
+    60000,
+    () => this.drain(),
+    () => this.logger.error('Inquiry reminder worker failed'),
+  );
   private readonly logger = new Logger(InquiryRemindersService.name);
   constructor(
     private readonly db: DataSource,
     private readonly feishu: FeishuService,
   ) {}
   onModuleInit() {
-    this.timer = setInterval(() => {
-      if (!this.running)
-        this.running = this.drain()
-          .catch(() => this.logger.error('Inquiry reminder worker failed'))
-          .finally(() => {
-            this.running = undefined;
-          });
-    }, 5000);
-    this.timer.unref();
+    this.poller.start();
   }
+
   async onModuleDestroy() {
-    clearInterval(this.timer);
-    await this.running;
+    await this.poller.stop();
   }
   async availability(manager: EntityManager, inquiryId: string) {
     if (!this.feishu.configured)
@@ -95,7 +91,7 @@ export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
       const candidate = await this.db.query<Job[]>(
         `SELECT * FROM inquiry_follow_up_reminders WHERE status='pending' AND digest_at IS NULL AND due_at<=now() ORDER BY due_at,id LIMIT 1`,
       );
-      if (!candidate[0]) break;
+      if (!candidate[0]) return false;
       const job = candidate[0];
       const claimed = await this.db.transaction(async (manager) => {
         await manager.query('SELECT id FROM inquiries WHERE id=$1 FOR UPDATE', [
@@ -194,5 +190,6 @@ export class InquiryRemindersService implements OnModuleInit, OnModuleDestroy {
         );
       }
     }
+    return true;
   }
 }

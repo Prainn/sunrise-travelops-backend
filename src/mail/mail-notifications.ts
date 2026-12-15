@@ -1,3 +1,4 @@
+import { wakeAfterCommit } from '../notifications/notification-poller';
 import { EntityManager } from 'typeorm';
 import { notificationPolicy } from '../notifications/notification-settings';
 import { websiteNotificationRecipients } from '../notifications/website-notification-recipients';
@@ -53,6 +54,7 @@ export async function enqueueMailInbound(
       [threadId, messageId, recipient.id, recipient.openId, policy.resume],
     );
   }
+  if (recipients.length && !policy.resume) wakeAfterCommit(manager, 'mail');
 }
 
 export async function enqueueMailAssignment(
@@ -84,4 +86,5 @@ export async function enqueueMailAssignment(
      ORDER BY m.occurred_at,m.id LIMIT 1 ON CONFLICT(assignment_id) DO NOTHING`,
     [assignmentId, threadId, ownerId, recipient.openId, policy.resume],
   );
+  if (!policy.resume) wakeAfterCommit(manager, 'mail');
 }

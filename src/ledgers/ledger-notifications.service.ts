@@ -1,3 +1,4 @@
+import { NotificationPoller } from '../notifications/notification-poller';
 import {
   NotificationType,
   notificationPolicy,
@@ -42,30 +43,22 @@ export class LedgerNotificationsService
   implements OnModuleInit, OnModuleDestroy
 {
   private readonly logger = new Logger(LedgerNotificationsService.name);
-  private timer?: ReturnType<typeof setInterval>;
-  private running?: Promise<void>;
+  private readonly poller = new NotificationPoller(
+    15000,
+    () => this.drain(),
+    () => this.logger.error('Feishu notification worker failed'),
+  );
   constructor(
     private readonly db: DataSource,
     private readonly feishu: FeishuService,
   ) {}
 
   onModuleInit() {
-    this.timer = setInterval(() => {
-      if (!this.running && this.feishu.configured) {
-        this.running = this.drain()
-          .catch(() => {
-            this.logger.error('Feishu notification worker failed');
-          })
-          .finally(() => {
-            this.running = undefined;
-          });
-      }
-    }, 5000);
-    this.timer.unref();
+    this.poller.start();
   }
+
   async onModuleDestroy() {
-    clearInterval(this.timer);
-    await this.running;
+    await this.poller.stop();
   }
 
   private async recipients(
@@ -133,7 +126,7 @@ export class LedgerNotificationsService
   }
 
   async drain() {
-    if (!this.feishu.configured) return;
+    if (!this.feishu.configured) return false;
     // Each claim stays locked through delivery, so multiple API processes cannot send it concurrently.
     for (let count = 0; count < 10; count++) {
       const processed = await this.db.transaction(async (manager) => {
@@ -228,7 +221,8 @@ export class LedgerNotificationsService
         }
         return true;
       });
-      if (!processed) break;
+      if (!processed) return false;
     }
+    return true;
   }
 }
