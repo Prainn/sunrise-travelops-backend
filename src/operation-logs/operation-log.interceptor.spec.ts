@@ -497,30 +497,27 @@ describe('OperationLogInterceptor', () => {
     },
   );
 
-  it('records each deleted resource ID and its parent ID', async () => {
+  it('records only the deleted contact and its parent even with extraneous query parameters', async () => {
     const request = {
       user: actor,
       body: {},
-      params: { restaurantId: '65182725-0c03-52bd-8e62-f8e0274d124f' },
-      query: {
-        ids: '56d6533f-c396-53d3-bf91-f6853b47b9d7,3af3787e-92c9-5978-95a3-b70df213592a',
+      params: {
+        agencyId: '65182725-0c03-52bd-8e62-f8e0274d124f',
+        contactId: '56d6533f-c396-53d3-bf91-f6853b47b9d7',
       },
+      query: { ids: '3af3787e-92c9-5978-95a3-b70df213592a' },
       ip: '127.0.0.1',
     };
     await firstValueFrom(
       interceptor.intercept(
-        context('RestaurantsController', 'deletePrices', request),
+        context('AgenciesController', 'deleteContact', request),
         { handle: () => of(undefined) } as CallHandler,
       ),
     );
     expect(entries.map((entry) => [entry.action, entry.detail])).toEqual([
       [
-        '删除餐厅价格',
+        '删除组团社联系人',
         '{"recordId":"56d6533f-c396-53d3-bf91-f6853b47b9d7","parentId":"65182725-0c03-52bd-8e62-f8e0274d124f"}',
-      ],
-      [
-        '删除餐厅价格',
-        '{"recordId":"3af3787e-92c9-5978-95a3-b70df213592a","parentId":"65182725-0c03-52bd-8e62-f8e0274d124f"}',
       ],
     ]);
   });
@@ -700,17 +697,11 @@ describe('OperationLogInterceptor', () => {
     expect(JSON.stringify(entries)).not.toContain('private-name');
   });
 
-  it('logs each failed batch-delete target and preserves the failure', async () => {
+  it('logs the failed deletion and preserves the failure', async () => {
     const failure = new Error('rejected');
     const request = {
       user: actor,
-      params: {},
-      query: {
-        ids: [
-          '54ea1f3a-1ff0-58d8-8d4f-599fc272846b',
-          '0595bcce-f971-5f69-8994-85831a6a1964',
-        ],
-      },
+      params: { id: '54ea1f3a-1ff0-58d8-8d4f-599fc272846b' },
       body: {},
     };
     await expect(
@@ -728,10 +719,7 @@ describe('OperationLogInterceptor', () => {
         const detail = JSON.parse(entry.detail) as { recordId: string };
         return [entry.success, detail.recordId];
       }),
-    ).toEqual([
-      [false, '54ea1f3a-1ff0-58d8-8d4f-599fc272846b'],
-      [false, '0595bcce-f971-5f69-8994-85831a6a1964'],
-    ]);
+    ).toEqual([[false, '54ea1f3a-1ff0-58d8-8d4f-599fc272846b']]);
   });
 
   it('ignores reads, health, polling and token refresh even with a user marker', async () => {

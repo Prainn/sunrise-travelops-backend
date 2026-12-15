@@ -42,6 +42,8 @@ interface Tour {
   id: string;
   version: number;
   startDate: string;
+  dropAt: string;
+  occupyTo: string;
   isSeriesSource: boolean;
   guideServices: {
     id: string;
@@ -652,11 +654,7 @@ async function main() {
       'SELECT id FROM itinerary_quotes WHERE itinerary_id=$1',
       [plan.id],
     );
-    const tourBody = {
-      sourceModule: 'standard',
-      inquiryId: inquiry.id,
-      quoteId: quote.id,
-      seriesStartDate: '2030-02-01',
+    const tourFields = {
       operatorId: owner.id,
       adults: 20,
       children: 0,
@@ -667,6 +665,13 @@ async function main() {
       dropFlightId: flight.id,
       guideServices: [],
       remark: '',
+    };
+    const tourBody = {
+      ...tourFields,
+      sourceModule: 'standard',
+      inquiryId: inquiry.id,
+      quoteId: quote.id,
+      seriesStartDate: '2030-02-01',
     };
     inquiry = await h.call<Inquiry>(owner, 'GET', `/inquiries/${inquiry.id}`);
     const newFollow = async (days: number | null = 3) => {
@@ -697,6 +702,9 @@ async function main() {
     const firstFollow = await newFollow();
     const t1 = await h.call<Tour>(owner, 'POST', '/tours', tourBody, 201);
     assert(t1.isSeriesSource);
+    // The third day is display-only. The departure flight is on D2.
+    assert.equal(t1.dropAt, '2030-02-02 09:10');
+    assert.equal(t1.occupyTo, '2030-02-02');
     const afterTour = await h.call<Page<Follow>>(
       owner,
       'GET',
@@ -715,6 +723,28 @@ async function main() {
     );
     assert.notEqual(t1.id, t2.id);
     assert.equal(t2.startDate, '2030-03-01');
+    assert.equal(t2.dropAt, '2030-03-02 09:10');
+    const rescheduled = await h.call<Tour>(owner, 'PUT', `/tours/${t2.id}`, {
+      ...tourFields,
+      version: t2.version,
+      seriesStartDate: '2030-03-31',
+    });
+    assert.equal(rescheduled.dropAt, '2030-04-01 09:10');
+    assert.equal(rescheduled.occupyTo, '2030-04-01');
+    const linked = await h.call<Page<Tour>>(
+      owner,
+      'GET',
+      `/tours?inquiryId=${inquiry.id}&page=1&pageSize=20`,
+    );
+    assert.equal(linked.total, 2);
+    assert.equal(
+      linked.list.find((row) => row.id === t1.id)?.dropAt,
+      t1.dropAt,
+    );
+    assert.equal(
+      linked.list.find((row) => row.id === t2.id)?.dropAt,
+      rescheduled.dropAt,
+    );
     const sources = await h.call<{ inquiryId: string }[]>(
       owner,
       'GET',

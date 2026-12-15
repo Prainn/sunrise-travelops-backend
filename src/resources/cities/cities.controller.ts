@@ -25,7 +25,6 @@ import {
   ApiPaginatedResponse,
   ApiSuccessResponse,
 } from '../../common/swagger/api-response.decorator';
-import { BatchIdsQueryDto } from '../common/resource.dto';
 import {
   CreateCityDto,
   CityQueryDto,
@@ -79,15 +78,15 @@ export class CitiesController {
   ) {
     return this.service.update(id, input, user.id);
   }
-  @Delete()
+  @Delete(':id')
   @Permissions('resource:city:delete')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete cities' })
+  @ApiOperation({ summary: 'Delete a city' })
   @ApiNoContentResponse()
   delete(
-    @Query() query: BatchIdsQueryDto,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.delete(query.ids, user.id);
+    return this.service.delete(id, user.id);
   }
 }

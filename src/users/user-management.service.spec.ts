@@ -103,10 +103,20 @@ describe('UserManagementService.delete', () => {
     return { service, manager };
   }
 
+  it('rejects deleting the current account even if the UUID case differs', async () => {
+    const { service, manager } = setup(['COORDINATOR']);
+    await expect(
+      service.delete(actor.id.toUpperCase(), actor),
+    ).rejects.toMatchObject({
+      response: { code: 'CURRENT_USER_CANNOT_BE_DELETED' },
+    });
+    expect(manager.softDelete).not.toHaveBeenCalled();
+  });
+
   it('rejects deleting another business manager before changing the account', async () => {
     const { service, manager } = setup(['BUSINESS_MANAGER']);
 
-    await expect(service.delete(['target-id'], actor)).rejects.toMatchObject({
+    await expect(service.delete('target-id', actor)).rejects.toMatchObject({
       response: { code: 'AUTH_FORBIDDEN' },
     });
     expect(manager.delete).not.toHaveBeenCalled();
@@ -122,13 +132,13 @@ describe('UserManagementService.delete', () => {
     const error = new QueryFailedError('', [], cause);
     manager.delete.mockRejectedValueOnce(error);
 
-    await expect(service.delete(['target-id'], actor)).rejects.toBe(error);
+    await expect(service.delete('target-id', actor)).rejects.toBe(error);
   });
 
   it('allows deleting an ordinary account in the same business', async () => {
     const { service, manager } = setup(['COORDINATOR']);
 
-    await service.delete(['target-id'], actor);
+    await service.delete('target-id', actor);
     expect(manager.softDelete).toHaveBeenCalledWith(UserEntity, 'target-id');
   });
 });

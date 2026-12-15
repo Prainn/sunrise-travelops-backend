@@ -55,6 +55,7 @@ import {
   BASE_FIELDS,
   BONUS_FIELDS,
   RatingInput,
+  type TourCalendar,
   pickTourNumber,
   ratingStats,
   manualTourSchedule,
@@ -137,9 +138,7 @@ const TOUR_SELECT = `t.id, t.tour_no AS "tourNo", t.source_module AS "sourceModu
   t.created_at AS "createdAt", t.updated_at AS "updatedAt"`;
 const TOUR_FROM = `tours t`;
 
-interface Resolved {
-  serviceDates?: string[] | null;
-  isSeries?: boolean;
+interface Resolved extends TourCalendar {
   module: Source | 'manual';
   inquiryId: string | null;
   inquiryCode: string | null;
@@ -635,10 +634,10 @@ export class ToursService {
     days: number,
     arrival: string,
     departure: string,
-    lastServiceDate?: string,
+    calendar: TourCalendar,
   ) {
     try {
-      return tourSchedule(start, days, arrival, departure, lastServiceDate);
+      return tourSchedule(start, days, arrival, departure, calendar);
     } catch {
       return invalid('行程日期或航班时刻无效');
     }
@@ -649,7 +648,7 @@ export class ToursService {
     input: TourScheduleDto,
     startDate: string,
     days: number,
-    serviceDates?: string[] | null,
+    calendar: TourCalendar,
     existing: Row | null = null,
   ) {
     if (input.scheduleMode === 'manual') {
@@ -693,7 +692,7 @@ export class ToursService {
         days,
         pickup.arrivalTime,
         drop.departureTime,
-        serviceDates?.at(-1),
+        calendar,
       ),
     };
   }
@@ -1192,13 +1191,7 @@ export class ToursService {
       pickup,
       drop,
       schedule: s,
-    } = await this.booking(
-      manager,
-      input,
-      src.startDate!,
-      src.days,
-      src.serviceDates,
-    );
+    } = await this.booking(manager, input, src.startDate!, src.days, src);
     const operator =
       ledger?.operator ??
       (await this.operator(manager, input.operatorId, src.businessUnit));
@@ -1416,7 +1409,10 @@ export class ToursService {
         input,
         input.seriesStartDate ?? src?.startDate ?? (tour.start_date as string),
         src?.days ?? (tour.days as number),
-        tour.service_dates as string[] | null,
+        {
+          isSeries: tour.is_series_source === true,
+          serviceDates: tour.service_dates as string[] | null,
+        },
         {
           pickupFlightId: tour.pickup_flight_id,
           dropFlightId: tour.drop_flight_id,

@@ -262,23 +262,6 @@ export class ResetUserPasswordDto {
   password: string;
 }
 
-export class UserBatchIdsQueryDto {
-  @ApiProperty({ type: [String], format: 'uuid' })
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string'
-      ? value
-          .split(',')
-          .map((id) => id.trim())
-          .filter(Boolean)
-      : value,
-  )
-  @IsArray()
-  @ArrayNotEmpty()
-  @ArrayUnique()
-  @IsUUID('4', { each: true })
-  ids: string[];
-}
-
 export class UserIdentityResponse {
   @ApiProperty({ enum: COORDINATOR_DUTIES, nullable: true })
   coordinatorDuty: CoordinatorDuty | null;

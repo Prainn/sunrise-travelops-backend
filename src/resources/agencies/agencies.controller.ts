@@ -25,7 +25,6 @@ import {
   ApiPaginatedResponse,
   ApiSuccessResponse,
 } from '../../common/swagger/api-response.decorator';
-import { BatchIdsQueryDto } from '../common/resource.dto';
 import { AgenciesService } from './agencies.service';
 import { BusinessUnit } from '../../users/user-identity.entity';
 import {
@@ -95,17 +94,17 @@ export class AgenciesController {
   ) {
     return this.service.updateContact(agencyId, contactId, input, user.id);
   }
-  @Delete(':agencyId/contacts')
+  @Delete(':agencyId/contacts/:contactId')
   @Permissions('resource:agency:delete')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete agency contacts' })
+  @ApiOperation({ summary: 'Delete an agency contact' })
   @ApiNoContentResponse()
-  deleteContacts(
+  deleteContact(
     @Param('agencyId', new ParseUUIDPipe()) agencyId: string,
-    @Query() query: BatchIdsQueryDto,
+    @Param('contactId', new ParseUUIDPipe()) contactId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.deleteContacts(agencyId, query.ids, user.id);
+    return this.service.deleteContact(agencyId, contactId, user.id);
   }
   @Get(':id')
   @Permissions('resource:agency:list')
@@ -138,15 +137,15 @@ export class AgenciesController {
   ) {
     return this.service.update(id, input, user);
   }
-  @Delete()
+  @Delete(':id')
   @Permissions('resource:agency:delete')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete organizing agencies' })
+  @ApiOperation({ summary: 'Delete an organizing agency' })
   @ApiNoContentResponse()
   delete(
-    @Query() query: BatchIdsQueryDto,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.delete(query.ids, user.id);
+    return this.service.delete(id, user.id);
   }
 }

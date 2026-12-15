@@ -25,7 +25,6 @@ import {
   ApiSuccessResponse,
 } from '../../common/swagger/api-response.decorator';
 import {
-  BusinessDictionaryBatchIdsQueryDto,
   BusinessDictionaryCodeParamDto,
   BusinessDictionaryItemInputDto,
   BusinessDictionaryItemParamDto,
@@ -87,16 +86,16 @@ export class SystemBusinessDictionariesController {
     return this.businessDictionaries.updateDictionaryType(id, input, user.id);
   }
 
-  @Delete()
+  @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('sys:business-dictionary:delete')
-  @ApiOperation({ summary: 'Soft-delete custom business dictionary types' })
+  @ApiOperation({ summary: 'Soft-delete a custom business dictionary type' })
   @ApiNoContentResponse()
-  deleteDictionaryTypes(
-    @Query() query: BusinessDictionaryBatchIdsQueryDto,
+  deleteDictionaryType(
+    @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.businessDictionaries.deleteDictionaryTypes(query.ids, user.id);
+    return this.businessDictionaries.deleteDictionaryType(id, user.id);
   }
 
   @Get(':typeCode/items')
@@ -154,19 +153,18 @@ export class SystemBusinessDictionariesController {
     );
   }
 
-  @Delete(':typeCode/items')
+  @Delete(':typeCode/items/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('sys:business-dictionary:delete')
-  @ApiOperation({ summary: 'Soft-delete business dictionary items' })
+  @ApiOperation({ summary: 'Soft-delete a business dictionary item' })
   @ApiNoContentResponse()
-  deleteDictionaryItems(
-    @Param() params: BusinessDictionaryCodeParamDto,
-    @Query() query: BusinessDictionaryBatchIdsQueryDto,
+  deleteDictionaryItem(
+    @Param() params: BusinessDictionaryItemParamDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.businessDictionaries.deleteDictionaryItems(
+    return this.businessDictionaries.deleteDictionaryItem(
       params.typeCode,
-      query.ids,
+      params.id,
       user.id,
     );
   }

@@ -15,7 +15,6 @@ import {
   ensureCodeAvailable,
   requireResource,
   requireResourceForUpdate,
-  requireResources,
   insertResource,
 } from '../common/resource-service.helpers';
 import { ResourceValidationService } from '../common/resource-validation.service';
@@ -135,22 +134,16 @@ export class AttractionsService {
       return this.toResponse(await repository.save(entity));
     });
   }
-  async delete(ids: string[], actorId: string): Promise<void> {
+  async delete(id: string, actorId: string): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(AttractionEntity);
-      const entities = await requireResources(
+      await requireResourceForUpdate(
         repository,
-        ids,
+        id,
         ErrorCode.ATTRACTION_NOT_FOUND,
       );
-      const uniqueIds = entities.map((item) => item.id);
-      await repository
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .whereInIds(uniqueIds)
-        .execute();
-      await repository.softDelete(uniqueIds);
+      await repository.update(id, { updatedBy: actorId });
+      await repository.softDelete(id);
     });
   }
   private fields(input: CreateAttractionDto) {

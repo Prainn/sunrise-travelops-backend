@@ -155,15 +155,14 @@ export class GuideLeavesService {
     return this.get(id);
   }
 
-  async delete(ids: string[], actorId: string): Promise<void> {
-    const uniqueIds = [...new Set(ids)];
+  async delete(id: string, actorId: string): Promise<void> {
     await this.db.transaction(async (m) => {
       const rows = await m.query<Row[]>(
-        `SELECT l.id FROM ${FROM} WHERE l.id = ANY($1::uuid[]) AND l.deleted_at IS NULL
+        `SELECT l.id FROM ${FROM} WHERE l.id = $1 AND l.deleted_at IS NULL
           AND g.deleted_at IS NULL FOR UPDATE OF l`,
-        [uniqueIds],
+        [id],
       );
-      if (rows.length !== uniqueIds.length)
+      if (!rows.length)
         fail(
           ErrorCode.RESOURCE_NOT_FOUND,
           '请假记录不存在',
@@ -171,8 +170,8 @@ export class GuideLeavesService {
         );
       await m.query(
         `UPDATE resource_guide_leaves SET deleted_at=now(), updated_at=now(),
-        updated_by=$2, version=version+1 WHERE id=ANY($1::uuid[])`,
-        [uniqueIds, actorId],
+        updated_by=$2, version=version+1 WHERE id=$1`,
+        [id, actorId],
       );
     });
   }

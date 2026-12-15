@@ -16,17 +16,12 @@ function setup(busy: boolean) {
     .fn()
     .mockImplementation((value: unknown) => Promise.resolve(value));
   const softDelete = jest.fn().mockResolvedValue({});
-  const builder = {
-    update: jest.fn().mockReturnThis(),
-    set: jest.fn().mockReturnThis(),
-    whereInIds: jest.fn().mockReturnThis(),
-    execute: jest.fn().mockResolvedValue({}),
-  };
+  const update = jest.fn().mockResolvedValue({});
   const repository = {
     findOne,
     save,
     softDelete,
-    createQueryBuilder: () => builder,
+    update,
   } as unknown as Repository<GuidePersonEntity>;
   const query = jest.fn().mockResolvedValue(busy ? [{}] : []);
   const manager = {
@@ -41,6 +36,7 @@ function setup(busy: boolean) {
     findOne,
     save,
     softDelete,
+    update,
     query,
   };
 }
@@ -63,23 +59,23 @@ describe('guide lifecycle during tour assignments', () => {
   });
   it('rejects deletion of an assigned guide without deleting any rows', async () => {
     const { service, softDelete } = setup(true);
-    await expect(service.delete(['guide'], 'actor')).rejects.toMatchObject({
+    await expect(service.delete('guide', 'actor')).rejects.toMatchObject({
       status: 409,
     });
     expect(softDelete).not.toHaveBeenCalled();
   });
-  it('allows deletion when no unfinished active tour remains, locking IDs in sorted order', async () => {
-    const { service, findOne, softDelete, query } = setup(false);
-    await service.delete(['b', 'a', 'a'], 'actor');
-    expect(
-      findOne.mock.calls.map(
-        (call: [{ where: { id: string } }]) => call[0].where.id,
-      ),
-    ).toEqual(['a', 'b']);
-    expect(softDelete).toHaveBeenCalledWith(['a', 'b']);
+  it('locks and deletes only the requested guide when no assignment remains', async () => {
+    const { service, findOne, update, softDelete, query } = setup(false);
+    await service.delete('guide', 'actor');
+    expect(findOne).toHaveBeenCalledWith({
+      where: { id: 'guide' },
+      lock: { mode: 'pessimistic_write' },
+    });
+    expect(update).toHaveBeenCalledWith('guide', { updatedBy: 'actor' });
+    expect(softDelete).toHaveBeenCalledWith('guide');
     expect(query).toHaveBeenCalledWith(
       expect.stringContaining("AT TIME ZONE 'Asia/Shanghai'"),
-      ['a'],
+      ['guide'],
     );
   });
 });
