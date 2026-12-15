@@ -1,3 +1,4 @@
+import { NotificationPoller } from './notification-poller';
 import {
   Injectable,
   Logger,
@@ -51,26 +52,22 @@ interface Claim {
 export class NotificationDigestsService
   implements OnModuleInit, OnModuleDestroy
 {
-  private timer?: ReturnType<typeof setInterval>;
-  private running?: Promise<void>;
+  private readonly poller = new NotificationPoller(
+    30000,
+    () => this.drain(),
+    () => this.logger.error('Feishu digest worker failed'),
+  );
   private readonly logger = new Logger(NotificationDigestsService.name);
   constructor(
     private readonly db: DataSource,
     private readonly feishu: FeishuService,
   ) {}
   onModuleInit() {
-    this.timer = setInterval(() => {
-      this.running ??= this.drain()
-        .catch(() => this.logger.error('Feishu digest worker failed'))
-        .finally(() => {
-          this.running = undefined;
-        });
-    }, 1000);
-    this.timer.unref();
+    this.poller.start();
   }
+
   async onModuleDestroy() {
-    clearInterval(this.timer);
-    await this.running;
+    await this.poller.stop();
   }
 
   private async finish(
@@ -138,22 +135,29 @@ export class NotificationDigestsService
     const [lock] = await manager.query<{ ok: boolean }[]>(
       "SELECT pg_try_advisory_xact_lock(hashtextextended('feishu-notification-digest-dispatch',0)) AS ok",
     );
-    if (!lock.ok) return;
+    if (!lock.ok) return 'busy' as const;
     const abandoned = await manager.query<{ id: string }[]>(
       "SELECT id FROM feishu_notification_digests WHERE status='sending' AND claimed_at<clock_timestamp()-interval '2 minutes'",
     );
     for (const row of abandoned) await this.finish(manager, row.id, 'unknown');
     // This limit is shared by API instances; no connection or business lock waits for the next slot.
     const [seed] = await manager.query<
-      { open_id: string; digest_at: Date; digest_id: string | null }[]
+      {
+        open_id: string;
+        digest_at: Date;
+        digest_id: string | null;
+        throttled: boolean;
+      }[]
     >(
-      `SELECT p.open_id,p.digest_at,p.digest_id FROM feishu_pending_digest_items_with_replies p
+      `SELECT p.open_id,p.digest_at,p.digest_id,
+       EXISTS (SELECT 1 FROM feishu_notification_digests WHERE claimed_at>clock_timestamp()-interval '1 second') AS throttled
+       FROM feishu_pending_digest_items_with_replies p
        LEFT JOIN feishu_notification_digests r ON r.id=p.digest_id
        WHERE p.digest_at<=now() AND (p.digest_id IS NULL OR (r.status='retry' AND r.retry_at<=now()))
-       AND NOT EXISTS (SELECT 1 FROM feishu_notification_digests WHERE claimed_at>clock_timestamp()-interval '1 second')
        ORDER BY p.digest_at LIMIT 1`,
     );
     if (!seed) return;
+    if (seed.throttled) return 'busy' as const;
     // A writer that already chose a quiet window must commit before we close that window's digest.
     // Skip a busy opening and try on the next tick. No lock is held during the network call.
     const [barrier] = await manager.query<{ ready: boolean }[]>(
@@ -163,7 +167,7 @@ export class NotificationDigestsService
        SELECT (SELECT count(*) FROM wanted)=(SELECT count(*) FROM locked) AS ready`,
       [seed.open_id],
     );
-    if (!barrier.ready) return;
+    if (!barrier.ready) return 'busy' as const;
     const items = await manager.query<DigestItem[]>(
       `SELECT p.*,
       s.enabled AND (s.last_disabled_at IS NULL OR s.last_disabled_at<p.created_at) AS enabled,
@@ -207,7 +211,7 @@ export class NotificationDigestsService
         AND status='retry' AND NOT EXISTS(SELECT 1 FROM feishu_pending_digest_items_with_replies WHERE digest_id=$1)`,
           [seed.digest_id],
         );
-      return;
+      return 'busy' as const;
     }
 
     // Counting many conversations can span the closing minute. Recheck before committing the send intent.
@@ -229,7 +233,7 @@ export class NotificationDigestsService
       due = due.filter((i) => i.type !== gate.type);
       parts = parts.filter((p) => p.type !== gate.type);
     }
-    if (!parts.length) return;
+    if (!parts.length) return 'busy' as const;
     let job: Claim | undefined;
     if (seed.digest_id) {
       const [rows] = await manager.query<[Claim[], number]>(
@@ -245,7 +249,7 @@ export class NotificationDigestsService
           'defer',
           seed.digest_at,
         );
-        return;
+        return 'busy' as const;
       }
     } else {
       const slot = due
@@ -266,7 +270,7 @@ export class NotificationDigestsService
           due.filter((i) => i.digest_at.getTime() === slot.getTime()),
           'skip',
         );
-        return;
+        return 'busy' as const;
       }
     }
     await this.updateItems(
@@ -280,7 +284,8 @@ export class NotificationDigestsService
 
   async drain() {
     const claim = await this.db.transaction((manager) => this.claim(manager));
-    if (!claim) return;
+    if (!claim) return false;
+    if (claim === 'busy') return true;
     const { job, parts } = claim;
     const onlyMessages = parts.every((p) => p.type === 'whatsapp_message');
     const text = formatNotificationDigest(
@@ -302,10 +307,11 @@ export class NotificationDigestsService
         await this.db.transaction((manager) =>
           this.finish(manager, job.id, rejected ? 'failed' : 'unknown'),
         );
-      return;
+      return true;
     }
     await this.db.transaction((manager) =>
       this.finish(manager, job.id, 'sent', messageId),
     );
+    return true;
   }
 }

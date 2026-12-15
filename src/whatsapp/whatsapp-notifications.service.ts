@@ -1,3 +1,4 @@
+import { NotificationPoller } from '../notifications/notification-poller';
 import { websiteNotificationRecipients } from '../notifications/website-notification-recipients';
 import {
   Injectable,
@@ -41,27 +42,23 @@ interface Batch {
 export class WhatsappNotificationsService
   implements OnModuleInit, OnModuleDestroy
 {
-  private timer?: ReturnType<typeof setInterval>;
-  private running?: Promise<void>;
+  private readonly poller = new NotificationPoller(
+    5000,
+    () => this.drain(),
+    () => this.logger.error('WhatsApp notification worker failed'),
+    'whatsapp',
+  );
   private readonly logger = new Logger(WhatsappNotificationsService.name);
   constructor(
     private readonly db: DataSource,
     private readonly feishu: FeishuService,
   ) {}
   onModuleInit() {
-    this.timer = setInterval(() => {
-      if (!this.running)
-        this.running = this.drain()
-          .catch(() => this.logger.error('WhatsApp notification worker failed'))
-          .finally(() => {
-            this.running = undefined;
-          });
-    }, 1000);
-    this.timer.unref();
+    this.poller.start(this.db);
   }
+
   async onModuleDestroy() {
-    clearInterval(this.timer);
-    await this.running;
+    await this.poller.stop();
   }
   async drain() {
     await this.db.query(
@@ -71,7 +68,7 @@ export class WhatsappNotificationsService
       const [candidate] = await this.db.query<Job[]>(
         `SELECT d.*,b.conversation_id FROM whatsapp_notification_deliveries d JOIN whatsapp_notification_batches b ON b.id=d.batch_id WHERE d.status='pending' AND d.digest_at IS NULL AND d.next_attempt_at<=now() ORDER BY d.next_attempt_at,d.id LIMIT 1`,
       );
-      if (!candidate) break;
+      if (!candidate) return false;
       // Persist a claim before the network request. A crash never returns it to pending.
       const claimed = await this.db.transaction(async (manager) => {
         await manager.query(
@@ -165,5 +162,6 @@ export class WhatsappNotificationsService
         }
       });
     }
+    return true;
   }
 }
