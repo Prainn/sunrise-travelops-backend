@@ -503,7 +503,7 @@ async function main() {
           web.id,
         );
         assert.equal((await leaves.get(l.id as string)).id, l.id);
-        await leaves.delete([l.id as string], sx.id);
+        await leaves.delete(l.id as string, sx.id);
         await rejects(leaves.get(l.id as string), 'RESOURCE_NOT_FOUND');
       },
     );
@@ -645,10 +645,9 @@ async function main() {
           pageSize: 20,
           guidePersonId: g,
         });
-        await leaves.delete(
-          existingLeaves.list.map((l) => l.id as string),
-          web.id,
-        );
+        for (const leave of existingLeaves.list) {
+          await leaves.delete(leave.id as string, web.id);
+        }
         const replacement = await create(latest, web, g);
         assert.notEqual(replacement.tourNo, t.tourNo);
         assert.equal(

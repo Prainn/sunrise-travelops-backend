@@ -11,7 +11,6 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { BatchIdsQueryDto } from '../../dictionaries/dto/dictionary.dto';
 import {
   BUSINESS_RESOURCE_TYPES,
   BusinessDictionaryStatus,
@@ -128,8 +127,6 @@ export class BusinessDictionaryItemInputDto {
   @MaxLength(1000)
   remark = '';
 }
-
-export class BusinessDictionaryBatchIdsQueryDto extends BatchIdsQueryDto {}
 
 export class BusinessDictionaryItemResponse {
   id: string;

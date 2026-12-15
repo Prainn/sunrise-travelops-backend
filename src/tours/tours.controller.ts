@@ -7,6 +7,7 @@ import {
   Body,
   Controller,
   Delete,
+  HttpStatus,
   Get,
   HttpCode,
   Param,
@@ -16,7 +17,12 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiNoContentResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
@@ -25,7 +31,6 @@ import {
   ApiPaginatedResponse,
   ApiSuccessResponse,
 } from '../common/swagger/api-response.decorator';
-import { BatchIdsQueryDto } from '../resources/common/resource.dto';
 import { GuideLeavesService } from './guide-leaves.service';
 import {
   CancelTourDto,
@@ -227,12 +232,14 @@ export class GuideLeavesController {
     return this.service.update(id, input, user.id);
   }
 
-  @Delete()
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('resource:guide:delete')
+  @ApiNoContentResponse()
   async delete(
-    @Query() query: BatchIdsQueryDto,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.service.delete(query.ids, user.id);
+    await this.service.delete(id, user.id);
   }
 }

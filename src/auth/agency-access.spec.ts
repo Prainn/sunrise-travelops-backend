@@ -19,6 +19,8 @@ describe('agency resource business access', () => {
   let app: INestApplication;
   let server: Server;
   let actor: AuthenticatedUser;
+  const deleteAgency = jest.fn();
+  const deleteContact = jest.fn();
   const readAgency = jest.fn().mockResolvedValue([]);
   const readOptions = jest.fn().mockResolvedValue([]);
   const id = '00000000-0000-4000-8000-000000000001';
@@ -45,7 +47,10 @@ describe('agency resource business access', () => {
     const module = await Test.createTestingModule({
       controllers: [AgenciesController, SelectionController],
       providers: [
-        { provide: AgenciesService, useValue: { list: readAgency } },
+        {
+          provide: AgenciesService,
+          useValue: { list: readAgency, delete: deleteAgency, deleteContact },
+        },
         { provide: SelectionService, useValue: { resources: readOptions } },
         { provide: APP_GUARD, useClass: PermissionsGuard },
       ],
@@ -65,6 +70,31 @@ describe('agency resource business access', () => {
   beforeEach(() => jest.clearAllMocks());
   afterAll(async () => {
     await app?.close();
+  });
+
+  it('accepts just one UUID per deletion, never collection URLs or ID lists', async () => {
+    setActor('shengxu', 'RESOURCE_MANAGER');
+    expect(actor.permissions).toContain('resource:agency:delete');
+    const contactId = '00000000-0000-4000-8000-000000000002';
+    for (const collection of [base, base + '/' + id + '/contacts']) {
+      await request(server)
+        .delete(collection)
+        .query({ ids: id + ',' + contactId })
+        .expect(404);
+      await request(server)
+        .delete(collection + '/' + id + ',' + contactId)
+        .expect(400);
+    }
+    expect(deleteAgency).not.toHaveBeenCalled();
+    expect(deleteContact).not.toHaveBeenCalled();
+    await request(server)
+      .delete(base + '/' + id + '/contacts/' + contactId)
+      .expect(204);
+    expect(deleteContact).toHaveBeenCalledWith(id, contactId, actor.id);
+    await request(server)
+      .delete(base + '/' + id)
+      .expect(204);
+    expect(deleteAgency).toHaveBeenCalledWith(id, actor.id);
   });
 
   it.each(
@@ -87,10 +117,10 @@ describe('agency resource business access', () => {
         ['get', '/api/resources/selections/agencies'],
         ['post', base],
         ['put', `${base}/${id}`],
-        ['delete', `${base}?ids=${id}`],
+        ['delete', `${base}/${id}`],
         ['post', `${base}/${id}/contacts`],
         ['put', `${base}/${id}/contacts/${id}`],
-        ['delete', `${base}/${id}/contacts?ids=${id}`],
+        ['delete', `${base}/${id}/contacts/${id}`],
       ] as const;
       for (const [method, path] of endpoints) {
         const response = await request(server)[method](path).send({});

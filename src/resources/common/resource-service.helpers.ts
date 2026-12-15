@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { HttpStatus } from '@nestjs/common';
-import { FindOptionsWhere, In, Not, ObjectLiteral, Repository } from 'typeorm';
+import { FindOptionsWhere, Not, ObjectLiteral, Repository } from 'typeorm';
 import { ErrorCode, ErrorCodeValue } from '../../common/constants/error-code';
 import { BusinessException } from '../../common/exceptions/business.exception';
-import { assertAllFound } from './resource-errors';
 
 /** Resource creation never updates an existing primary key. */
 export async function insertResource<T extends ObjectLiteral & { id: string }>(
@@ -66,25 +65,6 @@ export async function requireResourceForUpdate<
     });
   }
   return entity;
-}
-
-export async function requireResources<
-  T extends ObjectLiteral & { id: string },
->(
-  repository: Repository<T>,
-  ids: string[],
-  errorCode: ErrorCodeValue,
-): Promise<T[]> {
-  const uniqueIds = [...new Set(ids)];
-  const entities = await repository.findBy({
-    id: In(uniqueIds),
-  } as FindOptionsWhere<T>);
-  assertAllFound(
-    uniqueIds,
-    entities.map((entity) => entity.id),
-    errorCode,
-  );
-  return entities;
 }
 
 export function normalizeNullable<T>(value: T | null | undefined): T | null {

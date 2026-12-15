@@ -138,7 +138,7 @@ async function main() {
       await service.suggestTourCode({ englishName: 'A', nickname: '朱相龙' }),
       { tourCode: null },
     );
-    await service.delete([az.id], actor);
+    await service.delete(az.id, actor);
     assert.deepEqual(
       await service.suggestTourCode({
         englishName: 'Andrew',

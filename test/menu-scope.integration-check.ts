@@ -759,7 +759,7 @@ async function main() {
       users.update(lx.user.id, update, rootActor),
       /请先转交/,
     );
-    await assert.rejects(users.delete([lx.user.id], rootActor), /请先转交/);
+    await assert.rejects(users.delete(lx.user.id, rootActor), /请先转交/);
     const resourceRole = await db
       .getRepository(RoleEntity)
       .findOneByOrFail({ code: 'RESOURCE_MANAGER' });

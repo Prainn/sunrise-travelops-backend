@@ -1,7 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Not, Repository } from 'typeorm';
-import { ErrorCode, ErrorCodeValue } from '../../common/constants/error-code';
+import { DataSource, IsNull, Not, Repository } from 'typeorm';
+import { ErrorCode } from '../../common/constants/error-code';
 import { BusinessException } from '../../common/exceptions/business.exception';
 import { BusinessDictionaryItemEntity } from './business-dictionary-item.entity';
 import { BusinessDictionaryTypeEntity } from './business-dictionary-type.entity';
@@ -71,16 +71,9 @@ export class SystemBusinessDictionariesService {
     return this.toTypeResponse(await this.dictionaryTypes.save(entity));
   }
 
-  async deleteDictionaryTypes(ids: string[], actorId: string): Promise<void> {
-    const uniqueIds = [...new Set(ids)];
-    const entities = await this.dictionaryTypes.findBy({ id: In(uniqueIds) });
-    this.assertAllFound(
-      uniqueIds,
-      entities.map((entity) => entity.id),
-      ErrorCode.BUSINESS_DICTIONARY_TYPES_NOT_FOUND,
-      'One or more business dictionary types were not found',
-    );
-    if (entities.some((entity) => entity.builtIn)) {
+  async deleteDictionaryType(id: string, actorId: string): Promise<void> {
+    const entity = await this.requireTypeById(id);
+    if (entity.builtIn) {
       throw new BusinessException({
         code: ErrorCode.BUILT_IN_BUSINESS_DICTIONARY_CANNOT_BE_DELETED,
         message: '内置业务分类不能删除。',
@@ -89,28 +82,13 @@ export class SystemBusinessDictionariesService {
     }
 
     await this.dataSource.transaction(async (manager) => {
-      await manager
-        .getRepository(BusinessDictionaryItemEntity)
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .where('type_id IN (:...ids)', { ids: uniqueIds })
-        .andWhere('deleted_at IS NULL')
-        .execute();
-      await manager
-        .getRepository(BusinessDictionaryItemEntity)
-        .softDelete({ typeId: In(uniqueIds) });
-      await manager
-        .getRepository(BusinessDictionaryTypeEntity)
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .where('id IN (:...ids)', { ids: uniqueIds })
-        .andWhere('deleted_at IS NULL')
-        .execute();
-      await manager
-        .getRepository(BusinessDictionaryTypeEntity)
-        .softDelete({ id: In(uniqueIds) });
+      const items = manager.getRepository(BusinessDictionaryItemEntity);
+      const active = { typeId: id, deletedAt: IsNull() };
+      await items.update(active, { updatedBy: actorId });
+      await items.softDelete(active);
+      const types = manager.getRepository(BusinessDictionaryTypeEntity);
+      await types.update(id, { updatedBy: actorId });
+      await types.softDelete(id);
     });
   }
 
@@ -177,7 +155,7 @@ export class SystemBusinessDictionariesService {
     await this.ensureItemCodeAvailable(type.id, code, id);
     if (
       (entity.code !== code || entity.englishName !== input.englishName) &&
-      (await this.referencedItemIds(typeCode, [id])).length
+      (await this.isItemReferenced(typeCode, id))
     )
       throw this.referenced('Referenced item code cannot be changed');
     entity.code = code;
@@ -191,30 +169,20 @@ export class SystemBusinessDictionariesService {
     return this.toItemResponse(await this.dictionaryItems.save(entity));
   }
 
-  async deleteDictionaryItems(
+  async deleteDictionaryItem(
     typeCode: string,
-    ids: string[],
+    id: string,
     actorId: string,
   ): Promise<void> {
     const type = await this.requireTypeByCode(typeCode);
-    const uniqueIds = [...new Set(ids)];
-    const entities = await this.dictionaryItems.findBy({
-      id: In(uniqueIds),
-      typeId: type.id,
-    });
-    this.assertAllFound(
-      uniqueIds,
-      entities.map((entity) => entity.id),
-      ErrorCode.BUSINESS_DICTIONARY_ITEMS_NOT_FOUND,
-      'One or more business dictionary items were not found in this type',
-    );
-    if (typeCode === 'transport-method' && entities.length) {
+    const item = await this.requireItem(id, type.id);
+    if (typeCode === 'transport-method') {
       const used: { exists: boolean }[] = await this.dataSource.query(
         `SELECT EXISTS (
         SELECT 1 FROM itinerary_days d
-        WHERE string_to_array(d.transport, ',') && $1::text[]
+        WHERE $1 = ANY(string_to_array(d.transport, ','))
       ) AS exists`,
-        [entities.map((item) => item.code)],
+        [item.code],
       );
       if (used[0]?.exists)
         throw new BusinessException({
@@ -223,22 +191,13 @@ export class SystemBusinessDictionariesService {
           status: HttpStatus.CONFLICT,
         });
     }
-    if ((await this.referencedItemIds(typeCode, uniqueIds)).length)
+    if (await this.isItemReferenced(typeCode, id))
       throw this.referenced('Business dictionary item is referenced');
     await this.dataSource.transaction(async (manager) => {
-      await manager
-        .getRepository(BusinessDictionaryItemEntity)
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .where('id IN (:...ids)', { ids: uniqueIds })
-        .andWhere('type_id = :typeId', { typeId: type.id })
-        .andWhere('deleted_at IS NULL')
-        .execute();
-      await manager.getRepository(BusinessDictionaryItemEntity).softDelete({
-        id: In(uniqueIds),
-        typeId: type.id,
-      });
+      const items = manager.getRepository(BusinessDictionaryItemEntity);
+      const where = { id, typeId: type.id };
+      await items.update(where, { updatedBy: actorId });
+      await items.softDelete(where);
     });
   }
 
@@ -251,10 +210,10 @@ export class SystemBusinessDictionariesService {
   }
 
   /** Ids of the given items still referenced by business records. */
-  private async referencedItemIds(
+  private async isItemReferenced(
     typeCode: string,
-    ids: string[],
-  ): Promise<string[]> {
+    id: string,
+  ): Promise<boolean> {
     const sources: Record<string, string[]> = {
       'country-region': [
         'SELECT country_item_id AS id FROM resource_agencies',
@@ -269,12 +228,12 @@ export class SystemBusinessDictionariesService {
       ],
     };
     const queries = sources[typeCode];
-    if (!queries) return [];
+    if (!queries) return false;
     const rows: { id: string }[] = await this.dataSource.query(
-      `SELECT DISTINCT id FROM (${queries.join(' UNION ALL ')}) refs WHERE id = ANY($1::uuid[])`,
-      [ids],
+      `SELECT id FROM (${queries.join(' UNION ALL ')}) refs WHERE id = $1 LIMIT 1`,
+      [id],
     );
-    return rows.map((row) => row.id);
+    return rows.length > 0;
   }
 
   private validateItemCode(typeCode: string, code: string): void {
@@ -378,26 +337,6 @@ export class SystemBusinessDictionariesService {
         code: ErrorCode.RESOURCE_ID_MISMATCH,
         message: '提交的记录与当前编辑的记录不一致，请刷新后再试。',
         status: HttpStatus.BAD_REQUEST,
-      });
-    }
-  }
-
-  private assertAllFound(
-    requestedIds: string[],
-    foundIds: string[],
-    code: ErrorCodeValue,
-    message: string,
-  ): void {
-    const found = new Set(foundIds);
-    const missingIds = requestedIds.filter((id) => !found.has(id));
-    if (missingIds.length) {
-      throw new BusinessException({
-        code,
-        message,
-        status: HttpStatus.NOT_FOUND,
-        details: {
-          missingIds,
-        },
       });
     }
   }

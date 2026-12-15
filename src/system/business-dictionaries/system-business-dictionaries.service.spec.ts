@@ -28,7 +28,6 @@ describe('built-in business category', () => {
     save,
     findOne: jest.fn().mockResolvedValue(null),
     find: jest.fn().mockResolvedValue([province]),
-    findBy: jest.fn().mockResolvedValue([province]),
     findOneBy: jest.fn().mockResolvedValue(province),
   } as unknown as Repository<BusinessDictionaryTypeEntity>;
   const service = new SystemBusinessDictionariesService(
@@ -111,7 +110,7 @@ describe('built-in business category', () => {
 
   it('rejects deleting a built-in category before any write', async () => {
     await expect(
-      service.deleteDictionaryTypes([province.id], 'actor-id'),
+      service.deleteDictionaryType(province.id, 'actor-id'),
     ).rejects.toMatchObject({
       code: ErrorCode.BUILT_IN_BUSINESS_DICTIONARY_CANNOT_BE_DELETED,
       status: HttpStatus.CONFLICT,

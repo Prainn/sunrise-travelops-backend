@@ -26,7 +26,6 @@ import {
   ApiSuccessResponse,
 } from '../../common/swagger/api-response.decorator';
 import {
-  BatchIdsQueryDto,
   DictionaryCodeParamDto,
   DictionaryItemInputDto,
   DictionaryItemParamDto,
@@ -111,16 +110,16 @@ export class SystemDictionariesController {
     return this.dictionaries.updateDictionaryType(id, input, user.id);
   }
 
-  @Delete()
+  @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('sys:dict:delete')
-  @ApiOperation({ summary: 'Soft-delete dictionary types and their items' })
+  @ApiOperation({ summary: 'Soft-delete a dictionary type and its items' })
   @ApiNoContentResponse()
-  deleteDictionaryTypes(
-    @Query() query: BatchIdsQueryDto,
+  deleteDictionaryType(
+    @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.dictionaries.deleteDictionaryTypes(query.ids, user.id);
+    return this.dictionaries.deleteDictionaryType(id, user.id);
   }
 
   @Get(':dictCode/items')
@@ -200,19 +199,18 @@ export class SystemDictionariesController {
     );
   }
 
-  @Delete(':dictCode/items')
+  @Delete(':dictCode/items/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @Permissions('sys:dict-item:delete')
-  @ApiOperation({ summary: 'Soft-delete dictionary items' })
+  @ApiOperation({ summary: 'Soft-delete a dictionary item' })
   @ApiNoContentResponse()
-  deleteDictionaryItems(
-    @Param() params: DictionaryCodeParamDto,
-    @Query() query: BatchIdsQueryDto,
+  deleteDictionaryItem(
+    @Param() params: DictionaryItemParamDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.dictionaries.deleteDictionaryItems(
+    return this.dictionaries.deleteDictionaryItem(
       params.dictCode,
-      query.ids,
+      params.id,
       user.id,
     );
   }

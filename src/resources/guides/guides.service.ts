@@ -22,7 +22,6 @@ import {
   ensureCodeAvailable,
   requireResource,
   requireResourceForUpdate,
-  requireResources,
   insertResource,
 } from '../common/resource-service.helpers';
 
@@ -115,22 +114,12 @@ export class GuidesService {
       return this.toResponse(await repository.save(entity));
     });
   }
-  async delete(ids: string[], actorId: string): Promise<void> {
+  async delete(id: string, actorId: string): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const repository = manager.getRepository(GuideEntity);
-      const entities = await requireResources(
-        repository,
-        ids,
-        ErrorCode.GUIDE_NOT_FOUND,
-      );
-      const uniqueIds = entities.map((item) => item.id);
-      await repository
-        .createQueryBuilder()
-        .update()
-        .set({ updatedBy: actorId })
-        .whereInIds(uniqueIds)
-        .execute();
-      await repository.softDelete(uniqueIds);
+      await requireResourceForUpdate(repository, id, ErrorCode.GUIDE_NOT_FOUND);
+      await repository.update(id, { updatedBy: actorId });
+      await repository.softDelete(id);
     });
   }
   private toResponse(entity: GuideEntity): GuideResponse {
