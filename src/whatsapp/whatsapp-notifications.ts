@@ -1,3 +1,4 @@
+import { wakeAfterCommit } from '../notifications/notification-poller';
 import { EntityManager } from 'typeorm';
 import {
   notificationPolicy,
@@ -48,6 +49,7 @@ async function deliveries(
       `INSERT INTO whatsapp_notification_deliveries(batch_id,recipient_id,open_id,next_attempt_at,digest_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(batch_id,open_id) DO NOTHING`,
       [batchId, recipient.id, recipient.openId, due, digestAt],
     );
+  if (recipients.length && !digestAt) wakeAfterCommit(manager, 'whatsapp');
   if (!recipients.length) {
     await manager.query(
       `UPDATE whatsapp_notification_batches SET status='skipped',error_code='RECIPIENT_UNAVAILABLE' WHERE id=$1`,

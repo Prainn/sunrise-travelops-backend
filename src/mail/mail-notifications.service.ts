@@ -1,3 +1,4 @@
+import { NotificationPoller } from '../notifications/notification-poller';
 import {
   Injectable,
   Logger,
@@ -29,8 +30,12 @@ interface MailDelivery {
 
 @Injectable()
 export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
-  private timer?: ReturnType<typeof setInterval>;
-  private running?: Promise<void>;
+  private readonly poller = new NotificationPoller(
+    10000,
+    () => this.drain(),
+    () => this.logger.error('Mail notification worker failed'),
+    'mail',
+  );
   private readonly logger = new Logger(MailNotificationsService.name);
 
   constructor(
@@ -39,25 +44,18 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit() {
-    this.timer = setInterval(() => {
-      this.running ??= this.drain()
-        .catch(() => this.logger.error('Mail notification worker failed'))
-        .finally(() => {
-          this.running = undefined;
-        });
-    }, 1000);
-    this.timer.unref();
+    this.poller.start(this.db);
   }
 
   async onModuleDestroy() {
-    clearInterval(this.timer);
-    await this.running;
+    await this.poller.stop();
   }
 
   async drain() {
-    await this.drainType('mail_unassigned');
-    await this.drainType('mail_assignment');
-    await this.drainType('mail_reply');
+    const inbound = await this.drainType('mail_unassigned');
+    const assignment = await this.drainType('mail_assignment');
+    const reply = await this.drainType('mail_reply');
+    return inbound || assignment || reply;
   }
 
   private async drainType(type: keyof typeof mailDeliveryTables) {
@@ -73,7 +71,7 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
          UPDATE ${table} d SET status='sending',claimed_at=now(),attempts=attempts+1
          FROM candidate c WHERE d.id=c.id RETURNING d.*`,
       );
-      if (!job) break;
+      if (!job) return false;
       await this.db.transaction(async (manager) => {
         // Serialize the eligibility check and send with assigning the thread, as in WhatsApp.
         const [thread] = await manager.query<
@@ -165,5 +163,6 @@ export class MailNotificationsService implements OnModuleInit, OnModuleDestroy {
         }
       });
     }
+    return true;
   }
 }
