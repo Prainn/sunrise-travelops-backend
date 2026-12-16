@@ -6,6 +6,7 @@ import {
   IsArray,
   IsBoolean,
   IsObject,
+  ValidateIf,
   ValidateNested,
   IsEmail,
   IsUUID,
@@ -17,7 +18,14 @@ import {
   Min,
   Matches,
 } from 'class-validator';
+import { UpdateIntegrationRuntimeDto } from '../common/integration-runtime';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
+
+export class UpdateMailRuntimeDto extends UpdateIntegrationRuntimeDto {
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsBoolean()
+  sentSyncEnabled?: boolean;
+}
 
 export class MailListQuery extends PaginationQueryDto {
   @IsOptional() @IsIn(['unarchived', 'archived']) archiveStatus?:

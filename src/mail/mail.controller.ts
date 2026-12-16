@@ -28,7 +28,6 @@ import {
 import { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
-import { UpdateIntegrationRuntimeDto } from '../common/integration-runtime';
 import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import { AssignChatDto, CreateChatInquiryDto } from '../whatsapp/whatsapp.dto';
 import {
@@ -38,6 +37,7 @@ import {
   MailVersionDto,
   SaveMailDraftDto,
   SetMailArchiveDto,
+  UpdateMailRuntimeDto,
   ReadMailDto,
 } from './mail.dto';
 import { MailService } from './mail.service';
@@ -62,7 +62,7 @@ export class MailController {
   @Put('integration/runtime')
   @Permissions('whatsapp:integration:manage')
   updateRuntime(
-    @Body() input: UpdateIntegrationRuntimeDto,
+    @Body() input: UpdateMailRuntimeDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.runtime.update(input, user);

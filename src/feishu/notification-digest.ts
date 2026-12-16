@@ -5,8 +5,10 @@ import {
 import type { DigestPart } from '../notifications/notification-digest-items';
 
 const labels: Record<NotificationType, [string, string, string]> = {
+  whatsapp_no_reply: ['WhatsApp 客人未回复', '个', 'WhatsApp 客人未回复提醒'],
   whatsapp_message: ['WhatsApp 客户消息未读', '条', 'WhatsApp 未读消息'],
   whatsapp_unassigned: ['WhatsApp 会话待分配', '个', 'WhatsApp 会话待分配提醒'],
+  mail_no_reply: ['邮件 客人未回复', '个', '邮件 客人未回复提醒'],
   mail_reply: ['邮件新回复', '封', '邮件回复提醒'],
   mail_assignment: ['分配给你的邮件会话', '个', '邮件分配提醒'],
   mail_unassigned: ['邮件会话待分配', '个', '邮件会话待分配提醒'],

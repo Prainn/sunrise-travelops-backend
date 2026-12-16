@@ -66,6 +66,7 @@ export function replyBody(
     )
     .join(' <span style="color:#c7b692">·</span> ');
   const html = `<table role="presentation" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="max-width:100%;background:#fff;color:#111111;font-family:Georgia,'Times New Roman',serif">
+<tr><td colspan="2" height="20" style="height:20px;mso-line-height-rule:exactly;line-height:20px;font-size:1px">&nbsp;</td></tr>
 <tr><td valign="middle" style="padding-right:14px;border-right:1px solid #997b3a"><img src="cid:${signatureImageCid('signature')}" class="lynxtour-signature-logo" alt="Lynx Tour" width="100" style="display:block;width:100px;max-width:none;height:auto"></td>
 <td valign="middle" style="padding-left:16px;overflow-wrap:anywhere">
 <div style="font-size:26px;line-height:1.1"><strong>${escapeHtml(name)}</strong></div>
@@ -75,10 +76,10 @@ export function replyBody(
 <div style="margin-top:6px;padding-top:5px;border-top:1px solid #e3dac8;color:#4d4036;font-size:11px">${card.footer}</div>
 </td></tr></table>`;
   return {
-    bodyText: body + '\n\n' + mailSignature(name),
+    bodyText: body.trimEnd() + '\n\n' + mailSignature(name),
     bodyHtml:
       '<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>@media screen and (min-width:640px){.lynxtour-signature-logo{width:90px!important}}</style></head><body>' +
-      '<div style="margin-bottom:12px;font:14px/1.5 Arial,sans-serif;color:#111111;white-space:pre-wrap">' +
+      '<div style="font:14px/1.5 Arial,sans-serif;color:#111111;white-space:pre-wrap">' +
       renderReplyContent(
         content ?? [{ insert: body.replace(/\r\n/g, '\n') + '\n' }],
       ) +

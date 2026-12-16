@@ -25,6 +25,7 @@ const rules: Record<NotificationType, RecipientRule> = {
     read: 'mail:thread:list',
     managerOnly: true,
   },
+  mail_no_reply: { scope: 'website', read: 'mail:thread:list' },
   mail_reply: { scope: 'website', read: 'mail:thread:list' },
   mail_assignment: {
     scope: 'website',
@@ -37,6 +38,7 @@ const rules: Record<NotificationType, RecipientRule> = {
     action: 'whatsapp:conversation:assign',
     managerOnly: true,
   },
+  whatsapp_no_reply: { scope: 'website', read: 'whatsapp:conversation:list' },
   whatsapp_message: {
     scope: 'website',
     read: 'whatsapp:conversation:list',
@@ -78,6 +80,14 @@ const rules: Record<NotificationType, RecipientRule> = {
   },
 };
 
+export function usesConversationOwner(type: NotificationType) {
+  return (
+    type === 'mail_reply' ||
+    type === 'mail_no_reply' ||
+    type === 'whatsapp_no_reply'
+  );
+}
+
 // Subscription overrides may change who is alerted, within the existing record visibility boundary.
 export function notificationAccess(
   type: NotificationType,
@@ -102,7 +112,7 @@ export function notificationAccess(
   const canSeeRecords =
     applicable &&
     readable &&
-    (type !== 'mail_reply' ||
+    (!usesConversationOwner(type) ||
       identity.roles.some((role) =>
         ['COORDINATOR', 'BUSINESS_MANAGER'].includes(role),
       )) &&

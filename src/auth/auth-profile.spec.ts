@@ -23,9 +23,10 @@ describe('self-service profile authorization', () => {
   let app: INestApplication;
   let server: Server;
   let actor: AuthenticatedUser | undefined;
+  const findOne = jest.fn();
   const update = jest.fn().mockResolvedValue({ affected: 1 });
   const args = [
-    { update },
+    { findOne, update },
     {},
     {},
     {},
@@ -90,6 +91,20 @@ describe('self-service profile authorization', () => {
     actor = { ...self };
     update.mockClear();
   });
+  it('reads the English name from the signed-in account', async () => {
+    findOne.mockResolvedValueOnce({
+      id: self.id,
+      englishName: 'Alex Lee',
+      createdAt: new Date(),
+    });
+    const result = await request(server)
+      .get('/api/auth/me/profile')
+      .expect(200);
+    expect(findOne).toHaveBeenCalledWith({
+      where: { id: self.id, status: UserStatus.Enabled },
+    });
+    expect(result.body).toMatchObject({ id: self.id, englishName: 'Alex Lee' });
+  });
   it.each(['COORDINATOR', 'RESOURCE_MANAGER', 'EXECUTIVE'])(
     '%s can edit self without sys:user:update',
     async (role) => {
@@ -105,6 +120,7 @@ describe('self-service profile authorization', () => {
         .patch('/api/auth/me/profile')
         .send({
           nickname: ' Changed ',
+          englishName: ' Alex Lee ',
           avatar: 'data:image/png;base64,AA==',
           gender: 2,
         })
@@ -117,6 +133,7 @@ describe('self-service profile authorization', () => {
         }),
         {
           nickname: 'Changed',
+          englishName: 'Alex Lee',
           avatar: 'data:image/png;base64,AA==',
           gender: 2,
           updatedBy: self.id,
@@ -124,17 +141,33 @@ describe('self-service profile authorization', () => {
       );
     },
   );
-  it.each(['id', 'userId', 'targetUserId', 'username', 'updatedBy', 'roles'])(
-    'rejects body %s before any account can be changed',
-    async (key) => {
+  it.each(['', '   ', null, 42, 'A'.repeat(101)])(
+    'rejects invalid English name %p',
+    async (englishName) => {
       const result = await request(server)
         .patch('/api/auth/me/profile')
-        .send({ nickname: 'Changed', [key]: 'other-user' })
+        .send({ englishName })
         .expect(400);
       expect(result.body).toMatchObject({ code: 'VALIDATION_ERROR' });
       expect(update).not.toHaveBeenCalled();
     },
   );
+  it.each([
+    'id',
+    'userId',
+    'targetUserId',
+    'username',
+    'updatedBy',
+    'roles',
+    'tourCode',
+  ])('rejects body %s before any account can be changed', async (key) => {
+    const result = await request(server)
+      .patch('/api/auth/me/profile')
+      .send({ nickname: 'Changed', [key]: 'other-user' })
+      .expect(400);
+    expect(result.body).toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(update).not.toHaveBeenCalled();
+  });
   it('also rejects identifiers in direct service calls, even the actor ID', async () => {
     await expect(
       auth.updateProfile(self, { nickname: 'Changed', id: self.id } as {

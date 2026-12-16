@@ -74,7 +74,7 @@ export class DeepSeek {
     model: Model,
     system: string,
     input: string,
-    probe = false,
+    probe: boolean | 'language' = false,
   ) {
     const at = new Date();
     let response: Response;
@@ -82,7 +82,9 @@ export class DeepSeek {
       response = await fetch('https://api.deepseek.com/chat/completions', {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(probe ? 30_000 : 480_000),
+        signal: AbortSignal.timeout(
+          probe === 'language' ? 120_000 : probe ? 30_000 : 480_000,
+        ),
         headers: {
           'content-type': 'application/json',
           Authorization: 'Bearer ' + apiKey,
@@ -93,9 +95,18 @@ export class DeepSeek {
             { role: 'system', content: system },
             { role: 'user', content: input },
           ],
-          ...(probe
-            ? { thinking: { type: 'disabled' }, max_tokens: 8 }
-            : { response_format: { type: 'json_object' }, max_tokens: 32_768 }),
+          ...(probe === 'language'
+            ? {
+                thinking: { type: 'disabled' },
+                response_format: { type: 'json_object' },
+                max_tokens: 32768,
+              }
+            : probe
+              ? { thinking: { type: 'disabled' }, max_tokens: 8 }
+              : {
+                  response_format: { type: 'json_object' },
+                  max_tokens: 32_768,
+                }),
         }),
       });
     } catch (e) {

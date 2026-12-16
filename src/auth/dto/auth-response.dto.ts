@@ -62,6 +62,7 @@ export class UserProfileResponse {
   id: string;
   username: string;
   nickname: string;
+  englishName: string;
   avatar: string;
   gender: number;
   mobile: string;

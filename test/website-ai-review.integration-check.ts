@@ -90,6 +90,8 @@ async function main() {
     prompt: s.prompt,
     model: s.model,
     enabled: true,
+    translationEnabled: false,
+    polishEnabled: false,
     apiKey: 'isolated-fixture',
   };
   await h.call(manager, 'PUT', settings, cfg, 403, 'AUTH_FORBIDDEN');

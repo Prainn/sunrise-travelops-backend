@@ -96,9 +96,15 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
       await runner.release();
     }
   }
+  private async syncEnabled(folder: string, manager?: EntityManager) {
+    const runtime = await this.runtime.state(manager, !!manager);
+    return folder === INBOX_FOLDER
+      ? runtime.inboundEnabled
+      : runtime.sentSyncEnabled;
+  }
   private async syncPage(folder: string) {
     const inbound = folder === INBOX_FOLDER;
-    if (inbound && !(await this.runtime.state()).inboundEnabled) return;
+    if (!(await this.syncEnabled(folder))) return;
     const initial = this.provider.startAt ?? new Date().toISOString();
     await this.db.query(
       'INSERT INTO mail_sync(mailbox,folder,start_at,floor_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING',
@@ -124,16 +130,22 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
       sync.cursor,
     );
     if (nextCursor === undefined) return;
-    if (nextCursor) {
-      await this.db.query(
-        'UPDATE mail_sync SET cursor=$3,last_completed_at=now() WHERE mailbox=$1 AND folder=$2',
-        [MAILBOX, folder, nextCursor],
-      );
-    } else
-      await this.db.query(
-        "UPDATE mail_sync SET start_at=greatest(floor_at,end_at-interval '60 seconds'),end_at=NULL,cursor=NULL,last_completed_at=now() WHERE mailbox=$1 AND folder=$2",
-        [MAILBOX, folder],
-      );
+    // Empty and already-known pages can also finish after a pause.
+    const completed = await this.db.transaction(async (manager) => {
+      if (!(await this.syncEnabled(folder, manager))) return false;
+      if (nextCursor) {
+        await manager.query(
+          'UPDATE mail_sync SET cursor=$3,last_completed_at=now() WHERE mailbox=$1 AND folder=$2',
+          [MAILBOX, folder, nextCursor],
+        );
+      } else
+        await manager.query(
+          "UPDATE mail_sync SET start_at=greatest(floor_at,end_at-interval '60 seconds'),end_at=NULL,cursor=NULL,last_completed_at=now() WHERE mailbox=$1 AND folder=$2",
+          [MAILBOX, folder],
+        );
+      return true;
+    });
+    if (!completed) return;
     if (inbound && sync.start_at > sync.floor_at) {
       await this.checkOlderInboxPage(sync.floor_at, sync.start_at);
     }
@@ -167,7 +179,7 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
     if (!cursor) this.nextInboxCheckAt = Date.now() + 5 * 60_000;
   }
 
-  // undefined means the operator paused inbound sync before a write.
+  // undefined means the operator paused the folder before a write.
   private async syncRange(
     folder: string,
     start: Date,
@@ -192,8 +204,7 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
         try {
           const remote = await this.provider.message(id, inbound);
           const accepted = await this.db.transaction(async (m) => {
-            if (inbound && !(await this.runtime.state(m, true)).inboundEnabled)
-              return false;
+            if (!(await this.syncEnabled(folder, m))) return false;
             await this.ingest(m, remote, inbound);
             return true;
           });
@@ -276,8 +287,8 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
     }
     const { authoredBody, quotes } = splitMailBody(mail.body);
     const [msg] = await m.query<{ id: string }[]>(
-      `INSERT INTO mail_messages(thread_id,provider_id,internet_id,refs,direction,state,subject,sender,recipients,cc,reply_to,body,occurred_at,is_read,authored_body)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) ON CONFLICT DO NOTHING RETURNING id`,
+      `INSERT INTO mail_messages(thread_id,provider_id,internet_id,refs,direction,state,subject,sender,recipients,cc,reply_to,body,occurred_at,is_read,authored_body,automated)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT DO NOTHING RETURNING id`,
       [
         threadId,
         mail.providerId,
@@ -294,6 +305,7 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
         mail.occurredAt,
         !inbound || mail.isRead,
         authoredBody,
+        !!mail.automated,
       ],
     );
     if (!msg) return;
@@ -313,9 +325,13 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
     }
     await insertMailQuotes(m, msg.id, quotes);
     await this.bind(m, threadId, keys);
+    const customerReply = inbound && !mail.automated;
     await m.query(
-      'UPDATE mail_threads SET last_at=greatest(last_at,$2) WHERE id=$1',
-      [threadId, mail.occurredAt],
+      `UPDATE mail_threads SET last_at=greatest(last_at,$2),
+         archived=archived AND NOT $3,
+         version=version + CASE WHEN archived AND $3 THEN 1 ELSE 0 END
+       WHERE id=$1`,
+      [threadId, mail.occurredAt, customerReply],
     );
     for (const file of mail.attachments)
       await m.query(
