@@ -111,5 +111,7 @@ export function renderReplyContent(content: ReplyTextRun[]) {
     }
   }
   if (inList) blocks.push('</div>');
+  // 签名前的空行由邮件模板提供，保留正文段落之间的空行。
+  while (blocks.at(-1) === '<div><br></div>') blocks.pop();
   return blocks.join('');
 }

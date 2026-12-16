@@ -13,6 +13,18 @@ describe('AliMail mailbox contract', () => {
     ALIMAIL_CLIENT_SECRET: 'fixture',
   });
   afterEach(() => jest.restoreAllMocks());
+  it('keeps one blank line between the closing and signature', () => {
+    const text = 'Hello,\n\nKind regards,\n';
+    const { bodyText, bodyHtml } = replyBody(text, 'Taylor', 'id', [
+      { insert: text + '\n' },
+    ]);
+    expect(bodyText).toMatch(/^Hello,\n\nKind regards,\n\nTaylor\n/);
+    expect(bodyHtml).toContain(
+      '<div><br></div><div>Kind regards,</div></div><table',
+    );
+    expect(bodyHtml.match(/height="20"/g)).toHaveLength(1);
+  });
+
   it('keeps numbers flush left, matches their opening text weight and resumes across bullets', () => {
     const body = replyBody('', 'Taylor', 'id', [
       { insert: ' ' },
