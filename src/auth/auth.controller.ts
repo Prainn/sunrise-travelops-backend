@@ -89,7 +89,9 @@ export class AuthController {
   @HttpCode(204)
   // Self-service only: the service always targets the authenticated actor.
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Update own nickname, avatar and gender' })
+  @ApiOperation({
+    summary: 'Update own nickname, English name, avatar and gender',
+  })
   @ApiNoContentResponse()
   updateProfile(
     @CurrentUser() user: AuthenticatedUser,

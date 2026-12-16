@@ -66,7 +66,7 @@ export class NotificationSettingsService {
       });
     return this.db.transaction(async (manager) => {
       const [[row]] = await manager.query<[Setting[], number]>(
-        `UPDATE feishu_notification_settings SET enabled=$2,window_start=CASE WHEN $5 THEN $6::time ELSE window_start END,window_end=CASE WHEN $5 THEN $7::time ELSE window_end END,version=version+1,updated_at=now(),updated_by=$4,last_disabled_at=CASE WHEN $2 THEN last_disabled_at ELSE clock_timestamp() END WHERE type=$1 AND version=$3 RETURNING ${settingColumns}`,
+        `UPDATE feishu_notification_settings SET enabled=$2,window_start=CASE WHEN $5 THEN $6::time ELSE window_start END,window_end=CASE WHEN $5 THEN $7::time ELSE window_end END,version=version+1,updated_at=now(),updated_by=$4,last_disabled_at=CASE WHEN NOT $2 OR (NOT enabled AND type IN ('mail_no_reply','whatsapp_no_reply')) THEN clock_timestamp() ELSE last_disabled_at END WHERE type=$1 AND version=$3 RETURNING ${settingColumns}`,
         [
           type,
           input.enabled,
@@ -100,7 +100,13 @@ export class NotificationSettingsService {
       due: string,
     ) => `coalesce(feishu_window_resume($2::time,$3::time,greatest(statement_timestamp(),${due})),
       CASE WHEN j.digest_at IS NOT NULL THEN greatest(date_trunc('minute',statement_timestamp()),${due}) END)`;
-    if (type.startsWith('whatsapp_'))
+    if (type === 'whatsapp_no_reply' || type === 'mail_no_reply')
+      await manager.query(
+        `UPDATE guest_reply_deliveries j SET digest_at=${deadline('least(j.next_attempt_at,statement_timestamp())')}
+         FROM guest_reply_waits w WHERE w.outbound_id=j.outbound_id AND w.type=$1 AND j.status='pending' AND j.digest_id IS NULL`,
+        args,
+      );
+    else if (type.startsWith('whatsapp_'))
       await manager.query(
         `UPDATE whatsapp_notification_deliveries j SET digest_at=${deadline('least(j.next_attempt_at,statement_timestamp())')}
         FROM whatsapp_notification_batches b WHERE b.id=j.batch_id AND b.type=$1 AND j.status='pending' AND j.digest_id IS NULL`,

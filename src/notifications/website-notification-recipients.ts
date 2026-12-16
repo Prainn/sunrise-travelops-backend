@@ -1,5 +1,8 @@
 import { EntityManager } from 'typeorm';
-import { notificationAccess } from './identity-notifications';
+import {
+  notificationAccess,
+  usesConversationOwner,
+} from './identity-notifications';
 import type { NotificationType } from './notification-settings';
 
 export interface NotificationRecipient {
@@ -17,7 +20,7 @@ export function eligibleWebsiteNotificationRecipient(
 ) {
   return (
     (!ownerId || ownerId === row.id) &&
-    (type !== 'mail_reply' ||
+    (!usesConversationOwner(type) ||
       row.roles.includes(ownerId ? 'COORDINATOR' : 'BUSINESS_MANAGER')) &&
     notificationAccess(type, 'website', row).effective
   );

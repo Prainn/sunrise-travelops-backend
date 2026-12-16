@@ -42,6 +42,7 @@ it('preserves missing provider usage and an unknown cache split', () => {
 it.each([
   { probe: false, timeout: 480_000 },
   { probe: true, timeout: 30_000 },
+  { probe: 'language' as const, timeout: 120_000 },
 ])(
   'uses the configured request deadline for probe=$probe',
   async ({ probe, timeout }) => {
@@ -62,6 +63,17 @@ it.each([
       expect(deadline).toHaveBeenCalledWith(timeout);
       const init = fetch.mock.calls[0]?.[1];
       expect(init?.signal).toBe(deadline.mock.results[0].value);
+      if (probe === 'language') {
+        if (typeof init?.body !== 'string') throw Error('missing JSON body');
+        expect(JSON.parse(init.body)).toMatchObject({
+          thinking: { type: 'disabled' },
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: 'system' },
+            { role: 'user', content: 'input' },
+          ],
+        });
+      }
     } finally {
       fetch.mockRestore();
       deadline.mockRestore();

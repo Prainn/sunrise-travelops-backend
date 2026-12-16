@@ -1,3 +1,4 @@
+import { guestWaits } from './guest-reply-waits';
 import { EntityManager } from 'typeorm';
 import type { LoginScope } from '../users/user-identity.entity';
 import { notificationAccess } from './identity-notifications';
@@ -63,8 +64,33 @@ export async function digestParts(
         oldest: oldest ?? item.occurred_at,
       });
   };
+  const waiting = items.filter(
+    (i) => i.type === 'mail_no_reply' || i.type === 'whatsapp_no_reply',
+  );
+  if (waiting.length) {
+    const waits = await guestWaits(
+      manager,
+      waiting.map((i) => i.subject_id),
+    );
+    const valid = new Set(
+      waits
+        .filter(
+          (w) =>
+            !w.reason &&
+            identities.some(
+              (i) =>
+                i.scope === 'website' &&
+                eligibleWebsiteNotificationRecipient(i, w.owner_id, w.type),
+            ),
+        )
+        .map((w) => w.outbound_id),
+    );
+    for (const item of waiting) if (valid.has(item.subject_id)) add(item.id);
+  }
   const whats = items
-    .filter((i) => i.type.startsWith('whatsapp_'))
+    .filter(
+      (i) => i.type.startsWith('whatsapp_') && i.type !== 'whatsapp_no_reply',
+    )
     .map((i) => i.id);
   if (whats.length) {
     const rows = await manager.query<

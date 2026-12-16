@@ -43,14 +43,20 @@ export class CheckKeyDto {
 export class ReviewSettingsDto extends CheckKeyDto {
   @IsInt() @Min(1) version: number;
   @IsBoolean() enabled: boolean;
+  @IsBoolean() translationEnabled: boolean;
+  @IsBoolean() polishEnabled: boolean;
   @IsString() @Matches(/\S/) @MaxLength(32000) prompt: string;
 }
 export class StartReviewDto extends WebsiteConfirmDto {
   @IsUUID() requestId: string;
 }
+export const MAX_AI_INPUT_CHARS = 6000;
 export class StandaloneReviewDto {
   @IsUUID() requestId: string;
-  @IsOptional() @IsString() @MaxLength(16000) requirements?: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(MAX_AI_INPUT_CHARS)
+  requirements?: string;
 }
 export type ReviewView = 'itinerary' | 'management' | 'standalone';
 export class ReviewListDto extends PaginationQueryDto {

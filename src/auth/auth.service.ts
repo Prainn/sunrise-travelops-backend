@@ -369,18 +369,18 @@ export class AuthService {
     // Reject identifiers (and all other non-profile fields), even for direct callers.
     // Never spread request data into the persistence update or its target criteria.
     const unexpected = Object.keys(input).filter(
-      (key) => !['nickname', 'avatar', 'gender'].includes(key),
+      (key) => !['nickname', 'englishName', 'avatar', 'gender'].includes(key),
     );
     if (unexpected.length)
       throw new BusinessException({
         code: ErrorCode.VALIDATION_ERROR,
-        message: '个人资料只允许修改昵称、头像和性别',
+        message: '个人资料只允许修改昵称、英文名、头像和性别',
         status: HttpStatus.BAD_REQUEST,
       });
-    const { nickname, avatar, gender } = input;
+    const { nickname, englishName, avatar, gender } = input;
     const result = await this.users.update(
       { id: actor.id, status: UserStatus.Enabled, deletedAt: IsNull() },
-      { nickname, avatar, gender, updatedBy: actor.id },
+      { nickname, englishName, avatar, gender, updatedBy: actor.id },
     );
     if (!result.affected)
       throw new BusinessException({
@@ -451,6 +451,7 @@ export class AuthService {
       id: user.id,
       username: user.username,
       nickname: user.nickname,
+      englishName: user.englishName,
       avatar: user.avatar,
       gender: user.gender,
       mobile: user.mobile,

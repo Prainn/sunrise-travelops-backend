@@ -1,0 +1,309 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
+import { signatureCard } from '../src/mail/mail-signature';
+import { IsolationHarness } from './business-isolation.harness';
+import { DeepSeek, reviewUsage } from '../src/ai-review/deepseek';
+import type { TaskResult, RecordRow } from '../src/ai-review/language.service';
+
+const h = new IsolationHarness({}, { aiReview: true });
+const tasks = '/website/language-tasks',
+  tools = '/website/language-tools',
+  history = '/website/language-records',
+  settings = '/website/ai-reviews/settings';
+async function main() {
+  await h.start({
+    from: 1796256046000,
+    seed: async () => {
+      await h.db.query(
+        "UPDATE website_ai_settings SET version=5,model='deepseek-v4-pro' WHERE id=1",
+      );
+    },
+  });
+  assert.equal((await h.db.runMigrations()).length, 0);
+  const root = await h.actor('headquarters', 'ROOT', null, undefined, 'mango');
+  const agent = await h.actor('website'),
+    manager = await h.actor('website', 'BUSINESS_MANAGER'),
+    other = await h.actor('linxi');
+  const body = {
+    requestId: randomUUID(),
+    mode: 'polish',
+    direction: 'auto',
+    input: 'We has 2 rooms.',
+  };
+  const cfg = {
+    version: 5,
+    model: 'deepseek-v4-pro',
+    prompt: 'review-only',
+    enabled: false,
+    translationEnabled: false,
+    polishEnabled: true,
+    apiKey: 'isolated-fixture',
+  };
+  const existing = await h.call<typeof cfg>(root, 'GET', settings);
+  assert.equal(existing.version, 5);
+  assert.equal(existing.model, cfg.model);
+  assert.equal(existing.polishEnabled, false);
+  assert.equal(existing.translationEnabled, false);
+  await h.call(other, 'GET', tools, undefined, 403, 'AUTH_FORBIDDEN');
+  await h.call(other, 'POST', tasks, body, 403, 'AUTH_FORBIDDEN');
+  await h.call(agent, 'GET', history, undefined, 403, 'AUTH_FORBIDDEN');
+  await h.call(manager, 'PUT', settings, cfg, 403, 'AUTH_FORBIDDEN');
+  await h.call(agent, 'POST', tasks, body, 409, 'CONFLICT');
+  await h.call(
+    agent,
+    'POST',
+    tasks,
+    { ...body, mode: 'email' },
+    409,
+    'CONFLICT',
+  );
+  await h.call(
+    root,
+    'PUT',
+    settings,
+    { ...cfg, apiKey: undefined },
+    400,
+    'VALIDATION_ERROR',
+  );
+  await h.call(root, 'PUT', settings, cfg);
+  await h.db.query("UPDATE users SET english_name='' WHERE id=$1", [agent.id]);
+  assert.equal(
+    (await h.call<{ signature: unknown }>(agent, 'GET', tools)).signature,
+    null,
+  );
+  await h.db.query("UPDATE users SET english_name='Taylor' WHERE id=$1", [
+    agent.id,
+  ]);
+  assert.deepEqual(await h.call(agent, 'GET', tools), {
+    translationEnabled: false,
+    polishEnabled: true,
+    signature: signatureCard('Taylor'),
+  });
+  await h.call(
+    agent,
+    'POST',
+    tasks,
+    { ...body, mode: 'translate' },
+    409,
+    'CONFLICT',
+  );
+  await h.call(
+    agent,
+    'POST',
+    tasks,
+    { ...body, input: '   ' },
+    400,
+    'VALIDATION_ERROR',
+  );
+  await h.call(
+    agent,
+    'POST',
+    tasks,
+    { ...body, direction: 'en-zh' },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const calls: string[] = [];
+  let release = () => {};
+  const blocked = new Promise<void>((r) => {
+    release = r;
+  });
+  const usage = reviewUsage(
+    'deepseek-v4-pro',
+    {
+      prompt_tokens: 12,
+      completion_tokens: 8,
+      total_tokens: 20,
+      prompt_cache_hit_tokens: 0,
+    },
+    new Date(),
+  );
+  h.get(DeepSeek).complete = async (key, model, prompt, input, kind) => {
+    calls.push(prompt);
+    assert.equal(key, 'isolated-fixture');
+    assert.equal(model, cfg.model);
+    assert(!prompt.includes('review-only'));
+    assert.equal(kind, 'language');
+    if (prompt.includes('英文商务邮件')) {
+      assert(!prompt.includes('Taylor'));
+      return {
+        usage,
+        finishReason: 'stop',
+        content: JSON.stringify({
+          sourceLanguage: 'zh',
+          result: 'We have 2 rooms.',
+          closing: 'Warm regards',
+          signature: '',
+        }),
+      };
+    }
+    if (input === body.input) await blocked;
+    const result =
+      input === body.input
+        ? 'We have 2 rooms.'
+        : input === '2人'
+          ? '3 guests'
+          : input === 'Hello'
+            ? '你好'
+            : input.endsWith('😀2')
+              ? '2 guests.'
+              : 'Two rooms.';
+    return {
+      usage,
+      finishReason: 'stop',
+      content: JSON.stringify({
+        result,
+        sourceLanguage: /[a-z]/i.test(input) ? 'en' : 'zh',
+      }),
+    };
+  };
+  async function finish(id: string) {
+    for (let i = 0; i < 100; i++) {
+      const r = await h.call<TaskResult>(agent, 'GET', tasks + '/' + id);
+      if (r.status !== 'running') return r;
+      await wait(20);
+    }
+    throw Error('unfinished');
+  }
+  const send = (data: typeof body) =>
+    h.call<{ id: string }>(agent, 'POST', tasks, data, 202);
+  const first = await send(body);
+  try {
+    assert.deepEqual(await send(body), first);
+    await h.call(
+      agent,
+      'POST',
+      tasks,
+      { ...body, input: 'changed' },
+      409,
+      'CONFLICT',
+    );
+    await h.call(
+      agent,
+      'POST',
+      tasks,
+      { ...body, requestId: randomUUID() },
+      409,
+      'CONFLICT',
+    );
+    await h.call(
+      manager,
+      'GET',
+      tasks + '/' + first.id,
+      undefined,
+      404,
+      'NOT_FOUND',
+    );
+    assert.equal(calls.length, 1);
+  } finally {
+    release();
+  }
+  assert.equal((await finish(first.id)).result, 'We have 2 rooms.');
+  await h.call(root, 'PUT', settings, {
+    ...cfg,
+    version: 6,
+    translationEnabled: true,
+    apiKey: undefined,
+  });
+  for (const [input, mode, direction, expected] of [
+    ['两间客房', 'polish', 'auto', 'Two rooms.'],
+    ['Hello', 'translate', 'en-zh', '你好'],
+    ['两间客房', 'translate', 'zh-en', 'Two rooms.'],
+    ['Hello', 'translate', 'auto', '你好'],
+    ['2人', 'polish', 'auto', null],
+  ] as const) {
+    const { id } = await send({
+      input,
+      mode,
+      direction,
+      requestId: randomUUID(),
+    });
+    const response = await finish(id);
+    assert.equal(response.result, expected);
+    assert.equal(response.status, expected ? 'completed' : 'failed');
+  }
+  assert(calls[0].includes('商务英语') && !calls[2].includes('商务英语'));
+  const rows = await h.call<{ list: RecordRow[]; total: number }>(
+    manager,
+    'GET',
+    history + '?pageSize=2',
+  );
+  assert.equal(rows.total, 6);
+  assert.equal(rows.list.length, 2);
+  assert.deepEqual(rows.list[0].usage, usage);
+  assert(rows.list[0].failure?.includes('数字'));
+  assert(!JSON.stringify(rows).includes('isolated-fixture'));
+  for (const [filter, n] of [
+    ['mode=translate&keyword=你好', 2],
+    ['actor=missing', 0],
+    ['from=2099-01-01', 0],
+    ['keyword=rooms', 3],
+  ] as const) {
+    assert.equal(
+      (
+        await h.call<{ total: number }>(
+          root,
+          'GET',
+          history + '?' + encodeURI(filter),
+        )
+      ).total,
+      n,
+    );
+  }
+  const email = {
+    ...body,
+    requestId: randomUUID(),
+    mode: 'email',
+    input: '我们有2间客房。',
+  };
+  await h.call(
+    agent,
+    'POST',
+    tasks,
+    { ...email, direction: 'zh-en' },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const accepted = await send(email);
+  assert.deepEqual(await send(email), accepted);
+  assert.equal(
+    (await finish(accepted.id)).result,
+    'We have 2 rooms.\n\nWarm regards,',
+  );
+  const records = await h.call<{ list: RecordRow[]; total: number }>(
+    manager,
+    'GET',
+    history + '?mode=email',
+  );
+  assert.equal(records.total, 1);
+  assert.equal(records.list[0].mode, 'email');
+  assert(!records.list[0].result?.includes('Taylor'));
+  assert.deepEqual(records.list[0].usage, usage);
+  for (const mode of ['translate', 'polish', 'email']) {
+    const input = '旅'.repeat(5998) + '😀2';
+    const request = { ...body, mode, input, requestId: randomUUID() };
+    const count: number = calls.length;
+    await h.call(
+      agent,
+      'POST',
+      tasks,
+      { ...request, input: input + 'a' },
+      400,
+      'VALIDATION_ERROR',
+    );
+    assert.equal(calls.length, count);
+    const { id } = await send(request);
+    assert.equal((await finish(id)).status, 'completed');
+    assert.equal(calls.length, count + 1);
+  }
+  console.log(
+    'Language tools: isolated upgrade, permissions, concurrency, all three modes, failures, usage and search passed',
+  );
+}
+void main()
+  .finally(() => h.close())
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  });

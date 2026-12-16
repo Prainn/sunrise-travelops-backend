@@ -13,6 +13,18 @@ describe('AliMail mailbox contract', () => {
     ALIMAIL_CLIENT_SECRET: 'fixture',
   });
   afterEach(() => jest.restoreAllMocks());
+  it('keeps one blank line between the closing and signature', () => {
+    const text = 'Hello,\n\nKind regards,\n';
+    const { bodyText, bodyHtml } = replyBody(text, 'Taylor', 'id', [
+      { insert: text + '\n' },
+    ]);
+    expect(bodyText).toMatch(/^Hello,\n\nKind regards,\n\nTaylor\n/);
+    expect(bodyHtml).toContain(
+      '<div><br></div><div>Kind regards,</div></div><table',
+    );
+    expect(bodyHtml.match(/height="20"/g)).toHaveLength(1);
+  });
+
   it('keeps numbers flush left, matches their opening text weight and resumes across bullets', () => {
     const body = replyBody('', 'Taylor', 'id', [
       { insert: ' ' },
@@ -42,7 +54,10 @@ describe('AliMail mailbox contract', () => {
     const selected: string[] = [];
     const full: Record<string, unknown> = {
       internetMessageId: '<incoming@example.test>',
-      internetMessageHeaders: { 'In-Reply-To': '<parent@example.test>' },
+      internetMessageHeaders: {
+        'In-Reply-To': '<parent@example.test>',
+        'Auto-Submitted': 'auto-replied',
+      },
       body: { bodyHtml: '<p>First</p><p>Second &amp; last</p>' },
       toRecipients: [{ email: MAILBOX }],
       ccRecipients: [],
@@ -90,6 +105,7 @@ describe('AliMail mailbox contract', () => {
         return Promise.resolve(response);
       });
     const mail = await new AliMailProvider(config).message('provider', true);
+    expect(mail.automated).toBe(true);
     expect(mail.refs).toEqual(['parent@example.test']);
     expect(mail.body).toBe('First\nSecond & last');
     expect(mail.attachments).toHaveLength(1);
