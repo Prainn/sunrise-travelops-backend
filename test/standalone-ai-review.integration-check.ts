@@ -87,6 +87,8 @@ async function main() {
   await h.call(admin, 'PUT', '/website/ai-reviews/settings', {
     version: 1,
     enabled: true,
+    translationEnabled: false,
+    polishEnabled: false,
     prompt: '审查本次材料',
     model: 'deepseek-flash',
     apiKey: 'isolated-fixture',

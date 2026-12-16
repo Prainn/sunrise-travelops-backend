@@ -2,11 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import type { AuthenticatedUser } from '../auth/auth.types';
-import {
-  integrationEnvironment,
-  UpdateIntegrationRuntimeDto,
-} from '../common/integration-runtime';
+import { integrationEnvironment } from '../common/integration-runtime';
 import { AliMailProvider } from './alimail.provider';
+import type { UpdateMailRuntimeDto } from './mail.dto';
 import { MAILBOX, mailFail, requireMail } from './mail.types';
 
 export const INBOX_FOLDER = '2';
@@ -16,6 +14,7 @@ const SYNC_STALE_MS = 90_000;
 interface RuntimeSettings {
   inbound_enabled: boolean;
   outbound_enabled: boolean;
+  sent_sync_enabled: boolean;
   version: number;
 }
 
@@ -70,6 +69,8 @@ export class MailRuntime {
       version: row.version,
       inboundAvailable: available,
       outboundAvailable: available,
+      sentSyncAvailable: available,
+      sentSyncEnabled: available && row.sent_sync_enabled,
       inboundEnabled: available && row.inbound_enabled,
       outboundEnabled: available && row.outbound_enabled,
     };
@@ -77,7 +78,7 @@ export class MailRuntime {
 
   async state(manager = this.db.manager, lock = false) {
     const [row] = await manager.query<RuntimeSettings[]>(
-      'SELECT inbound_enabled,outbound_enabled,version FROM mail_runtime_settings WHERE id=1' +
+      'SELECT inbound_enabled,outbound_enabled,sent_sync_enabled,version FROM mail_runtime_settings WHERE id=1' +
         (lock ? ' FOR SHARE' : ''),
     );
     if (!row) throw new Error('MAIL_RUNTIME_NOT_INITIALIZED');
@@ -124,44 +125,58 @@ export class MailRuntime {
               !runtime.inboundEnabled,
               now,
             ),
-            sent: syncStatus(sent, runtime.inboundAvailable, false, now),
+            sent: syncStatus(
+              sent,
+              runtime.sentSyncAvailable,
+              !runtime.sentSyncEnabled,
+              now,
+            ),
           };
         },
       ),
     };
   }
 
-  async update(input: UpdateIntegrationRuntimeDto, user: AuthenticatedUser) {
+  async update(input: UpdateMailRuntimeDto, user: AuthenticatedUser) {
     this.requireAdministrator(user);
     if (
       input.inboundEnabled === undefined &&
-      input.outboundEnabled === undefined
+      input.outboundEnabled === undefined &&
+      input.sentSyncEnabled === undefined
     )
       mailFail('VALIDATION_ERROR', '请选择要修改的开关', 400);
     if (
       !this.provider.enabled &&
-      (input.inboundEnabled === true || input.outboundEnabled === true)
+      (input.inboundEnabled === true ||
+        input.outboundEnabled === true ||
+        input.sentSyncEnabled === true)
     )
       mailFail('CONFLICT', '当前环境的基础接入配置不允许启用该开关', 409);
     return this.db.transaction(async (manager) => {
       const [[row]] = await manager.query<[RuntimeSettings[], number]>(
         `
         UPDATE mail_runtime_settings SET inbound_enabled=coalesce($2,inbound_enabled),
-          outbound_enabled=coalesce($3,outbound_enabled),version=version+1 WHERE id=1 AND version=$1
-        RETURNING inbound_enabled,outbound_enabled,version`,
+          outbound_enabled=coalesce($3,outbound_enabled),
+          sent_sync_enabled=coalesce($4,sent_sync_enabled),version=version+1 WHERE id=1 AND version=$1
+        RETURNING inbound_enabled,outbound_enabled,sent_sync_enabled,version`,
         [
           input.version,
           input.inboundEnabled ?? null,
           input.outboundEnabled ?? null,
+          input.sentSyncEnabled ?? null,
         ],
       );
       if (!row) mailFail('CONFLICT', '开关状态已变化，请刷新后重试', 409);
-      // Keep a starting point even if the first poll has not yet registered the inbox.
-      if (input.inboundEnabled === false && this.provider.enabled) {
+      // A pause before the first poll must still preserve a catch-up point.
+      for (const [folder, enabled] of [
+        [INBOX_FOLDER, input.inboundEnabled],
+        [SENT_FOLDER, input.sentSyncEnabled],
+      ] as const) {
+        if (enabled !== false || !this.provider.enabled) continue;
         await manager.query(
           `INSERT INTO mail_sync(mailbox,folder,start_at,floor_at)
           VALUES($1,$2,coalesce($3::timestamptz,now()),coalesce($3::timestamptz,now())) ON CONFLICT DO NOTHING`,
-          [MAILBOX, INBOX_FOLDER, this.provider.startAt ?? null],
+          [MAILBOX, folder, this.provider.startAt ?? null],
         );
       }
       return this.present(row);

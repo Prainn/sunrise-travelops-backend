@@ -29,6 +29,8 @@ import {
   StandaloneReviewDto,
 } from './review.dto';
 import { WebsitePreviewQuery } from '../website/website.dto';
+import { LanguageService } from './language.service';
+import { LanguageListDto, LanguageTaskDto } from './language.dto';
 import { ReviewService } from './review.service';
 import { ReviewSettings } from './review-settings.service';
 const documentUploadOptions = {
@@ -46,9 +48,44 @@ const documentUploadOptions = {
 @Controller('website')
 export class ReviewController {
   constructor(
+    private readonly language: LanguageService,
     private readonly reviews: ReviewService,
     private readonly settings: ReviewSettings,
   ) {}
+  @Get('language-tools')
+  @Permissions('website:ai-review:submit')
+  tools(@CurrentUser() user: AuthenticatedUser) {
+    return this.language.tools(user);
+  }
+
+  @Post('language-tasks')
+  @HttpCode(202)
+  @Permissions('website:ai-review:submit')
+  startLanguage(
+    @Body() body: LanguageTaskDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.language.start(body, user);
+  }
+
+  @Get('language-tasks/:id')
+  @Permissions('website:ai-review:submit')
+  languageResult(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.language.result(id, user);
+  }
+
+  @Get('language-records')
+  @Permissions('website:ai-review:list')
+  languageRecords(
+    @Query() query: LanguageListDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.language.list(query, user);
+  }
+
   @Post('document-reviews')
   @HttpCode(202)
   @Permissions('website:ai-review:submit')

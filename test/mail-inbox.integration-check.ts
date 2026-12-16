@@ -27,6 +27,8 @@ type MailRuntimeState = {
   version: number;
   inboundAvailable: boolean;
   outboundAvailable: boolean;
+  sentSyncAvailable: boolean;
+  sentSyncEnabled: boolean;
   inboundEnabled: boolean;
   outboundEnabled: boolean;
 };
@@ -175,6 +177,15 @@ async function main() {
     assert.equal(unavailable.runtime.environment, 'local');
     assert.equal(unavailable.runtime.inboundAvailable, false);
     assert.equal(unavailable.runtime.outboundAvailable, false);
+    assert.equal(unavailable.runtime.sentSyncAvailable, false);
+    assert.equal(unavailable.runtime.sentSyncEnabled, false);
+    assert.equal(unavailable.mailboxes[0].sent.state, 'disabled');
+    await updateRuntime(
+      admin,
+      { version: unavailable.runtime.version, sentSyncEnabled: true },
+      409,
+      'CONFLICT',
+    );
     assert.equal(unavailable.mailboxes[0].inbox.state, 'disabled');
     await updateRuntime(
       admin,
@@ -445,6 +456,20 @@ async function main() {
     );
     assert.equal(archivedDetail.archived, true);
     assert.equal(archivedDetail.canArchive, true);
+    const archiveRefs = [separate.internetId!];
+    await h.db.transaction(async (m) => {
+      await sync.ingest(
+        m,
+        { ...remote('archived-sent', archiveRefs), sender: { email: MAILBOX } },
+        false,
+      );
+      await sync.ingest(
+        m,
+        { ...remote('autoreply', archiveRefs), automated: true, isRead: true },
+        true,
+      );
+    });
+    assert.deepEqual(await setArchive(true, archived.version), archived);
     await setArchive(false, archived.version);
     assert(
       (await activePage()).list.some((row) => row.id === archiveTarget.id),
@@ -883,6 +908,15 @@ async function main() {
       delivered.internetId,
     ]);
     assert.deepEqual(drafts.at(-1)?.references, nestedSent.refs);
+    const closed = await h.call<{ version: number }>(
+      alice,
+      'PUT',
+      path + '/archive',
+      { archived: true, version: (await detail()).version },
+    );
+    await h.db.transaction((m) =>
+      sync.ingest(m, { ...directReply, providerId: 'replayed-reply' }, true),
+    );
     // Both sent copies must still match if the provider rewrites the parent's Message-ID.
     const sent = {
       ...remote('server-sent', [a.internetId!, b.internetId!]),
@@ -896,10 +930,24 @@ async function main() {
       sender: { email: MAILBOX },
     };
     await h.db.transaction((m) => sync.ingest(m, nestedCopy, false));
+    assert.equal((await detail()).archived, true);
+    assert.equal((await detail()).version, closed.version);
     await h.db.transaction((m) =>
       sync.ingest(m, remote('follow-up', [sent.internetId!]), true),
     );
-    const reconciled = (await detail()).messages;
+    const reopened = await detail();
+    assert.equal(reopened.archived, false);
+    assert.equal(reopened.version, closed.version + 1);
+    assert.equal(reopened.ownerId, alice.id);
+    for (const actor of [mgr, admin, alice]) {
+      const page = await h.call<{ list: MailThread[] }>(
+        actor,
+        'GET',
+        '/mail/threads',
+      );
+      assert(page.list.some((row) => row.id === thread.id));
+    }
+    const reconciled = reopened.messages;
     assert.equal(reconciled.length, 6);
     assert.equal(
       reconciled.find((message) => message.id === nested.id)?.internetId,
@@ -1185,8 +1233,22 @@ async function main() {
       'VALIDATION_ERROR',
     );
 
-    // The two switches are environment-only and share WhatsApp's administrator boundary.
+    // The mail switches are environment-only and share WhatsApp's administrator boundary.
     const { runtime } = await integration();
+    assert.equal(runtime.sentSyncAvailable, true);
+    assert.equal(runtime.sentSyncEnabled, true);
+    await updateRuntime(
+      admin,
+      { version: runtime.version, sentSyncEnabled: null },
+      400,
+      'VALIDATION_ERROR',
+    );
+    await updateRuntime(
+      mgr,
+      { version: runtime.version, sentSyncEnabled: false },
+      403,
+      'AUTH_FORBIDDEN',
+    );
     assert.equal(runtime.inboundEnabled, true);
     assert.equal(runtime.outboundEnabled, true);
     await h.call(
@@ -1389,10 +1451,67 @@ async function main() {
         ?.inbox.state,
       'running',
     );
-    await updateRuntime(admin, {
+    const sending = await updateRuntime(admin, {
       version: resumed.version,
       outboundEnabled: true,
     });
+
+    // Pause while the provider is returning a sent reply, before its first write.
+    const heldSent = {
+      ...remote('held-runtime-sent', [a.internetId!]),
+      sender: { email: MAILBOX },
+    };
+    const sentProgress = () =>
+      h.db.query<{ cursor: string; start_at: Date; end_at: Date }[]>(
+        "SELECT cursor,start_at,end_at FROM mail_sync WHERE mailbox=$1 AND folder='1'",
+        [MAILBOX],
+      );
+    await h.db.query(
+      "UPDATE mail_sync SET cursor='sent-next',end_at=now() WHERE mailbox=$1 AND folder='1'",
+      [MAILBOX],
+    );
+    const savedProgress = await sentProgress();
+    const sentCursors: (string | null)[] = [];
+    provider.list = (folder, _start, _end, cursor) => {
+      if (folder === '1') {
+        sentCursors.push(cursor ?? null);
+        return Promise.resolve({
+          messages: [{ id: heldSent.providerId }],
+          hasMore: false,
+        });
+      }
+      inboxReads++;
+      return Promise.resolve({ messages: [], hasMore: false });
+    };
+    provider.message = async (id) => {
+      assert.equal(id, heldSent.providerId);
+      await updateRuntime(admin, {
+        version: sending.version,
+        sentSyncEnabled: false,
+      });
+      return heldSent;
+    };
+    await sync.poll();
+    const sentPaused = await integration();
+    assert.equal(sentPaused.runtime.sentSyncEnabled, false);
+    assert.equal(sentPaused.runtime.inboundEnabled, true);
+    assert.equal(sentPaused.runtime.outboundEnabled, true);
+    assert.equal(
+      sentPaused.mailboxes.find((row) => row.mailbox === MAILBOX)?.sent.state,
+      'paused',
+    );
+    const inboxBefore = inboxReads;
+    await sync.poll();
+    assert(inboxReads > inboxBefore);
+    assert.deepEqual(sentCursors, ['sent-next']);
+    assert.deepEqual(await sentProgress(), savedProgress);
+    assert.equal(await countProviderMessage(heldSent.providerId), 0);
+    await updateRuntime(
+      admin,
+      { version: sending.version, sentSyncEnabled: true },
+      409,
+      'CONFLICT',
+    );
     const afterResume = await h.call<MailMessage>(
       bob,
       'POST',
@@ -1401,6 +1520,20 @@ async function main() {
       201,
     );
     assert.equal(afterResume.state, 'sent');
+    await updateRuntime(admin, {
+      version: sentPaused.runtime.version,
+      sentSyncEnabled: true,
+    });
+    provider.message = () => Promise.resolve(heldSent);
+    await sync.poll();
+    assert.deepEqual(sentCursors, ['sent-next', 'sent-next']);
+    await sync.poll();
+    assert.equal(await countProviderMessage(heldSent.providerId), 1);
+    assert.equal(
+      (await integration()).mailboxes.find((row) => row.mailbox === MAILBOX)
+        ?.sent.state,
+      'running',
+    );
     // The provider filters by original receipt time even after a folder move.
     let now = Date.now() + 600_000;
     const clock = mock.method(Date, 'now', () => now);

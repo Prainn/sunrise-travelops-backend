@@ -1557,11 +1557,12 @@ export class WhatsappService {
           });
         }
         await manager.query(
-          `UPDATE whatsapp_messages SET provider_id=$2,status=$3,updated_at=now() WHERE id=$1`,
+          `UPDATE whatsapp_messages SET provider_id=$2,status=$3,confirmed_sent_at=coalesce(confirmed_sent_at,$4::timestamptz),updated_at=now() WHERE id=$1`,
           [
             current.id,
             result.providerId,
             nextMessageStatus(current.status, echo?.status ?? 'accepted'),
+            echo?.occurredAt ?? null,
           ],
         );
         await manager.query(

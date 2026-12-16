@@ -43,6 +43,8 @@ export class CheckKeyDto {
 export class ReviewSettingsDto extends CheckKeyDto {
   @IsInt() @Min(1) version: number;
   @IsBoolean() enabled: boolean;
+  @IsBoolean() translationEnabled: boolean;
+  @IsBoolean() polishEnabled: boolean;
   @IsString() @Matches(/\S/) @MaxLength(32000) prompt: string;
 }
 export class StartReviewDto extends WebsiteConfirmDto {

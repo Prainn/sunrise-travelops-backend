@@ -44,6 +44,7 @@ export interface RemoteMail {
   internetId: string | null;
   refs: string[];
   marker?: string;
+  automated?: boolean;
   subject: string;
   sender: MailAddress;
   recipients: MailAddress[];
@@ -225,6 +226,21 @@ export class AliMailProvider {
         /<!--travelops-reply:([a-f0-9-]{36})-->/.exec(
           base.body?.bodyHtml ?? '',
         )?.[1],
+      automated: !!(
+        (headers['auto-submitted'] &&
+          !/^no(?:\s*;|$)/i.test(headers['auto-submitted'].trim())) ||
+        headers['x-autoreply'] ||
+        headers['x-autorespond'] ||
+        headers['x-failed-recipients'] ||
+        headers['return-path']?.trim() === '<>' ||
+        /report-type\s*=\s*"?delivery-status/i.test(
+          headers['content-type'] ?? '',
+        ) ||
+        /^(?:mailer-daemon|postmaster)@/i.test(base.from.email) ||
+        /^(?:automatic reply|auto(?:matic)?[- ]response|auto[- ]reply|out of office|自动回复|自动回信|系统退信|退信通知|undeliverable|delivery status notification)(?:[\s:：([]|$)/i.test(
+          base.subject?.trim() ?? '',
+        )
+      ),
       subject: base.subject ?? '',
       sender: base.from,
       recipients: base.toRecipients ?? [],

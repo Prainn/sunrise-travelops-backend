@@ -23,6 +23,8 @@ interface Check {
 export interface Settings {
   version: number;
   enabled: boolean;
+  translation_enabled: boolean;
+  polish_enabled: boolean;
   model: Model;
   encrypted_key: string | null;
   prompt_version: number;
@@ -100,6 +102,8 @@ export class ReviewSettings {
     return {
       version: s.version,
       enabled: s.enabled,
+      translationEnabled: s.translation_enabled,
+      polishEnabled: s.polish_enabled,
       model: s.model,
       models: MODELS,
       hasKey: Boolean(key),
@@ -130,7 +134,11 @@ export class ReviewSettings {
       const s = await this.current(m, 'update');
       if (s.version !== input.version)
         chatFail('CONFLICT', '配置已更新，请刷新', 409);
-      if (input.enabled && !input.apiKey && !s.encrypted_key)
+      if (
+        (input.enabled || input.translationEnabled || input.polishEnabled) &&
+        !input.apiKey &&
+        !s.encrypted_key
+      )
         chatFail('VALIDATION_ERROR', '启用前请配置 API Key', 400);
       let version = s.prompt_version;
       if (s.prompt !== input.prompt.trim()) {
@@ -141,12 +149,14 @@ export class ReviewSettings {
         );
       }
       await m.query(
-        'UPDATE website_ai_settings SET version=version+1,enabled=$1,model=$2,encrypted_key=$3,prompt_version=$4 WHERE id=1',
+        'UPDATE website_ai_settings SET version=version+1,enabled=$1,model=$2,encrypted_key=$3,prompt_version=$4,translation_enabled=$5,polish_enabled=$6 WHERE id=1',
         [
           input.enabled,
           input.model,
           input.apiKey ? this.seal(input.apiKey) : s.encrypted_key,
           version,
+          input.translationEnabled,
+          input.polishEnabled,
         ],
       );
       return this.view(user, m);

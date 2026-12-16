@@ -1,3 +1,4 @@
+import { GuestReplyRemindersService } from './guest-reply-reminders.service';
 import type {
   DataSource,
   EntityManager,
@@ -31,6 +32,7 @@ test('idle workers respect their individual intervals and stop cleanly', async (
     new LedgerNotificationsService(db, feishu),
     new NotificationDigestsService(db, feishu),
     new InquiryRemindersService(db, feishu),
+    new GuestReplyRemindersService(db, feishu),
   ];
   const drains = workers.map((worker) =>
     jest.spyOn(worker, 'drain').mockResolvedValue(false),
@@ -39,7 +41,9 @@ test('idle workers respect their individual intervals and stop cleanly', async (
   await jest.advanceTimersByTimeAsync(4999);
   expect(drains.every((d) => !d.mock.calls.length)).toBe(true);
   await jest.advanceTimersByTimeAsync(55001);
-  expect(drains.map((d) => d.mock.calls.length)).toEqual([12, 6, 4, 2, 1]);
+  expect(drains.map((d) => d.mock.calls.length)).toEqual([12, 6, 4, 2, 1, 0]);
+  await jest.advanceTimersByTimeAsync(240000);
+  expect(drains[5]).toHaveBeenCalledTimes(1);
   await Promise.all(workers.map((worker) => worker.onModuleDestroy()));
   expect(db.subscribers).toHaveLength(0);
   expect(jest.getTimerCount()).toBe(0);

@@ -9,11 +9,13 @@ import { ReviewService } from './review.service';
 import { ReviewSettings } from './review-settings.service';
 import { ReviewMaterials } from './review-materials';
 import { ReviewController } from './review.controller';
+import { LanguageService } from './language.service';
 import { DeepSeek } from './deepseek';
 @Module({
   imports: [AuthModule, WebsiteModule, MailModule, WhatsappModule, MediaModule],
   controllers: [ReviewController],
   providers: [
+    LanguageService,
     ReviewMaterials,
     ReviewSettings,
     ReviewService,

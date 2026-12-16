@@ -300,7 +300,8 @@ export class WhatsappEvents {
     )
       return message.id;
     await manager.query(
-      `UPDATE whatsapp_messages SET provider_id=$2,status=$3,error_code=CASE WHEN $3='failed' THEN $4 ELSE NULL END,updated_at=now() WHERE id=$1`,
+      `UPDATE whatsapp_messages SET provider_id=$2,status=$3,
+        confirmed_sent_at=coalesce(confirmed_sent_at,$5::timestamptz),error_code=CASE WHEN $3='failed' THEN $4 ELSE NULL END,updated_at=now() WHERE id=$1`,
       [
         message.id,
         e.providerId,
@@ -308,6 +309,10 @@ export class WhatsappEvents {
         /^[A-Za-z0-9_.-]{1,128}$/.test(e.errorCode)
           ? e.errorCode
           : 'PROVIDER_DELIVERY_FAILED',
+        echo?.occurredAt ??
+          (e.status === 'sent' && message.source === 'system'
+            ? e.occurredAt
+            : null),
       ],
     );
     await manager.query(

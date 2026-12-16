@@ -42,7 +42,10 @@ describe('AliMail mailbox contract', () => {
     const selected: string[] = [];
     const full: Record<string, unknown> = {
       internetMessageId: '<incoming@example.test>',
-      internetMessageHeaders: { 'In-Reply-To': '<parent@example.test>' },
+      internetMessageHeaders: {
+        'In-Reply-To': '<parent@example.test>',
+        'Auto-Submitted': 'auto-replied',
+      },
       body: { bodyHtml: '<p>First</p><p>Second &amp; last</p>' },
       toRecipients: [{ email: MAILBOX }],
       ccRecipients: [],
@@ -90,6 +93,7 @@ describe('AliMail mailbox contract', () => {
         return Promise.resolve(response);
       });
     const mail = await new AliMailProvider(config).message('provider', true);
+    expect(mail.automated).toBe(true);
     expect(mail.refs).toEqual(['parent@example.test']);
     expect(mail.body).toBe('First\nSecond & last');
     expect(mail.attachments).toHaveLength(1);
