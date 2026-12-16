@@ -10,7 +10,7 @@ import {
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { MAX_AI_INPUT_CHARS } from './review.dto';
 
-const modes = ['translate', 'polish'] as const;
+const modes = ['translate', 'polish', 'email'] as const;
 export class LanguageTaskDto {
   @IsUUID() requestId: string;
   @IsIn(modes) mode: (typeof modes)[number];

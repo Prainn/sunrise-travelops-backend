@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
+import { signatureCard } from '../src/mail/mail-signature';
 import { IsolationHarness } from './business-isolation.harness';
 import { DeepSeek, reviewUsage } from '../src/ai-review/deepseek';
 import type { TaskResult, RecordRow } from '../src/ai-review/language.service';
@@ -50,6 +51,14 @@ async function main() {
   await h.call(manager, 'PUT', settings, cfg, 403, 'AUTH_FORBIDDEN');
   await h.call(agent, 'POST', tasks, body, 409, 'CONFLICT');
   await h.call(
+    agent,
+    'POST',
+    tasks,
+    { ...body, mode: 'email' },
+    409,
+    'CONFLICT',
+  );
+  await h.call(
     root,
     'PUT',
     settings,
@@ -58,9 +67,18 @@ async function main() {
     'VALIDATION_ERROR',
   );
   await h.call(root, 'PUT', settings, cfg);
+  await h.db.query("UPDATE users SET english_name='' WHERE id=$1", [agent.id]);
+  assert.equal(
+    (await h.call<{ signature: unknown }>(agent, 'GET', tools)).signature,
+    null,
+  );
+  await h.db.query("UPDATE users SET english_name='Taylor' WHERE id=$1", [
+    agent.id,
+  ]);
   assert.deepEqual(await h.call(agent, 'GET', tools), {
     translationEnabled: false,
     polishEnabled: true,
+    signature: signatureCard('Taylor'),
   });
   await h.call(
     agent,
@@ -70,15 +88,14 @@ async function main() {
     409,
     'CONFLICT',
   );
-  for (const input of ['   ', 'a'.repeat(16001)])
-    await h.call(
-      agent,
-      'POST',
-      tasks,
-      { ...body, input },
-      400,
-      'VALIDATION_ERROR',
-    );
+  await h.call(
+    agent,
+    'POST',
+    tasks,
+    { ...body, input: '   ' },
+    400,
+    'VALIDATION_ERROR',
+  );
   await h.call(
     agent,
     'POST',
@@ -108,6 +125,19 @@ async function main() {
     assert.equal(model, cfg.model);
     assert(!prompt.includes('review-only'));
     assert.equal(kind, 'language');
+    if (prompt.includes('英文商务邮件')) {
+      assert(!prompt.includes('Taylor'));
+      return {
+        usage,
+        finishReason: 'stop',
+        content: JSON.stringify({
+          sourceLanguage: 'zh',
+          result: 'We have 2 rooms.',
+          closing: 'Warm regards',
+          signature: '',
+        }),
+      };
+    }
     if (input === body.input) await blocked;
     const result =
       input === body.input
@@ -116,7 +146,9 @@ async function main() {
           ? '3 guests'
           : input === 'Hello'
             ? '你好'
-            : 'Two rooms.';
+            : input.endsWith('😀2')
+              ? '2 guests.'
+              : 'Two rooms.';
     return {
       usage,
       finishReason: 'stop',
@@ -219,8 +251,54 @@ async function main() {
       n,
     );
   }
+  const email = {
+    ...body,
+    requestId: randomUUID(),
+    mode: 'email',
+    input: '我们有2间客房。',
+  };
+  await h.call(
+    agent,
+    'POST',
+    tasks,
+    { ...email, direction: 'zh-en' },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const accepted = await send(email);
+  assert.deepEqual(await send(email), accepted);
+  assert.equal(
+    (await finish(accepted.id)).result,
+    'We have 2 rooms.\n\nWarm regards,',
+  );
+  const records = await h.call<{ list: RecordRow[]; total: number }>(
+    manager,
+    'GET',
+    history + '?mode=email',
+  );
+  assert.equal(records.total, 1);
+  assert.equal(records.list[0].mode, 'email');
+  assert(!records.list[0].result?.includes('Taylor'));
+  assert.deepEqual(records.list[0].usage, usage);
+  for (const mode of ['translate', 'polish', 'email']) {
+    const input = '旅'.repeat(5998) + '😀2';
+    const request = { ...body, mode, input, requestId: randomUUID() };
+    const count: number = calls.length;
+    await h.call(
+      agent,
+      'POST',
+      tasks,
+      { ...request, input: input + 'a' },
+      400,
+      'VALIDATION_ERROR',
+    );
+    assert.equal(calls.length, count);
+    const { id } = await send(request);
+    assert.equal((await finish(id)).status, 'completed');
+    assert.equal(calls.length, count + 1);
+  }
   console.log(
-    'Language tools: isolated upgrade, permissions, concurrency, both modes, failures, usage and search passed',
+    'Language tools: isolated upgrade, permissions, concurrency, all three modes, failures, usage and search passed',
   );
 }
 void main()

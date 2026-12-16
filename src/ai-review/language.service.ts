@@ -6,6 +6,7 @@ import {
 import { DataSource, EntityManager } from 'typeorm';
 import { isFullAdministrator } from '../auth/account-access';
 import type { AuthenticatedUser } from '../auth/auth.types';
+import { signatureCard } from '../mail/mail-signature';
 import { chatFail } from '../whatsapp/whatsapp.policy';
 import { DeepSeek, ReviewFailure } from './deepseek';
 import { ReviewSettings } from './review-settings.service';
@@ -59,9 +60,14 @@ export class LanguageService {
   async tools(user: AuthenticatedUser) {
     this.assertUser(user);
     const s = await this.settings.current();
+    const [actor] = await this.db.query<{ name: string | null }[]>(
+      'SELECT english_name AS name FROM users WHERE id=$1',
+      [user.id],
+    );
     return {
       translationEnabled: !!s.encrypted_key && s.translation_enabled,
       polishEnabled: !!s.encrypted_key && s.polish_enabled,
+      signature: actor?.name?.trim() ? signatureCard(actor.name.trim()) : null,
     };
   }
 
@@ -83,7 +89,7 @@ export class LanguageService {
     this.assertUser(user);
     if (this.draining) throw new ServiceUnavailableException();
     if (
-      (input.mode === 'polish' && input.direction !== 'auto') ||
+      (input.mode !== 'translate' && input.direction !== 'auto') ||
       input.input.includes('\0')
     )
       chatFail('VALIDATION_ERROR', '请检查输入内容和语言方向', 400);
