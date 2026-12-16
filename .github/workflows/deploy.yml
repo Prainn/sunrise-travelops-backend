@@ -33,6 +33,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   ready:
+    permissions:
+      actions: read
+      contents: read
     if: github.repository == 'Prainn/sunrise-travelops-backend' && (github.ref == 'refs/heads/dev' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -46,6 +49,13 @@ jobs:
           test "$READY" = true
           test -z "$EXPECTED" || test "$EXPECTED" = "$GITHUB_SHA"
           test "$OPERATION" != stage || test "$GITHUB_REF_NAME" = main
+      - name: Require verified main before production packaging
+        if: github.ref == 'refs/heads/main' && inputs.operation != 'rollback'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" --jq '.workflow_runs[0].conclusion')
+          test "$result" = success || { echo "Wait for main verification before deploying $GITHUB_SHA"; exit 1; }
   deploy:
     name: Build and release gate
     needs: ready
@@ -167,9 +177,6 @@ jobs:
             echo 'deployment_status=verified' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          enter_stage "Release safety checks"
-          python3 "$driver/test_deploy.py"
-          python3 "$driver/test_prepare_release.py"
           release="${source_sha}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           enter_stage "Candidate preparation and release"
           result=0

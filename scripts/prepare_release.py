@@ -24,11 +24,11 @@ def identity(source, source_sha, workflow_sha, operation):
         raise ValueError('Expected exact source and workflow commit identities')
     if operation not in ('deploy', 'refresh-runtime'):
         raise ValueError('Unsupported candidate operation')
-    # Cover all current Docker COPY inputs, including tests used by verify:release.
+    # Cover all current Docker COPY inputs.
     inputs = ['Dockerfile', '.dockerignore', 'package.json', 'pnpm-lock.yaml',
               'pnpm-workspace.yaml', 'nest-cli.json', 'tsconfig.json',
-              'tsconfig.build.json', 'eslint.config.mjs', '.prettierrc',
-              'scripts/check-migration-names.mjs', 'src', 'test']
+              'tsconfig.build.json',
+              'scripts/check-migration-names.mjs', 'src', 'ops']
     digest = hashlib.sha256()
     for item in inputs:
         path = source / item
@@ -108,11 +108,6 @@ def prepare(source, source_sha, workflow_sha, operation, release_id):
         raise ValueError('Candidate preparation requires the workflow build lock')
     if not deploy.ID.fullmatch(release_id) or not release_id.startswith(source_sha + '-'):
         raise ValueError('Release ID does not match source')
-    verified_sha = os.environ.get('HOSTED_VERIFIED_SHA', '')
-    if verified_sha and not (
-        deploy.ENVIRONMENT in ('dev', 'prod') and operation == 'deploy' and verified_sha == source_sha == workflow_sha
-    ):
-        raise ValueError('Hosted verification must match the exact ordinary release candidate')
     check_branch(workflow_sha)
     binding = identity(source, source_sha, workflow_sha, operation)
     key = hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
@@ -151,10 +146,7 @@ def prepare(source, source_sha, workflow_sha, operation, release_id):
     if image is None:
         with deploy.timed('Build and verify application image'):
             tag = 'sunrise-travelops-api:candidate-' + key
-            # Hosted verification changes where lint runs; both paths compile identical inputs.
-            checks = ['--build-arg', 'SUNRISE_BUILD_CHECKS=hosted-release'] if verified_sha else []
             build(['docker', 'buildx', 'build', '--builder', 'sunrise', '--load',
-                   *checks,
                    '--label', 'org.opencontainers.image.revision=' + source_sha,
                    '--label', 'sunrise.build-inputs=' + key, '-t', tag, '.'])
             info = inspect_image(tag)
