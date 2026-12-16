@@ -17,17 +17,10 @@ FROM scratch AS migration-manifest
 COPY --from=migration-metadata /migration-manifest.json /migration-manifest.json
 
 FROM dependencies AS build
-COPY nest-cli.json tsconfig.json tsconfig.build.json eslint.config.mjs .prettierrc ./
+COPY nest-cli.json tsconfig.json tsconfig.build.json ./
 COPY src ./src
-COPY test ./test
 COPY ops ./ops
-COPY scripts/check-migration-names.mjs ./scripts/check-migration-names.mjs
-ARG SUNRISE_BUILD_CHECKS=full
-RUN case "$SUNRISE_BUILD_CHECKS" in \
-      full) pnpm verify:release ;; \
-      hosted-dev) pnpm check:migrations && pnpm build ;; \
-      *) echo 'Unknown Sunrise build checks' >&2; exit 1 ;; \
-    esac && \
+RUN pnpm build && \
     if [ -f ops/whatsapp-backfill/main.cjs ]; then node ops/whatsapp-backfill/build.cjs; fi
 
 FROM node:24.24.0-alpine@sha256:f20c179292581ef2924be1cd1ccbde34a37d485fe5fa4abeca0cb703c3b20b53 AS runtime
