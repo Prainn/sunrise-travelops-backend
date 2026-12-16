@@ -50,9 +50,13 @@ export class ReviewSettingsDto extends CheckKeyDto {
 export class StartReviewDto extends WebsiteConfirmDto {
   @IsUUID() requestId: string;
 }
+export const MAX_AI_INPUT_CHARS = 6000;
 export class StandaloneReviewDto {
   @IsUUID() requestId: string;
-  @IsOptional() @IsString() @MaxLength(16000) requirements?: string;
+  @IsOptional()
+  @IsString()
+  @MaxLength(MAX_AI_INPUT_CHARS)
+  requirements?: string;
 }
 export type ReviewView = 'itinerary' | 'management' | 'standalone';
 export class ReviewListDto extends PaginationQueryDto {

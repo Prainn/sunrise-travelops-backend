@@ -8,13 +8,14 @@ import {
   MaxLength,
 } from 'class-validator';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
+import { MAX_AI_INPUT_CHARS } from './review.dto';
 
 const modes = ['translate', 'polish'] as const;
 export class LanguageTaskDto {
   @IsUUID() requestId: string;
   @IsIn(modes) mode: (typeof modes)[number];
   @IsIn(['auto', 'zh-en', 'en-zh']) direction: 'auto' | 'zh-en' | 'en-zh';
-  @IsString() @Matches(/\S/) @MaxLength(16000) input: string;
+  @IsString() @Matches(/\S/) @MaxLength(MAX_AI_INPUT_CHARS) input: string;
 }
 
 export class LanguageListDto extends PaginationQueryDto {

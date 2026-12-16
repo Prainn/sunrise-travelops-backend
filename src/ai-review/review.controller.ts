@@ -23,6 +23,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import {
   CheckKeyDto,
+  MAX_AI_INPUT_CHARS,
   ReviewSettingsDto,
   ReviewListDto,
   StartReviewDto,
@@ -98,7 +99,7 @@ export class ReviewController {
       properties: {
         requestId: { type: 'string', format: 'uuid' },
         file: { type: 'string', format: 'binary' },
-        requirements: { type: 'string', maxLength: 16000 },
+        requirements: { type: 'string', maxLength: MAX_AI_INPUT_CHARS },
       },
     },
   })

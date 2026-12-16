@@ -118,13 +118,23 @@ async function main() {
     Buffer.alloc(MAX_DOCUMENT_BYTES - pdf.length, 32),
     pdf.subarray(trailer),
   ]);
+  const notes = '双床'.repeat(2999) + '😀房';
+  await h.call(
+    owner,
+    'POST',
+    endpoint,
+    form(notes + 'a', '行程.pdf', pdf),
+    400,
+    'VALIDATION_ERROR',
+  );
+  assert.equal(inputs.length, 0);
   const key = randomUUID();
   const submit = () =>
     h.call(
       owner,
       'POST',
       endpoint,
-      form('双床', '行程.pdf', limitPdf, key),
+      form(notes, '行程.pdf', limitPdf, key),
       202,
     );
   const [first, retry] = await Promise.all([submit(), submit()]);
@@ -134,7 +144,7 @@ async function main() {
   assert.equal(await stream(first.id, owner.token, 'itinerary'), 4403);
   assert.equal(inputs.length, 1);
   assert(
-    inputs[0].includes('双床') &&
+    inputs[0].includes(notes) &&
       inputs[0].includes('First line') &&
       inputs[0].includes('行程.pdf'),
   );
