@@ -105,12 +105,14 @@ async function main() {
       "INSERT INTO identity_roles(identity_id,role_id) SELECT $1,id FROM roles WHERE code='COORDINATOR'",
       [mgr.identityId],
     );
-    await h.db.query("UPDATE users SET english_name='Alice' WHERE id=$1", [
-      alice.id,
-    ]);
-    await h.db.query("UPDATE users SET english_name='Bob' WHERE id=$1", [
-      bob.id,
-    ]);
+    await h.db.query(
+      "UPDATE users SET english_name='Alice',nickname='Mira小周' WHERE id=$1",
+      [alice.id],
+    );
+    await h.db.query(
+      "UPDATE users SET english_name='Bob',nickname='Taro小许' WHERE id=$1",
+      [bob.id],
+    );
     const remote = (
       id: string,
       refs: string[] = [],
@@ -603,6 +605,17 @@ async function main() {
       '/mail/threads?keyword=Mail%20customer',
     );
     assert.equal(found.list[0].id, thread.id);
+    const byOwner = (actor: Actor, filter = '') =>
+      h.call<{ total: number; list: MailThread[] }>(
+        actor,
+        'GET',
+        '/mail/threads?keyword=' + encodeURIComponent('IRA小') + filter,
+      );
+    const ownerMatch = await byOwner(mgr);
+    assert.equal(ownerMatch.total, 1);
+    assert.equal(ownerMatch.list[0].id, thread.id);
+    assert.equal((await byOwner(bob)).total, 0);
+    assert.equal((await byOwner(mgr, '&archiveStatus=archived')).total, 0);
     assert.equal(
       (await detail()).messages.find((m) => m.id === source.id)?.body,
       b.body,
@@ -1101,6 +1114,13 @@ async function main() {
       201,
     );
     assert.equal((await detail()).ownerId, bob.id);
+    assert.equal((await byOwner(mgr)).total, 0);
+    const transferred = await h.call<{ list: MailThread[] }>(
+      bob,
+      'GET',
+      '/mail/threads?view=mine&keyword=' + encodeURIComponent('小许'),
+    );
+    assert.equal(transferred.list[0].id, thread.id);
     await h.call(alice, 'GET', path, undefined, 404, 'NOT_FOUND');
     const ledger = await h.call<{ id: string }>(
       bob,

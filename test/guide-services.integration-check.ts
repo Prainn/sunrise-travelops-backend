@@ -91,8 +91,8 @@ async function upgrade() {
   try {
     await admin.query(`CREATE DATABASE "${database}"`);
     await db.initialize();
-    const enhancements = db.migrations.filter((m) =>
-      m.name?.includes('179608320'),
+    const enhancements = db.migrations.filter(
+      (m) => Number((m.name ?? m.constructor.name).slice(-13)) > 1794182400000,
     );
     db.migrations.splice(
       0,
@@ -217,8 +217,33 @@ async function upgrade() {
         );
       },
     );
+    const history = () =>
+      db.query<
+        Record<string, unknown>[]
+      >(`SELECT id,service_start_at,service_end_at,created_at,updated_at
+        FROM tour_guide_services ORDER BY id`);
+    const original = await history();
     db.migrations.push(...enhancements);
-    await db.runMigrations();
+    await check(
+      'remove source without rewriting historical service times',
+      async () => {
+        await db.runMigrations();
+        assert.equal((await db.runMigrations()).length, 0);
+        assert.deepEqual(await history(), original);
+        assert.deepEqual(
+          await db.query(`SELECT column_name FROM information_schema.columns
+          WHERE table_name='tour_guide_services' AND column_name='time_source'`),
+          [],
+        );
+        await assert.rejects(
+          db.query(
+            `UPDATE tour_guide_services SET service_end_at=service_start_at-interval '1 day' WHERE id=$1`,
+            [equal],
+          ),
+          /chk_tour_guide_service_time/,
+        );
+      },
+    );
     const service = new ToursService(db);
     const actor: AuthenticatedUser = {
       id: u.id,
@@ -234,7 +259,7 @@ async function upgrade() {
       menuKeys: [],
     };
     await check(
-      'legacy confirmation preserves disabled snapshot and records manual provenance independently',
+      'unchanged service preserves disabled guide snapshot and original minutes',
       async () => {
         const legacy = await service.get(normal, actor);
         const segments = legacy.guideServices as TourGuideService[];
@@ -252,21 +277,17 @@ async function upgrade() {
             pickupAt: '2026-01-01 09:00',
             dropAt: '2026-01-10 10:00',
             version: 1,
-            guideServices: [
-              {
-                ...inputs({ guideServices: segments } as Tour)[0],
-                confirmTime: true,
-              },
-            ],
+            guideServices: inputs({ guideServices: segments } as Tour),
           },
           actor,
         );
         const saved = await service.get(normal, actor);
         const result = (saved.guideServices as TourGuideService[])[0];
-        assert.equal(result.timeSource, 'manual');
+        assert(!('timeSource' in result));
+        assert.deepEqual(await history(), original);
         assert.equal(result.id, normal);
         assert.equal(result.guideName, 'Historical name');
-        assert.equal(result.updatedBy, u.id);
+        assert.equal(result.updatedBy, null);
         assert.equal(result.createdBy, null);
       },
     );
@@ -355,7 +376,7 @@ async function main() {
         assert.equal(a.guideServices.length, 2);
         assert(
           a.guideServices.every(
-            (s) => s.timeSource === 'manual' && !s.outsideTourWindow,
+            (s) => !('timeSource' in s) && !s.outsideTourWindow,
           ),
         );
         const page = await h.call<Page<Tour>>(
@@ -364,6 +385,17 @@ async function main() {
           `/tours?guideId=${g1}`,
         );
         assert.equal(page.total, 1);
+        await h.call(
+          linxi,
+          'PUT',
+          `/tours/${a.id}`,
+          {
+            ...update(a),
+            guideServices: inputs(a).map((s) => ({ ...s, confirmTime: true })),
+          },
+          400,
+          'VALIDATION_ERROR',
+        );
         a = await h.call<Tour>(linxi, 'PUT', `/tours/${a.id}`, update(a));
         assert.equal(a.guideServices.length, 2);
       },

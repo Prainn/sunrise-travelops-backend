@@ -160,7 +160,7 @@ export class MailService {
           '%' + query.keyword.trim().replace(/[\\%_]/g, '\\$&') + '%',
         );
       filters.push(
-        `(t.subject ILIKE ${p} OR coalesce(t.manual_customer_name,t.customer_name) ILIKE ${p} OR t.customer_email ILIKE ${p})`,
+        `(t.subject ILIKE ${p} OR coalesce(t.manual_customer_name,t.customer_name) ILIKE ${p} OR t.customer_email ILIKE ${p} OR u.nickname ILIKE ${p})`,
       );
     }
     const where = threadFrom + ' WHERE ' + filters.join(' AND ');

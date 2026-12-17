@@ -91,7 +91,6 @@ export class TourGuideServiceInputDto extends GuideBusyInputDto {
   @IsOptional() @IsUUID() id?: string;
   @Transform(trim) @IsString() @MinLength(1) @MaxLength(100) language: string;
   @Transform(trim) @IsString() @MaxLength(2000) remark = '';
-  @IsOptional() @IsBoolean() confirmTime?: boolean;
   @ApiPropertyOptional({
     description: '用户明确确认后回传可用性查询的冲突指纹，条件变化须重新确认',
   })

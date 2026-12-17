@@ -34,6 +34,12 @@ export interface Conversation {
   bsuid: string | null;
   lastInboundAt: Date | null;
 }
+export interface ConversationListItem extends Conversation {
+  unreadCount: number;
+  lastMessageText: string | null;
+  lastMessageMediaType: 'image' | 'pdf' | null;
+  lastMessageAt: Date | null;
+}
 export interface ChatMessage {
   id: string;
   seq: string;
