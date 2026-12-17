@@ -1,3 +1,4 @@
+import { suppressInbound } from './mail-blacklist';
 import {
   Injectable,
   Logger,
@@ -194,8 +195,8 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
     const ids = [...new Set((page.messages ?? []).map((row) => row.id))];
     if (ids.length) {
       const known = await this.db.query<{ provider_id: string }[]>(
-        'SELECT provider_id FROM mail_messages WHERE provider_id = ANY($1::text[])',
-        [ids],
+        'SELECT provider_id FROM mail_messages WHERE provider_id = ANY($1::text[]) UNION ALL SELECT provider_id FROM mail_suppressed_ids WHERE mailbox=$2 AND provider_id=ANY($1::text[])',
+        [ids, MAILBOX],
       );
       // Include locally deleted messages so their provider IDs stay suppressed.
       const existing = new Set(known.map((row) => row.provider_id));
@@ -224,6 +225,7 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
     );
   }
   async ingest(m: EntityManager, mail: RemoteMail, inbound: boolean) {
+    if (inbound && (await suppressInbound(m, mail))) return;
     const keys = [
       ...new Set([...mail.refs, ...(mail.internetId ? [mail.internetId] : [])]),
     ];
@@ -263,7 +265,7 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
       }
     }
     const [known] = await m.query<{ id: string }[]>(
-      `SELECT t.id FROM mail_thread_keys k JOIN mail_threads t ON t.id=k.thread_id WHERE k.mailbox=$1 AND k.internet_id=ANY($2::text[]) ORDER BY array_position($2::text[],k.internet_id) DESC LIMIT 1 FOR UPDATE OF t`,
+      `SELECT t.id FROM mail_thread_keys k JOIN mail_threads t ON t.id=k.thread_id WHERE t.blocked_at IS NULL AND k.mailbox=$1 AND k.internet_id=ANY($2::text[]) ORDER BY array_position($2::text[],k.internet_id) DESC LIMIT 1 FOR UPDATE OF t`,
       [MAILBOX, keys],
     );
     if (!inbound && !known && !mail.refs.length) return;

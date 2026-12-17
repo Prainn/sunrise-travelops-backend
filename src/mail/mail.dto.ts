@@ -63,3 +63,10 @@ export class SaveMailDraftDto extends MailVersionDto {
 export class MailCustomerNotesDto extends OmitType(CustomerNotesDto, [
   'contactInfo',
 ] as const) {}
+
+export class BlockSenderDto extends MailVersionDto {
+  @IsEmail() @MaxLength(254) sender: string;
+}
+export class MailBlacklistQuery extends PaginationQueryDto {
+  @IsEmail() @MaxLength(254) mailbox: string;
+}

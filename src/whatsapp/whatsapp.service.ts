@@ -269,6 +269,35 @@ export class WhatsappService {
       user,
     );
   }
+  private replyAccess(
+    c: Conversation,
+    user: AuthenticatedUser,
+    outboundEnabled: boolean,
+  ) {
+    const configuredSendBlock = this.config.sendBlockedReason(
+      c.bsuid || c.phone || '',
+    );
+    const sendBlockedReason =
+      configuredSendBlock ?? (outboundEnabled ? null : 'send_paused');
+    const canReply =
+      c.state === 'open' &&
+      sendBlockedReason === null &&
+      (chatManager(user) || c.ownerId === user.id) &&
+      user.permissions.includes('whatsapp:message:send') &&
+      !!c.lastInboundAt &&
+      c.lastInboundAt.getTime() <= Date.now() &&
+      Date.now() - c.lastInboundAt.getTime() < 86400000;
+    return { canReply, sendBlockedReason };
+  }
+
+  async assertCanSuggest(id: string, user: AuthenticatedUser) {
+    chatPermission(user, 'whatsapp:message:send');
+    const c = await this.conversation(id, user);
+    const { outboundEnabled } = await this.runtime.state();
+    if (!this.replyAccess(c, user, outboundEnabled).canReply)
+      chatFail('CONFLICT', '当前会话不能回复', 409);
+  }
+
   async detail(id: string, user: AuthenticatedUser) {
     const c = await this.conversation(id, user);
     const [related, [{ unreadCount }], { outboundEnabled }] = await Promise.all(
@@ -288,19 +317,11 @@ export class WhatsappService {
       c,
       !!related.ledger || formed,
     );
-    const configuredSendBlock = this.config.sendBlockedReason(
-      c.bsuid || c.phone || '',
+    const { canReply, sendBlockedReason } = this.replyAccess(
+      c,
+      user,
+      outboundEnabled,
     );
-    const sendBlockedReason =
-      configuredSendBlock ?? (outboundEnabled ? null : 'send_paused');
-    const canReply =
-      c.state === 'open' &&
-      sendBlockedReason === null &&
-      ownOrManager &&
-      user.permissions.includes('whatsapp:message:send') &&
-      !!c.lastInboundAt &&
-      c.lastInboundAt.getTime() <= Date.now() &&
-      Date.now() - c.lastInboundAt.getTime() < 86400000;
     return {
       ...c,
       ...related,
@@ -436,6 +457,29 @@ export class WhatsappService {
     await this.attachInboundReplies(id, list);
     await this.media.attach(list);
     await this.media.attachReplyThumbnails(list);
+    return {
+      list: await this.present(id, list),
+      total: Number(count.total),
+      page: query.page,
+      pageSize: query.pageSize,
+    };
+  }
+
+  async textForAssistant(id: string, messageId?: string) {
+    const rows = await this.db.query<ChatMessage[]>(
+      `SELECT ${MESSAGE_COLUMNS} FROM whatsapp_messages m
+      WHERE m.conversation_id=$1 AND m.kind='text' AND m.attachment->>'type' IS DISTINCT FROM 'edit'
+      AND ($2::uuid IS NULL OR m.id=$2) AND btrim(m.text)<>''
+      ORDER BY m.seq DESC LIMIT 20`,
+      [id, messageId ?? null],
+    );
+    const list = await this.present(id, rows);
+    return list
+      .reverse()
+      .filter((m) => !m.presentation.hidden && m.presentation.text.trim())
+      .map((m) => ({ direction: m.direction, text: m.presentation.text }));
+  }
+  private async present(id: string, list: ChatMessage[]) {
     const pageIds = list.map((message) => message.id);
     const targets = list
       .map((message) => interaction(message)?.target)
@@ -466,12 +510,7 @@ export class WhatsappService {
           [id, [...pageAliases]],
         )
       : [];
-    return {
-      list: presentMessages(list, aliases, changes),
-      total: Number(count.total),
-      page: query.page,
-      pageSize: query.pageSize,
-    };
+    return presentMessages(list, aliases, changes);
   }
   private async attachInboundReplies(
     conversationId: string,

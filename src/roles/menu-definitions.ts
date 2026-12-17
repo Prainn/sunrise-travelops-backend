@@ -41,7 +41,7 @@ export const MENU_DEFINITIONS = [
   {
     key: 'website-ai-reviews',
     title: 'websiteAiReviews',
-    group: 'websiteInquiries',
+    group: 'systemManagement',
     permissions: ['website:ai-review:list'],
     scopes: ['website', 'headquarters'],
   },
@@ -343,6 +343,7 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
     children: [
       menuItem('menu-permissions', 'MenuPermissions'),
       menuItem('notifications', 'NotificationManagement'),
+      menuItem('website-ai-reviews', 'SystemAiReviews'),
       menuItem('oss-management', 'OssManagement'),
       menuItem('dict', 'Dict'),
       menuItem('business-dict', 'BusinessCategory'),
@@ -387,7 +388,6 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
       }),
       menuItem('website-inquiry-summary', 'WebsiteInquiryLogReport'),
       menuItem('website-ai-review', 'WebsiteAiReview'),
-      menuItem('website-ai-reviews', 'WebsiteAiReviews'),
     ],
   },
   {

@@ -1,3 +1,5 @@
+import { WhatsappAssistantController } from './whatsapp-assistant.controller';
+import { ConversationAssistant } from './conversation-assistant.service';
 import { AuthModule } from '../auth/auth.module';
 import { ReviewSocket } from './review-socket';
 import { Module } from '@nestjs/common';
@@ -13,8 +15,9 @@ import { LanguageService } from './language.service';
 import { DeepSeek } from './deepseek';
 @Module({
   imports: [AuthModule, WebsiteModule, MailModule, WhatsappModule, MediaModule],
-  controllers: [ReviewController],
+  controllers: [ReviewController, WhatsappAssistantController],
   providers: [
+    ConversationAssistant,
     LanguageService,
     ReviewMaterials,
     ReviewSettings,

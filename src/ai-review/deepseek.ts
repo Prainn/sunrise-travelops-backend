@@ -74,7 +74,7 @@ export class DeepSeek {
     model: Model,
     system: string,
     input: string,
-    probe: boolean | 'language' = false,
+    probe: boolean | 'language' | 'suggestion' | 'translation' = false,
   ) {
     const at = new Date();
     let response: Response;
@@ -83,7 +83,15 @@ export class DeepSeek {
         method: 'POST',
         redirect: 'error',
         signal: AbortSignal.timeout(
-          probe === 'language' ? 120_000 : probe ? 30_000 : 480_000,
+          probe === 'suggestion'
+            ? 8000
+            : probe === 'translation'
+              ? 45000
+              : probe === 'language'
+                ? 120_000
+                : probe
+                  ? 30_000
+                  : 480_000,
         ),
         headers: {
           'content-type': 'application/json',
@@ -95,11 +103,16 @@ export class DeepSeek {
             { role: 'system', content: system },
             { role: 'user', content: input },
           ],
-          ...(probe === 'language'
+          ...(typeof probe === 'string'
             ? {
                 thinking: { type: 'disabled' },
                 response_format: { type: 'json_object' },
-                max_tokens: 32768,
+                max_tokens:
+                  probe === 'suggestion'
+                    ? 4096
+                    : probe === 'translation'
+                      ? 8192
+                      : 32768,
               }
             : probe
               ? { thinking: { type: 'disabled' }, max_tokens: 8 }
