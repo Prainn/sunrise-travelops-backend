@@ -83,13 +83,9 @@ export class NotificationDigestsService
   ) {
     for (const kind of families) {
       const delivery =
-        kind === 'ledger'
-          ? ''
-          : ",sent_at=CASE WHEN $2='sent' THEN clock_timestamp() ELSE sent_at END";
+        ",sent_at=CASE WHEN $2='sent' THEN clock_timestamp() ELSE sent_at END";
       const reason =
-        kind === 'ledger'
-          ? ''
-          : ",error_code=CASE WHEN $4 THEN 'DELIVERY_OUTCOME_UNKNOWN' WHEN $2='failed' THEN 'FEISHU_SEND_FAILED' ELSE NULL END";
+        ",error_code=CASE WHEN $4 THEN 'DELIVERY_OUTCOME_UNKNOWN' WHEN $2='failed' THEN 'FEISHU_SEND_FAILED' ELSE NULL END";
       const unknown =
         kind === 'inquiry'
           ? ',delivery_unknown=$4,updated_at=clock_timestamp()'
@@ -98,8 +94,8 @@ export class NotificationDigestsService
         id,
         sourceOutcome(kind, outcome),
         messageId,
+        outcome === 'unknown',
       ];
-      if (kind !== 'ledger') args.push(outcome === 'unknown');
       await manager.query(
         `UPDATE ${tables[kind]} SET status=$2,message_id=$3${delivery}${reason}${unknown}
         WHERE digest_id=$1 AND status='pending'`,

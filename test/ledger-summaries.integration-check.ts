@@ -43,7 +43,7 @@ async function run() {
     assert.deepEqual(await h.db.runMigrations(), []);
     const root = await h.actor('headquarters', 'ROOT');
     const admin = await h.actor('headquarters', 'ADMIN');
-    const executive = await h.actor('headquarters', 'EXECUTIVE');
+    const boss = await h.actor('headquarters', 'BOSS');
     const sx = await h.actor('shengxu');
     const sx2 = await h.actor('shengxu');
     const sxManager = await h.actor('shengxu', 'BUSINESS_MANAGER');
@@ -205,7 +205,7 @@ async function run() {
     }
     const dataGroup = MENU_GROUPS.find((g) => g.key === 'data-ledgers')!;
     assert.equal(dataGroup.children.at(-1)?.menuKey, 'website-visits');
-    for (const actor of [root, admin, executive]) {
+    for (const actor of [root, admin, boss]) {
       for (const report of SUMMARY_REPORTS) {
         const result = await list(actor, report);
         assert.ok(result.total > 0);
@@ -243,6 +243,21 @@ async function run() {
     const direct = (await list(lxManager, 'linxi-quote-summary')).list[0];
     assert.equal(direct.quotedCount, 3);
     assert.equal(direct.convertedCount, 2);
+    await h.db.query(
+      "UPDATE direct_ledgers SET creator_name='Later' WHERE received_date >= '2026-11-01' AND business_unit='linxi'",
+    );
+    await h.db.query("UPDATE users SET nickname='Updated Person' WHERE id=$1", [
+      lx.id,
+    ]);
+    for (const keyword of ['Updated', 'Reception']) {
+      const result = await list(
+        lxManager,
+        'linxi-quote-summary',
+        '?keyword=' + keyword,
+      );
+      assert.equal(result.total, 1);
+      assert.deepEqual(result.list[0], { ...direct, name: 'Updated Person' });
+    }
     const platform = await list(lxManager, 'linxi-platform-summary');
     assert.equal(platform.total, 3);
     const designer = platform.list.find((r) => r.id === group)!;
@@ -334,14 +349,21 @@ async function run() {
     );
     const managerOff = await h.actor('linxi', 'BUSINESS_MANAGER');
     await deny(managerOff, 'GET', path('linxi-quote-summary'));
-    await deny(managerOff, 'PUT', `${path('linxi-quote-summary')}/${lx.id}`, {
-      version: 1,
-      tourNumbers: 'forbidden',
-    });
+    await deny(
+      managerOff,
+      'PUT',
+      `${path('linxi-quote-summary')}/${lx.id}`,
+      {
+        version: 1,
+        tourNumbers: 'forbidden',
+      },
+      404,
+      'NOT_FOUND',
+    );
     assert.equal((await list(managerOff, 'linxi-platform-summary')).total, 3);
     assert.equal((await list(root, 'linxi-quote-summary')).total, 1);
     console.log(
-      `Ledger summaries passed: empty/repeated migrations, representative upgrade preservation, aggregation/date/pagination/snapshots, ${h.requests} HTTP checks, menu defaults/toggles/business isolation and concurrent notes.`,
+      `Ledger summaries passed: empty/repeated migrations, representative upgrade preservation, aggregation/date/pagination/names, ${h.requests} HTTP checks, menu defaults/toggles/business isolation and read-only routes.`,
     );
   } finally {
     await h.close();

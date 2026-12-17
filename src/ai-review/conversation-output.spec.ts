@@ -40,3 +40,34 @@ it('rejects missing gloss, invalid data and changed numbers without caching part
     translationOutput('{"target":"en","translation":"2 rooms"}', '2间房'),
   ).toEqual({ target: 'en', translation: '2 rooms' });
 });
+
+it.each([
+  [
+    '5 January – Pottery\n12 January – Tea',
+    '1月5日 – 制陶\n1月12日 – 品茶',
+    'zh',
+  ],
+  [
+    '17 January, D682: 11:43 AM – 2:07 PM',
+    '1月17日，D682：11:43 – 14:07',
+    'zh',
+  ],
+  ['1月5日，两间房共1,200元', 'January 5, two rooms for RMB 1200', 'en'],
+])(
+  'accepts equivalent WhatsApp dates and quantities in %s',
+  (source, translation, target) => {
+    const result = { target, translation };
+    expect(translationOutput(JSON.stringify(result), source)).toEqual(result);
+  },
+);
+
+it.each([
+  ['5 January', '1月6日'],
+  ['5 January and 5 January', '1月5日'],
+  ['RMB 150', '人民币 15 元'],
+  ['D682 at 2:07 PM', 'D682 于 02:07 出发'],
+  ['D682 at 2:07 PM', 'D683 于 14:07 出发'],
+])('rejects changed WhatsApp values in %s', (source, translation) => {
+  const content = JSON.stringify({ target: 'zh', translation });
+  expect(() => translationOutput(content, source)).toThrow(ReviewFailure);
+});

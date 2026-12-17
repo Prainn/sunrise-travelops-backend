@@ -84,7 +84,7 @@ async function main() {
   const get = (actor: Actor, base: string, kind: string, keyword = '') =>
     h.call<{
       total: number;
-      list: { id: string; disabledReason: string | null }[];
+      list: { id: string; ownerName: string; disabledReason: string | null }[];
     }>(
       actor,
       'GET',
@@ -117,7 +117,18 @@ async function main() {
       status,
       code,
     );
+  await h.db.query("UPDATE users SET nickname='当前负责人' WHERE id=$1", [
+    owner.id,
+  ]);
   for (const base of [wa, mail]) {
+    assert.equal(
+      (await get(owner, base, 'ledger', l.order_no)).list[0].ownerName,
+      '当前负责人',
+    );
+    assert.equal(
+      (await get(owner, base, 'inquiry', '客户甲')).list[0].ownerName,
+      '当前负责人',
+    );
     assert.equal((await get(owner, base, 'inquiry', '客户乙')).total, 0);
     assert.equal(
       (await get(owner, base, 'ledger', foreignL.order_no)).total,

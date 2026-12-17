@@ -61,6 +61,9 @@ async function check() {
       },
       201,
     );
+    await h.db.query("UPDATE users SET nickname='现任姓名' WHERE id=$1", [
+      owner.id,
+    ]);
     const base = '/website/inquiry-logs?inquiryId=' + inquiry.id;
     await config('后来改名');
     async function page(query = '') {
@@ -72,6 +75,22 @@ async function check() {
         ?.after,
       [{ ref: 'city', nameZh: '旧城', nameEn: 'Old City' }],
     );
+    assert.equal(created.operatorName, '现任姓名');
+    assert.equal(
+      (
+        await h.call<WebsiteInquiry>(
+          owner,
+          'GET',
+          '/website/inquiries/' + inquiry.id,
+        )
+      ).owner,
+      '现任姓名',
+    );
+    assert.deepEqual(
+      created.displayChanges?.find((c) => c.fields[0] === 'ownerId')?.after,
+      { ref: 'owner', nameZh: '现任姓名' },
+    );
+    assert(!JSON.stringify(created.changes).includes('现任姓名'));
     assert(!('logNames' in created.metadata));
     assert(created.changes!.length > created.displayChanges.length);
     // Simulate the pre-display writer; the exact historical log remains immutable to the reader.
@@ -219,6 +238,45 @@ async function check() {
       ref: 'restaurant',
       nameZh: '公共餐标',
     });
+    const manager = await h.actor('website', 'BUSINESS_MANAGER');
+    await h.db.query(
+      "UPDATE users SET deleted_at=now(),nickname='删除前姓名' WHERE id=$1",
+      [owner.id],
+    );
+    const actors = await h.call<{ id: string; name: string }[]>(
+      manager,
+      'GET',
+      '/website/inquiry-logs/operators?inquiryId=' + inquiry.id,
+    );
+    assert.equal(actors.find((a) => a.id === owner.id)?.name, '删除前姓名');
+    const afterDelete = await h.call<Page<WebsiteInquiryLog>>(
+      manager,
+      'GET',
+      base,
+    );
+    assert(
+      afterDelete.list.some(
+        (r) =>
+          r.id === created.id &&
+          r.operatorName === '删除前姓名' &&
+          JSON.stringify(r.displayChanges).includes('删除前姓名'),
+      ),
+    );
+    assert.equal(
+      (
+        await h.call<WebsiteInquiry>(
+          manager,
+          'GET',
+          '/website/inquiries/' + inquiry.id,
+        )
+      ).owner,
+      '删除前姓名',
+    );
+    const [stored] = await h.db.query<{ owner: string }[]>(
+      'SELECT owner FROM website_inquiries WHERE id=$1',
+      [inquiry.id],
+    );
+    assert.equal(stored.owner, inquiry.owner);
     console.log(
       'Website inquiry log HTTP and PostgreSQL integration passed. Creation, historical names, pagination, order, visibility, snapshots and statistics verified.',
     );

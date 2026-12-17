@@ -109,6 +109,7 @@ export const PERMISSION_DEFINITIONS: Record<string, string> = {
   'sys:oss:update': '编辑OSS资源',
   'sys:oss:delete': '删除OSS资源',
   'sys:notification:list': '查看通知管理',
+  'sys:notification-record:list': '查看通知记录',
   'sys:notification:update': '配置通知开关',
   'mail:thread:list': '查看邮件会话',
   'mail:thread:update': '维护邮件客户资料',

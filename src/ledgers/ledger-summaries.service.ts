@@ -1,3 +1,4 @@
+import { userDisplayNameSql } from '../users/user-display-name';
 import { isHeadquartersBoss } from '../auth/account-access';
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -62,16 +63,23 @@ export class LedgerSummariesService {
     const filters: string[] = [];
     if (query.from) filters.push(`date >= $${params.push(query.from)}::date`);
     if (query.to) filters.push(`date <= $${params.push(query.to)}::date`);
+    const byCoordinator = report.endsWith('-quote-summary');
+    const name = byCoordinator
+      ? userDisplayNameSql('g.id::uuid', 'g.name')
+      : 'g.name';
+    const keyword = query.keyword?.trim();
+    const pattern = keyword ? `$${params.push(`%${keyword}%`)}` : null;
+    const matchHistory = byCoordinator && pattern;
     const cte = `WITH source AS (${this.source(report)}), filtered AS (
       SELECT * FROM source ${filters.length ? `WHERE ${filters.join(' AND ')}` : ''}
     ), grouped AS (
       SELECT id,(array_agg(name ORDER BY date DESC,created_at DESC,ledger_id DESC))[1] AS name,
+        ${matchHistory ? `bool_or(name ILIKE ${pattern}) AS matched,` : ''}
         sum(quoted)::float8 AS "quotedCount",sum(converted)::float8 AS "convertedCount"
       FROM filtered GROUP BY id
     )`;
-    const keyword = query.keyword?.trim();
-    const where = keyword
-      ? `WHERE g.name ILIKE $${params.push(`%${keyword}%`)}`
+    const where = pattern
+      ? `WHERE ${name} ILIKE ${pattern}${matchHistory ? ' OR g.matched' : ''}`
       : '';
     return this.db.transaction('REPEATABLE READ', async (manager) => {
       const [{ total }] = await manager.query<{ total: number }[]>(
@@ -80,8 +88,8 @@ export class LedgerSummariesService {
       );
       const list = await manager.query<SummaryRow[]>(
         `${cte}
-        SELECT g.* FROM grouped g
-        ${where} ORDER BY g.name,g.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        SELECT g.id,${name} AS name,g."quotedCount",g."convertedCount" FROM grouped g
+        ${where} ORDER BY name,g.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
         [...params, query.pageSize, (query.page - 1) * query.pageSize],
       );
       return {

@@ -44,8 +44,8 @@ export function formatWhatsAppReminder(
   const title =
     type === 'whatsapp_assignment'
       ? previous_owner_id
-        ? 'WhatsApp 改派提醒'
-        : 'WhatsApp 分配提醒'
+        ? 'WhatsApp改派提醒'
+        : 'WhatsApp分配提醒'
       : NOTIFICATION_TYPES[type];
   return [
     `【${title}】`,

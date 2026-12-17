@@ -1,12 +1,9 @@
 /** Real HTTP/guards/transactions; only IsolationHarness's fresh local PostgreSQL database. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { plainToInstance } from 'class-transformer';
 import { ConfigService } from '@nestjs/config';
 import { IsolationHarness, RecordRef } from './business-isolation.harness';
-import { LinkDirectLedgerTours1795305600000 } from '../src/migrations/1795305600000-LinkDirectLedgerTours';
 import { DirectLedgersService } from '../src/ledgers/direct-ledgers.service';
 import { LedgerNotificationsService } from '../src/ledgers/ledger-notifications.service';
 import { FeishuService } from '../src/feishu/feishu.service';
@@ -26,6 +23,8 @@ type Ledger = RecordRef & {
   reviewedAt: string | null;
   operatedAt: string | null;
   operated: boolean;
+  creatorName: string;
+  operatorName: string;
   creatorId: string;
   operatorId: string;
   proposalSent: boolean;
@@ -40,41 +39,33 @@ function pass(label: string) {
   console.log(`PASS ${++checks}: ${label}`);
 }
 async function main() {
-  const directory = resolve(__dirname, '../src/migrations');
-  h.db.setOptions({
-    migrations: readdirSync(directory)
-      .filter(
-        (name) =>
-          name.endsWith('.ts') && !name.includes('LinkDirectLedgerTours'),
-      )
-      .map((name) => resolve(directory, name)),
-  });
   try {
-    await h.start();
     const oldUser = randomUUID();
-    await h.db.query<Record<string, unknown>[]>(
-      "INSERT INTO users(id,username,nickname,english_name,password_hash) VALUES($1,'ledger_old','Old','Old','fixture')",
-      [oldUser],
-    );
-    const [old] = await h.db.query<{ id: string; order_no: string }[]>(
-      `INSERT INTO direct_ledgers(business_unit,received_date,source,creator_id,creator_name,operator_id,operator_name,receiving_account_name,updated_by,order_status,operated,operated_at)
-      VALUES('website','2026-10-01','Old',$1,'Old collector',$1,'Old operator','独立站',$1,'converted',true,now()) RETURNING id,order_no`,
-      [oldUser],
-    );
-    const before = await h.db.query<Record<string, unknown>[]>(
-      'SELECT * FROM direct_ledgers WHERE id=$1',
-      [old.id],
-    );
-    h.db.migrations.push(new LinkDirectLedgerTours1795305600000());
-    assert.equal((await h.db.runMigrations()).length, 1);
+    const oldId = randomUUID();
+    let before!: Record<string, unknown>[];
+    await h.start({
+      from: 1795305600000,
+      seed: async () => {
+        await h.db.query(
+          "INSERT INTO users(id,username,nickname,english_name,password_hash) VALUES($1,'ledger_old','Old','Old','fixture')",
+          [oldUser],
+        );
+        before = await h.db.query<Record<string, unknown>[]>(
+          `INSERT INTO direct_ledgers(id,business_unit,received_date,source,creator_id,creator_name,operator_id,operator_name,receiving_account_name,updated_by,order_status,operated,operated_at)
+           VALUES($2,'website','2026-10-01','Old',$1,'Old collector',$1,'Old operator','独立站',$1,'converted',true,now()) RETURNING *`,
+          [oldUser, oldId],
+        );
+      },
+    });
     assert.equal((await h.db.runMigrations()).length, 0);
     const after = await h.db.query<Record<string, unknown>[]>(
       'SELECT * FROM direct_ledgers WHERE id=$1',
-      [old.id],
+      [oldId],
     );
     assert.deepEqual(after, [
       {
         ...before[0],
+        website_inquiry_id: null,
         country_item_id: null,
         country_code: null,
         country_name: null,
@@ -392,6 +383,28 @@ async function main() {
       );
       assert.deepEqual(await snapshot(), snapshotBefore);
       pass(`${unit} 并发只生成一个团，队列写后失败完整回滚台账/团/编号/通知`);
+      const unsent = await service.create(
+        plainToInstance(CreateDirectLedgerDto, {
+          ...base,
+          proposalSent: false,
+          orderStatus: 'converted',
+          tour,
+        }),
+        collectorActor,
+      );
+      const reminders = await h.db.query<
+        { kind: string; recipient_id: string }[]
+      >(
+        'SELECT kind,recipient_id FROM feishu_ledger_notifications WHERE ledger_id=$1',
+        [unsent.id],
+      );
+      assert.deepEqual(
+        reminders,
+        unit === 'website'
+          ? [{ kind: 'operate', recipient_id: operator.id }]
+          : [],
+      );
+      pass(`${unit} 新增已成团且未勾选已发送方案的台账，仅独立站提醒操作计调`);
       // Conversion queues once; supplements and recreation must never enqueue another operation reminder.
       let notify = await create();
       const originalVersion = notify.version;
@@ -488,6 +501,34 @@ async function main() {
       assert.equal(locked.capabilities.canEdit, false);
       // Historical operated snapshot survives a disabled source person and no reminder is created.
       let historical = await create();
+      await h.db.query("UPDATE users SET nickname='现收客' WHERE id=$1", [
+        collector.id,
+      ]);
+      await h.db.query("UPDATE users SET nickname='现操作' WHERE id=$1", [
+        operator.id,
+      ]);
+      const original = historical;
+      historical = await h.call<Ledger>(
+        manager,
+        'PUT',
+        '/ledgers/direct/' + original.id,
+        {
+          ...base,
+          businessUnit: undefined,
+          version: original.version,
+          remark: '只修改备注',
+        },
+      );
+      assert.equal(historical.operatorName, '现操作');
+      const [saved] = await h.db.query<
+        { creator_name: string; operator_name: string }[]
+      >('SELECT creator_name,operator_name FROM direct_ledgers WHERE id=$1', [
+        original.id,
+      ]);
+      assert.deepEqual(saved, {
+        creator_name: original.creatorName,
+        operator_name: original.operatorName,
+      });
       await h.db.query<Record<string, unknown>[]>(
         "UPDATE direct_ledgers SET operated=true,operated_at=now(),order_status='converted',creator_name='旧收客快照',operator_name='旧操作快照' WHERE id=$1",
         [historical.id],
@@ -505,8 +546,66 @@ async function main() {
       const snapshots = await h.call<
         RecordRef & { collectCoordinatorName: string; operatorName: string }
       >(manager, 'GET', `/tours/${historical.tours[0].id}`);
-      assert.equal(snapshots.collectCoordinatorName, '旧收客快照');
-      assert.equal(snapshots.operatorName, '旧操作快照');
+      assert.equal(snapshots.collectCoordinatorName, '现收客');
+      assert.equal(snapshots.operatorName, '现操作');
+      assert.equal(historical.creatorName, '现收客');
+      assert.equal(historical.operatorName, '现操作');
+      const [stored] = await h.db.query<
+        { collect_coordinator_name: string; operator_name: string }[]
+      >(
+        'SELECT collect_coordinator_name,operator_name FROM tours WHERE id=$1',
+        [snapshots.id],
+      );
+      assert.deepEqual(stored, {
+        collect_coordinator_name: '旧收客快照',
+        operator_name: '旧操作快照',
+      });
+      await h.db.query('UPDATE users SET deleted_at=now() WHERE id=$1', [
+        operator.id,
+      ]);
+      for (const path of [
+        '/tours/filter-options',
+        '/ledgers/direct/filter-options',
+      ]) {
+        for (const word of ['现操作', '旧操作快照']) {
+          const choices = await h.call<{
+            list: { name: string; id: string }[];
+            total: number;
+          }>(
+            manager,
+            'GET',
+            path + '?kind=operator&keyword=' + encodeURIComponent(word),
+          );
+          assert.equal(choices.total, 1);
+          assert.deepEqual(choices.list, [{ id: operator.id, name: '现操作' }]);
+        }
+      }
+      const nameMatches = await h.call<{ list: Ledger[] }>(
+        manager,
+        'GET',
+        '/ledgers/direct?keyword=' + encodeURIComponent('现操作'),
+      );
+      assert(
+        nameMatches.list.some(
+          (r) => r.id === historical.id && r.operatorName === '现操作',
+        ),
+      );
+      const after = await h.call<Ledger>(
+        manager,
+        'GET',
+        '/ledgers/direct/' + historical.id,
+      );
+      assert.equal(after.operatorName, '现操作');
+      assert.equal(
+        (
+          await h.call<{ operatorName: string }>(
+            manager,
+            'GET',
+            '/tours/' + snapshots.id,
+          )
+        ).operatorName,
+        '现操作',
+      );
       assert.equal(historical.operated, true);
       assert.equal(
         (
@@ -518,7 +617,7 @@ async function main() {
         0,
       );
       await h.db.query<Record<string, unknown>[]>(
-        "UPDATE users SET status='enabled' WHERE id=$1",
+        "UPDATE users SET status='enabled',deleted_at=NULL WHERE id=$1",
         [operator.id],
       );
       pass(

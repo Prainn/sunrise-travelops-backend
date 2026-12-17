@@ -281,6 +281,17 @@ async function main() {
       await events.processOne();
       await worker.drain();
       assert.equal(sent.length, 2);
+      const records =
+        '/system/notifications/records?type=whatsapp_unassigned&status=sent&keyword=' +
+        c.id;
+      const page = await h.call<{
+        list: { username: string; sentAt: string }[];
+        total: number;
+      }>(admin, 'GET', records);
+      assert.equal(page.total, 2);
+      assert.equal(new Set(page.list.map((r) => r.username)).size, 2);
+      assert(page.list.every((r) => r.sentAt));
+      await h.call(executive, 'GET', records, undefined, 403, 'AUTH_FORBIDDEN');
     },
   );
   await check(
@@ -756,11 +767,11 @@ async function main() {
       assert.equal(sent.length, before + 1);
       assert.match(
         sent.at(-1)!.text,
-        /你有 2 条 WhatsApp 客户消息未读，最早一条是 2 小时 0 分钟前收到的/,
+        /你有 2 条 WhatsApp客户消息未读，最早一条是 2 小时 0 分钟前收到的/,
       );
       assert.match(
         sent.at(-1)!.text,
-        /查看 WhatsApp 收件箱：https:\/\/example.test\/whatsapp\/inbox/,
+        /查看WhatsApp收件箱：https:\/\/example.test\/whatsapp\/inbox/,
       );
       await digest.drain();
       assert.equal(sent.length, before + 1);

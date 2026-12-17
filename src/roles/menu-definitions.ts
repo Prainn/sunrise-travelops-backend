@@ -32,6 +32,13 @@ export const MENU_DEFINITIONS = [
     scopes: ['headquarters'],
   },
   {
+    key: 'notification-records',
+    title: 'notificationRecords',
+    group: 'systemManagement',
+    permissions: ['sys:notification-record:list'],
+    scopes: ['headquarters'],
+  },
+  {
     key: 'website-ai-review',
     title: 'websiteAiReview',
     group: 'websiteInquiries',
@@ -343,6 +350,7 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
     children: [
       menuItem('menu-permissions', 'MenuPermissions'),
       menuItem('notifications', 'NotificationManagement'),
+      menuItem('notification-records', 'NotificationRecords'),
       menuItem('website-ai-reviews', 'SystemAiReviews'),
       menuItem('oss-management', 'OssManagement'),
       menuItem('dict', 'Dict'),
