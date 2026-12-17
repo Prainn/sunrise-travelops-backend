@@ -470,7 +470,7 @@ export class WhatsappService {
       `SELECT ${MESSAGE_COLUMNS} FROM whatsapp_messages m
       WHERE m.conversation_id=$1 AND m.kind='text' AND m.attachment->>'type' IS DISTINCT FROM 'edit'
       AND ($2::uuid IS NULL OR m.id=$2) AND btrim(m.text)<>''
-      ORDER BY m.seq DESC LIMIT 6`,
+      ORDER BY m.seq DESC LIMIT 20`,
       [id, messageId ?? null],
     );
     const list = await this.present(id, rows);

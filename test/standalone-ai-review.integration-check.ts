@@ -89,6 +89,8 @@ async function main() {
     enabled: true,
     translationEnabled: false,
     polishEnabled: false,
+    suggestionEnabled: false,
+    messageTranslationEnabled: false,
     prompt: '审查本次材料',
     model: 'deepseek-flash',
     apiKey: 'isolated-fixture',

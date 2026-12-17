@@ -16,6 +16,15 @@ import {
 type Translation = { target: 'zh' | 'en'; translation: string };
 type Feature = 'suggestion' | 'translation';
 
+const SUGGESTION_WINDOW_MS = 60_000;
+const MAX_SUGGESTIONS = 20;
+const MAX_EMPTY_SUGGESTIONS = 6;
+type PredictionAttempt = {
+  at: number;
+  emptyKey?: string;
+  preview?: ReturnType<typeof suggestionOutput>;
+};
+
 @Injectable()
 export class ConversationAssistant {
   constructor(
@@ -25,6 +34,7 @@ export class ConversationAssistant {
     private readonly whatsapp: WhatsappService,
   ) {}
   private readonly pending = new Set<string>();
+  private readonly attempts = new Map<string, PredictionAttempt[]>();
   private readonly translations = new Map<
     string,
     Promise<(Translation & { cached: boolean }) | null>
@@ -110,6 +120,33 @@ export class ConversationAssistant {
       throw error;
     }
   }
+  // 同一身份已有单请求限制。先占用额度，模型超时或返回无效内容也计入。
+  private reservePrediction(identity: string, emptyKey?: string) {
+    const now = Date.now();
+    const recent = (this.attempts.get(identity) ?? []).filter(
+      (a) => now - a.at < SUGGESTION_WINDOW_MS,
+    );
+    const repeated = emptyKey && recent.find((a) => a.emptyKey === emptyKey);
+    if (repeated && repeated.preview) return repeated;
+    if (
+      repeated ||
+      recent.length >= MAX_SUGGESTIONS ||
+      (emptyKey &&
+        recent.filter((a) => a.emptyKey).length >= MAX_EMPTY_SUGGESTIONS)
+    )
+      chatFail('TOO_MANY_REQUESTS', '会话建议请求过于频繁', 429);
+    const attempt: PredictionAttempt = { at: now, emptyKey };
+    recent.push(attempt);
+    this.attempts.set(identity, recent);
+    // 仅在内存短时复用空稿结果，最后一次请求过期后释放整个身份的窗口。
+    setTimeout(() => {
+      delete attempt.preview;
+      if (this.attempts.get(identity) === recent)
+        this.attempts.delete(identity);
+    }, SUGGESTION_WINDOW_MS).unref();
+    return attempt;
+  }
+
   async suggest(id: string, draft: string, user: AuthenticatedUser) {
     await this.whatsapp.assertCanSuggest(id, user);
     const s = await this.settings.current();
@@ -126,15 +163,24 @@ export class ConversationAssistant {
       const messages = await this.whatsapp.textForAssistant(id);
       if (!messages.some((m) => m.direction === 'inbound'))
         return { mode: 'none', suggestion: '', zh: '' };
+      const input = JSON.stringify({ messages, draft });
+      const attempt = this.reservePrediction(
+        user.identityId,
+        draft
+          ? undefined
+          : createHash('sha256').update(id).update(input).digest('hex'),
+      );
+      if (attempt.preview) return attempt.preview;
       const output = await this.generate(
         this.db.manager,
         s,
         'suggestion',
-        JSON.stringify({ messages, draft }),
+        input,
         (c) => suggestionOutput(c, draft),
       );
       if (!output) chatFail('INTERNAL_SERVER_ERROR', '暂时无法生成建议', 502);
       await this.whatsapp.assertCanSuggest(id, user);
+      if (!draft) attempt.preview = output;
       return output;
     } finally {
       this.pending.delete(user.identityId);

@@ -45,6 +45,8 @@ export class ReviewSettingsDto extends CheckKeyDto {
   @IsBoolean() enabled: boolean;
   @IsBoolean() translationEnabled: boolean;
   @IsBoolean() polishEnabled: boolean;
+  @IsBoolean() suggestionEnabled: boolean;
+  @IsBoolean() messageTranslationEnabled: boolean;
   @IsString() @Matches(/\S/) @MaxLength(32000) prompt: string;
 }
 export class StartReviewDto extends WebsiteConfirmDto {
@@ -67,11 +69,6 @@ export class ReviewListDto extends PaginationQueryDto {
   @IsOptional() @IsISO8601() to?: string;
 }
 
-export class ConversationSettingsDto {
-  @IsInt() @Min(1) version: number;
-  @IsBoolean() suggestionEnabled: boolean;
-  @IsBoolean() messageTranslationEnabled: boolean;
-}
 export class CostOverviewDto {
   @IsOptional()
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
@@ -86,5 +83,5 @@ export class SuggestionPreferenceDto {
   @IsBoolean() enabled: boolean;
 }
 export class SuggestionDto {
-  @IsString() @Matches(/\S/) @MaxLength(4096) draft: string;
+  @IsString() @Matches(/^$|\S/) @MaxLength(4096) draft: string;
 }

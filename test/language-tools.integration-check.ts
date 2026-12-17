@@ -38,6 +38,8 @@ async function main() {
     enabled: false,
     translationEnabled: false,
     polishEnabled: true,
+    suggestionEnabled: false,
+    messageTranslationEnabled: false,
     apiKey: 'isolated-fixture',
   };
   const existing = await h.call<typeof cfg>(root, 'GET', settings);

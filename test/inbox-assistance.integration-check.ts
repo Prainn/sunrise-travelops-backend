@@ -173,7 +173,7 @@ async function main() {
   );
   const ids = await h.db.query<{ id: string }[]>(
     `INSERT INTO whatsapp_messages(account_id,conversation_id,direction,source,kind,text,status,occurred_at)
- SELECT $1,$2,'inbound','customer','text','Hello '||i,'received',now() FROM generate_series(1,7)i RETURNING id`,
+ SELECT $1,$2,'inbound','customer','text','Hello '||i,'received',now() FROM generate_series(1,21)i RETURNING id`,
     [account, chat],
   );
   const prefix = '/whatsapp/conversations/' + chat;
@@ -181,31 +181,69 @@ async function main() {
     suggest = prefix + '/suggestion',
     pref = '/whatsapp/assistant',
     settings = '/website/ai-reviews/settings',
-    switches = '/website/ai-reviews/conversation-settings',
     cost = '/website/ai-reviews/cost-overview';
   const cfg = await h.call<{ version: number; prompt: string; model: string }>(
     admin,
     'GET',
     settings,
   );
-  const flags = {
+  const config = {
     version: cfg.version,
-    suggestionEnabled: true,
-    messageTranslationEnabled: true,
-  };
-  await h.call(manager, 'PUT', switches, flags, 403, 'AUTH_FORBIDDEN');
-  await h.call(admin, 'PUT', switches, flags, 400, 'VALIDATION_ERROR');
-  const updated = await h.call<{ version: number }>(admin, 'PUT', settings, {
-    version: cfg.version,
-    apiKey: 'isolated-fixture',
     prompt: cfg.prompt,
     model: 'deepseek-v4-pro',
     enabled: false,
     translationEnabled: false,
     polishEnabled: false,
-  });
-  await h.call(admin, 'PUT', switches, { ...flags, version: updated.version });
-  await h.call(admin, 'PUT', switches, flags, 409, 'CONFLICT');
+    suggestionEnabled: true,
+    messageTranslationEnabled: true,
+  };
+  await h.call(manager, 'PUT', settings, config, 403, 'AUTH_FORBIDDEN');
+  for (const suggestionEnabled of [false, true]) {
+    await h.call(
+      admin,
+      'PUT',
+      settings,
+      {
+        ...config,
+        suggestionEnabled,
+        messageTranslationEnabled: !suggestionEnabled,
+      },
+      400,
+      'VALIDATION_ERROR',
+    );
+  }
+  const input = { ...config, apiKey: 'isolated-fixture' };
+  for (const field of ['suggestionEnabled', 'messageTranslationEnabled']) {
+    await h.call(
+      admin,
+      'PUT',
+      settings,
+      { ...input, [field]: undefined },
+      400,
+      'VALIDATION_ERROR',
+    );
+  }
+  const updated = await h.call<typeof config & { hasKey: boolean }>(
+    admin,
+    'PUT',
+    settings,
+    input,
+  );
+  assert.equal(updated.version, cfg.version + 1);
+  assert.equal(updated.hasKey, true);
+  assert.equal(updated.suggestionEnabled, true);
+  assert.equal(updated.messageTranslationEnabled, true);
+  assert.equal(updated.model, config.model);
+  assert(!('apiKey' in updated));
+  await h.call(
+    admin,
+    'PUT',
+    settings,
+    { ...config, suggestionEnabled: false, prompt: 'stale edit' },
+    409,
+    'CONFLICT',
+  );
+  assert.deepEqual(await h.call(admin, 'GET', settings), updated);
   await h.call(owner, 'GET', cost, undefined, 403, 'AUTH_FORBIDDEN');
   await h.call(
     manager,
@@ -226,16 +264,22 @@ async function main() {
   let calls = 0;
   provider.complete = async (_key, model, _system, input, mode) => {
     calls++;
+    let emptyDraft = false;
     if (mode === 'translation') {
       assert.equal(model, 'deepseek-v4-pro');
       assert.match(input, /^Hello [67]$/);
     } else {
       assert.equal(model, 'deepseek-flash');
-      assert.equal(
-        (JSON.parse(input) as { messages: unknown[] }).messages.length,
-        6,
+      const payload = JSON.parse(input) as {
+        messages: { text: string }[];
+        draft: string;
+      };
+      assert.deepEqual(
+        payload.messages.map((m) => m.text),
+        Array.from({ length: 20 }, (_, i) => 'Hello ' + (i + 2)),
       );
-      assert(!input.includes('Hello 1'));
+      emptyDraft = payload.draft === '';
+      if (!emptyDraft) assert.equal(payload.draft, 'Good');
     }
     await delay(40);
     return {
@@ -246,7 +290,7 @@ async function main() {
           : {
               mode: 'append',
               language: 'en',
-              suggestion: ' morning!',
+              suggestion: emptyDraft ? ' Good morning!' : ' morning!',
               zh: '早上好！',
             },
       ),
@@ -275,23 +319,38 @@ async function main() {
     suggestion: ' morning!',
     zh: '早上好！',
   });
+  for (const invalid of [
+    {},
+    { draft: null },
+    { draft: '   ' },
+    { draft: 'a'.repeat(4097) },
+  ])
+    await h.call(owner, 'POST', suggest, invalid, 400, 'VALIDATION_ERROR');
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(await h.call(owner, 'POST', suggest, { draft: '' }), {
+      mode: 'append',
+      suggestion: 'Good morning!',
+      zh: '早上好！',
+    });
+  }
+  assert.equal(calls, 3);
   await h.db.query(
     "UPDATE whatsapp_contacts SET last_inbound_at=now()-interval '25 hours' WHERE id=$1",
     [contact],
   );
-  await h.call(owner, 'POST', suggest, { draft: 'Good' }, 409, 'CONFLICT');
+  await h.call(owner, 'POST', suggest, { draft: '' }, 409, 'CONFLICT');
   await h.call(owner, 'POST', trans, {});
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   const summary = await h.call<{
     list: { totalTokens: number }[];
     total: { totalTokens: number; estimatedCost: string };
   }>(manager, 'GET', cost);
   assert.deepEqual(
     summary.list.map((x) => x.totalTokens),
-    [0, 0, 1100, 1100],
+    [0, 0, 2200, 1100],
   );
   assert.equal(summary.total.estimatedCost, '0.01');
-  assert.equal(summary.total.totalTokens, 2200);
+  assert.equal(summary.total.totalTokens, 3300);
   assert.equal(
     (await h.call<typeof summary>(manager, 'GET', cost + '?to=2000-01-01'))
       .total.totalTokens,
@@ -301,7 +360,7 @@ async function main() {
   await h.call(owner, 'POST', truncated, {}, 502, 'INTERNAL_SERVER_ERROR');
   assert.equal(
     (await h.call<typeof summary>(manager, 'GET', cost)).total.totalTokens,
-    3300,
+    4400,
   );
   assert.equal(
     (
@@ -334,6 +393,57 @@ async function main() {
     ),
     /check constraint/,
   );
+  // Simulate a provider outage. Failed calls consume the same quota as successes.
+  await h.db.query(
+    'UPDATE whatsapp_contacts SET last_inbound_at=now() WHERE id=$1',
+    [contact],
+  );
+  let start!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let failedCalls = 0;
+  provider.complete = async () => {
+    failedCalls++;
+    start();
+    await released;
+    throw new Error('offline');
+  };
+  const predict = (draft: string, status: 429 | 502) =>
+    h.call(
+      owner,
+      'POST',
+      suggest,
+      { draft },
+      status,
+      status === 429 ? 'TOO_MANY_REQUESTS' : 'INTERNAL_SERVER_ERROR',
+    );
+  const first = predict('pending', 502);
+  try {
+    await Promise.race([started, first]);
+    await predict('', 429);
+  } finally {
+    release();
+    await first;
+  }
+  // One empty draft already succeeded. Five different contexts exhaust the empty quota.
+  for (let i = 1; i <= 6; i++) {
+    await h.db.query('UPDATE whatsapp_messages SET text=$1 WHERE id=$2', [
+      'New request ' + i,
+      ids[20].id,
+    ]);
+    await predict('', i === 6 ? 429 : 502);
+    await predict('', 429);
+  }
+  assert.equal(failedCalls, 6);
+  // Two successes + six failures leave 12 slots for typed drafts.
+  for (let i = 0; i < 12; i++) await predict('Draft ' + i, 502);
+  await predict('Over limit', 429);
+  assert.equal(failedCalls, 18);
   console.log('Inbox assistance passed', h.requests, 'HTTP checks');
 }
 void main()

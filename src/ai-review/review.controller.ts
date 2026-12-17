@@ -23,7 +23,6 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
 import {
   CheckKeyDto,
-  ConversationSettingsDto,
   CostOverviewDto,
   MAX_AI_INPUT_CHARS,
   ReviewSettingsDto,
@@ -155,14 +154,6 @@ export class ReviewController {
   @Permissions('website:ai-review:list')
   usageSummary(@CurrentUser() u: AuthenticatedUser) {
     return this.reviews.usageSummary(u);
-  }
-  @Put('ai-reviews/conversation-settings')
-  @Permissions('website:ai-review:manage')
-  conversationSettings(
-    @Body() dto: ConversationSettingsDto,
-    @CurrentUser() u: AuthenticatedUser,
-  ) {
-    return this.settings.saveConversation(dto, u);
   }
   @Get('ai-reviews/cost-overview')
   @Permissions('website:ai-review:list')
