@@ -9,6 +9,11 @@ import {
   NotificationWindow,
 } from './notification-settings';
 
+import {
+  notificationRecords,
+  NotificationRecordQuery,
+} from './notification-records';
+
 const settingColumns = `type,enabled,version,updated_at AS "updatedAt",
   CASE WHEN window_start IS NOT NULL THEN json_build_object('start',to_char(window_start,'HH24:MI'),'end',to_char(window_end,'HH24:MI')) END AS "sendWindow"`;
 
@@ -41,6 +46,17 @@ export class NotificationSettingsService {
     );
     return rows.map((row) => ({ ...row, name: NOTIFICATION_TYPES[row.type] }));
   }
+  records(actor: AuthenticatedUser, query: NotificationRecordQuery) {
+    this.authorize(actor, 'sys:notification-record:list');
+    if (!actor.menuKeys.includes('notification-records'))
+      throw new BusinessException({
+        code: 'AUTH_FORBIDDEN',
+        message: '无权查看通知记录',
+        status: 403,
+      });
+    return notificationRecords(this.db, query);
+  }
+
   async update(
     type: string,
     input: {

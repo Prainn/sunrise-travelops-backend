@@ -5,17 +5,17 @@ import {
 import type { DigestPart } from '../notifications/notification-digest-items';
 
 const labels: Record<NotificationType, [string, string, string]> = {
-  whatsapp_no_reply: ['WhatsApp 客人未回复', '个', 'WhatsApp 客人未回复提醒'],
-  whatsapp_message: ['WhatsApp 客户消息未读', '条', 'WhatsApp 未读消息'],
-  whatsapp_unassigned: ['WhatsApp 会话待分配', '个', 'WhatsApp 会话待分配提醒'],
-  mail_no_reply: ['邮件 客人未回复', '个', '邮件 客人未回复提醒'],
+  whatsapp_no_reply: ['WhatsApp客人未回复', '个', 'WhatsApp客人未回复提醒'],
+  whatsapp_message: ['WhatsApp客户消息未读', '条', 'WhatsApp未读消息'],
+  whatsapp_unassigned: ['WhatsApp会话待分配', '个', 'WhatsApp会话待分配提醒'],
+  mail_no_reply: ['邮件客人未回复', '个', '邮件客人未回复提醒'],
   mail_reply: ['邮件新回复', '封', '邮件回复提醒'],
   mail_assignment: ['分配给你的邮件会话', '个', '邮件分配提醒'],
   mail_unassigned: ['邮件会话待分配', '个', '邮件会话待分配提醒'],
   whatsapp_assignment: [
-    'WhatsApp 会话分配与改派',
+    'WhatsApp会话分配与改派',
     '个',
-    'WhatsApp 会话分配与改派提醒',
+    'WhatsApp会话分配与改派提醒',
   ],
   linxi_ledger_review: ['霖熹台账待审核', '笔', '霖熹台账审核提醒'],
   linxi_ledger_operate: ['霖熹台账待操作', '笔', '霖熹台账操作提醒'],
@@ -47,8 +47,8 @@ export function formatNotificationDigest(
   const lines = ['【业务通知汇总】'];
   if (counts.size === 1 && counts.has('whatsapp_message'))
     lines.push(
-      `你有 ${counts.get('whatsapp_message')} 条 WhatsApp 客户消息未读，最早一条是 ${age}前收到的。`,
-      `查看 WhatsApp 收件箱：${url}`,
+      `你有 ${counts.get('whatsapp_message')} 条 WhatsApp客户消息未读，最早一条是 ${age}前收到的。`,
+      `查看WhatsApp收件箱：${url}`,
     );
   else {
     for (const type of Object.keys(NOTIFICATION_TYPES) as NotificationType[]) {

@@ -242,10 +242,12 @@ export class LanguageService {
   async list(q: LanguageListDto, user: AuthenticatedUser) {
     this.settings.assertManager(user);
     await this.expire(this.db.manager);
-    const where = `FROM website_language_tasks WHERE ($1::text IS NULL OR mode=$1)
-      AND ($2::timestamptz IS NULL OR created_at >= $2) AND ($3::timestamptz IS NULL OR created_at < $3)
-      AND (strpos(lower(actor_name),lower($4))>0 OR strpos(lower(username),lower($4))>0)
-      AND (strpos(lower(input),lower($5))>0 OR strpos(lower(result),lower($5))>0)`;
+    const where = `FROM website_language_tasks t
+      LEFT JOIN users u ON u.id=t.actor_id
+      WHERE ($1::text IS NULL OR t.mode=$1)
+      AND ($2::timestamptz IS NULL OR t.created_at >= $2) AND ($3::timestamptz IS NULL OR t.created_at < $3)
+      AND (strpos(lower(u.nickname),lower($4))>0 OR strpos(lower(t.actor_name),lower($4))>0 OR strpos(lower(t.username),lower($4))>0)
+      AND (strpos(lower(t.input),lower($5))>0 OR strpos(lower(t.result),lower($5))>0)`;
     const values = [
       q.mode ?? null,
       q.from ?? null,
@@ -258,8 +260,9 @@ export class LanguageService {
       values,
     );
     const list = await this.db.query<RecordRow[]>(
-      `SELECT id,created_at AS "createdAt",actor_name AS "actorName",username,mode,direction,source_language AS "sourceLanguage",input,result,model,status,usage,failure ${where}
-      ORDER BY created_at DESC,id DESC LIMIT $6 OFFSET $7`,
+      `SELECT t.id,t.created_at AS "createdAt",COALESCE(NULLIF(btrim(u.nickname),''),t.actor_name) AS "actorName",
+       t.username,t.mode,t.direction,t.source_language AS "sourceLanguage",t.input,t.result,t.model,t.status,t.usage,t.failure ${where}
+      ORDER BY t.created_at DESC,t.id DESC LIMIT $6 OFFSET $7`,
       [...values, q.pageSize, (q.page - 1) * q.pageSize],
     );
     return { list, total, page: q.page, pageSize: q.pageSize };

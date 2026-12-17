@@ -1,3 +1,4 @@
+import { userDisplayNameSql } from '../users/user-display-name';
 import { IsBoolean, IsIn, IsOptional, IsUUID } from 'class-validator';
 import { DataSource, EntityManager } from 'typeorm';
 import { isFullAdministrator } from '../auth/account-access';
@@ -119,7 +120,7 @@ export async function businessCandidates(
   const threadParam = '$' + params.push(t.id);
   const inquiryParam = '$' + params.push(t.inquiryId);
   const rows = await m.query<Candidate[]>(
-    `SELECT ${primary}.id,${owner} AS "ownerId",${ledgers ? 'l.creator_name' : 'i.owner'} AS "ownerName",
+    `SELECT ${primary}.id,${owner} AS "ownerId",${userDisplayNameSql(owner, ledgers ? 'l.creator_name' : 'i.owner')} AS "ownerName",
     i.id AS "inquiryId",i.code AS "inquiryCode",i.customer_name AS "customerName",i.contact_info AS "contactInfo",i.start_date::text AS "startDate",i.pax,i.destinations,i.status AS "inquiryStatus",
     l.id AS "ledgerId",l.order_no AS "orderNo",l.itinerary,l.departure_date::text AS "departureDate",l.order_status AS "orderStatus",l.reviewed_at AS "reviewedAt",
     CASE WHEN l.id IS NULL THEN NULL WHEN l.operated THEN 'operated' WHEN l.loss AND l.reviewed_at IS NULL THEN 'pending_confirmation' ELSE 'pending_operation' END AS "workflowStatus",

@@ -144,7 +144,7 @@ function needsHistory(changes: WebsiteLogChange[]) {
 
 /** Only read the histories of targets already authorized by the main page query.
  * The DB tuple keeps sub-millisecond precision. Filters and pagination do not
- * cut off earlier evidence; later edits can never supply a name for an old row. */
+ * cut off earlier evidence. Only user names are resolved against current data. */
 export async function presentWebsiteLogs(
   manager: EntityManager,
   rows: StoredWebsiteLog[],
@@ -201,6 +201,22 @@ export async function presentWebsiteLogs(
     }
     await fillCatalog(manager, [...captures.values()], false);
   }
+  // Only resolve owner references from the authorized page. Keep raw changes intact.
+  const ownerIds = new Set(
+    rows.flatMap((r) =>
+      (r.changes ?? [])
+        .filter((c) => c.path === 'ownerId')
+        .flatMap((c) => [c.before, c.after])
+        .filter((id): id is string => typeof id === 'string'),
+    ),
+  );
+  const owners = ownerIds.size
+    ? await manager.query<{ id: string; name: string }[]>(
+        "SELECT id, btrim(nickname) AS name FROM users WHERE id::text = ANY($1::text[]) AND btrim(nickname) <> ''",
+        [[...ownerIds]],
+      )
+    : [];
+  const ownerNames = new Map(owners.map((u) => [u.id, u.name]));
   return rows.map(({ logNames, ...row }) => ({
     ...row,
     displayChanges:
@@ -209,6 +225,7 @@ export async function presentWebsiteLogs(
         : renderLogNames(
             row.changes,
             logNames ?? captures.get(row.id)?.captured.names ?? blankNames(),
+            ownerNames,
           ),
   }));
 }

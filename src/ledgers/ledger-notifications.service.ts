@@ -1,3 +1,4 @@
+import { userDisplayNameSql } from '../users/user-display-name';
 import { NotificationPoller } from '../notifications/notification-poller';
 import {
   NotificationType,
@@ -11,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { notificationAccess } from '../notifications/identity-notifications';
-import { FeishuService } from '../feishu/feishu.service';
+import { FeishuSendException, FeishuService } from '../feishu/feishu.service';
 import {
   formatLedgerReminder,
   LedgerReminderData,
@@ -30,12 +31,18 @@ export interface LedgerReminderRow extends LedgerReminderData {
 export function reminderKind(
   row?: Pick<
     LedgerReminderRow,
-    'operated' | 'loss' | 'reviewedAt' | 'proposalSent' | 'orderStatus'
+    | 'businessUnit'
+    | 'operated'
+    | 'loss'
+    | 'reviewedAt'
+    | 'proposalSent'
+    | 'orderStatus'
   >,
 ): 'review' | 'operate' | null {
   if (!row || row.operated) return null;
   if (row.loss && !row.reviewedAt) return 'review';
-  return row.proposalSent && row.orderStatus === 'converted' ? 'operate' : null;
+  if (row.orderStatus !== 'converted') return null;
+  return row.businessUnit === 'website' || row.proposalSent ? 'operate' : null;
 }
 
 @Injectable()
@@ -159,7 +166,7 @@ export class LedgerNotificationsService
         );
         if (!job) return true;
         const [row] = await manager.query<LedgerReminderRow[]>(
-          `SELECT id,version,business_unit AS "businessUnit",order_no AS "orderNo",creator_name AS "creatorName",
+          `SELECT id,version,business_unit AS "businessUnit",order_no AS "orderNo",${userDisplayNameSql('direct_ledgers.creator_id', 'direct_ledgers.creator_name')} AS "creatorName",
            source,receiving_account_name AS "receivingAccountName",loss_note AS "lossNote",
            operator_id AS "operatorId",loss,reviewed_at AS "reviewedAt",operated,proposal_sent AS "proposalSent",order_status AS "orderStatus"
            FROM direct_ledgers WHERE id=$1`,
@@ -202,17 +209,20 @@ export class LedgerNotificationsService
             job.id,
           );
           await manager.query(
-            `UPDATE feishu_ledger_notifications SET status='sent',attempts=$2,message_id=$3 WHERE id=$1`,
+            `UPDATE feishu_ledger_notifications SET status='sent',attempts=$2,message_id=$3,sent_at=clock_timestamp(),error_code=NULL WHERE id=$1`,
             [job.id, attempt, messageId],
           );
-        } catch {
+        } catch (error) {
           await manager.query(
-            `UPDATE feishu_ledger_notifications SET status=$2,attempts=$3,next_attempt_at=now()+($4 * interval '1 second') WHERE id=$1`,
+            `UPDATE feishu_ledger_notifications SET status=$2,attempts=$3,error_code=$5,next_attempt_at=now()+($4 * interval '1 second') WHERE id=$1`,
             [
               job.id,
               attempt >= 4 ? 'failed' : 'pending',
               attempt,
               [30, 120, 480, 0][attempt - 1],
+              error instanceof FeishuSendException && !error.deliveryUnknown
+                ? 'FEISHU_SEND_FAILED'
+                : 'DELIVERY_OUTCOME_UNKNOWN',
             ],
           );
           this.logger.warn(

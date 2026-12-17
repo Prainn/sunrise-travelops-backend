@@ -15,6 +15,7 @@ import {
 } from '../src/notifications/guest-reply-waits';
 import { NotificationDigestsService } from '../src/notifications/notification-digests.service';
 import { WhatsappNotificationsService } from '../src/whatsapp/whatsapp-notifications.service';
+import type { NotificationRecord } from '../src/notifications/notification-records';
 import { IsolationHarness } from './business-isolation.harness';
 
 const h = new IsolationHarness(
@@ -266,7 +267,7 @@ async function main() {
   assert.equal(sends[0].id, 'ou_b');
   assert.match(
     sends[0].text,
-    /WhatsApp 客人未回复.*Taylor.*北京时间.*105 小时.*conversationId=/s,
+    /WhatsApp客人未回复.*Taylor.*北京时间.*105 小时.*conversationId=/s,
   );
   assert(sends[0].text.includes(chat));
   await worker.drain();
@@ -278,7 +279,7 @@ async function main() {
   await worker.drain();
   assert.equal(sends.length, 2);
   assert.equal(sends[1].id, 'ou_a');
-  assert.match(sends[1].text, /邮件 客人未回复.*Trip.*北京时间.*100 小时/s);
+  assert.match(sends[1].text, /邮件客人未回复.*Trip.*北京时间.*100 小时/s);
   assert(sends[1].text.includes(follow));
   await mail(await thread(null), 94);
   await worker.drain();
@@ -303,7 +304,7 @@ async function main() {
   await release();
   assert.equal(sends.length, 4);
   assert.equal(sends[3].id, 'ou_b');
-  assert.match(sends[3].text, /业务通知汇总.*邮件 客人未回复 1 个/s);
+  assert.match(sends[3].text, /业务通知汇总.*邮件客人未回复 1 个/s);
 
   await wa(88);
   await db.query(
@@ -383,6 +384,20 @@ async function main() {
     [sends[5].uuid],
   );
   assert.equal(unknown.status, 'unknown');
+  const records = await h.call<{ list: NotificationRecord[] }>(
+    root,
+    'GET',
+    '/system/notifications/records?pageSize=100',
+  );
+  const uncertain = records.list.find((r) => r.id === sends[5].uuid);
+  assert.equal(uncertain?.status, 'unknown');
+  assert(uncertain.username);
+  assert(
+    records.list.some(
+      (r) => r.mode === 'digest' && r.status === 'sent' && r.sentAt,
+    ),
+  );
+  assert(!JSON.stringify(records).includes('ou_manager'));
   console.log(
     'Guest reply reminders passed: upgrade, timing, channels, owner, digest, access, cancellation, retry and deduplication.',
   );

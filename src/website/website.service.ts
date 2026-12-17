@@ -1,3 +1,4 @@
+import { userDisplayNameSql } from '../users/user-display-name';
 import {
   assertMailAssignable,
   recordMailAssignment,
@@ -133,7 +134,7 @@ const configGroupLimits: Record<WebsiteConfigGroup, number> = {
 const inquiryColumns = `i.id,i.code,i.business_unit AS "businessUnit",i.customer_name AS "customerName",i.planned_days AS "plannedDays",
   EXISTS(SELECT 1 FROM tours t WHERE t.source_module='website' AND t.inquiry_id=i.id AND t.status='active') AS "hasActiveTour",
   i.country_item_id AS "countryItemId",i.country_code AS "countryCode",i.country_or_region AS "countryOrRegion",
-  i.requirements,i.owner_id AS "ownerId",i.owner,i.contact_info AS "contactInfo",
+  i.requirements,i.owner_id AS "ownerId",${userDisplayNameSql('i.owner_id', 'i.owner')} AS owner,i.contact_info AS "contactInfo",
   to_char(i.received_at,'YYYY-MM-DD HH24:MI') AS "receivedAt",i.contact_channel AS "contactChannel",
   i.whatsapp_source_id AS "whatsappSourceId",i.website_inquiry_no AS "websiteInquiryNo",
   i.landing_page AS "landingPage",i.acquisition_source AS "acquisitionSource",
@@ -1405,7 +1406,7 @@ export class WebsiteService {
       `SELECT l.id,l.inquiry_id AS "inquiryId",COALESCE(l.inquiry_code,i.code) AS "inquiryCode",
         i.business_unit AS "businessUnit",l.action,
         to_char(l.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "occurredAt",
-        l.actor_id AS "operatorId",l.actor_name AS "operatorName",l.operator_username AS "operatorUsername",
+        l.actor_id AS "operatorId",${userDisplayNameSql('l.actor_id', 'l.actor_name')} AS "operatorName",l.operator_username AS "operatorUsername",
         COALESCE(l.target_type,CASE WHEN l.target_id=i.id THEN 'inquiry' ELSE 'itinerary' END) AS "targetType",
         l.target_id AS "targetId",COALESCE(l.target_code,CASE WHEN l.target_id=i.id THEN i.code ELSE t.code END) AS "targetCode",
         CASE WHEN l.changes IS NULL THEN t.title ELSE l.summary END AS summary,l.detail,l.metadata - 'logNames' AS metadata,l.metadata->'logNames' AS "logNames",l.changes
@@ -1471,7 +1472,7 @@ export class WebsiteService {
     return this.db.manager.query<
       { id: string; name: string; username: string | null }[]
     >(
-      `SELECT DISTINCT ON(l.actor_id) l.actor_id AS id,l.actor_name AS name,l.operator_username AS username
+      `SELECT DISTINCT ON(l.actor_id) l.actor_id AS id,${userDisplayNameSql('l.actor_id', 'l.actor_name')} AS name,l.operator_username AS username
        FROM website_logs l JOIN website_inquiries i ON i.id=l.inquiry_id ${where}
        ORDER BY l.actor_id,l.occurred_at DESC,l.id DESC`,
       params,

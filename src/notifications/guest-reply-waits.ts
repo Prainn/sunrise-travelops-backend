@@ -78,7 +78,7 @@ export async function routeGuestWait(
      HAVING $1::uuid IS NOT NULL OR bool_or(r.code='BUSINESS_MANAGER')`,
     [wait.owner_id],
   );
-  const recipients = new Set<string>();
+  const recipients = new Map<string, string | null>();
   const skipped = new Set<string>();
   for (const row of rows) {
     if (!row.active) skipped.add('ACCOUNT_DISABLED');
@@ -87,17 +87,23 @@ export async function routeGuestWait(
       !eligibleWebsiteNotificationRecipient(row, wait.owner_id, wait.type)
     )
       skipped.add('NOTIFICATION_FORBIDDEN');
-    else recipients.add(row.openId);
+    else recipients.set(row.openId, recipients.has(row.openId) ? null : row.id);
   }
   if (!rows.length) skipped.add('RECIPIENT_UNAVAILABLE');
   if (recipients.size)
     await manager.query(
-      `INSERT INTO guest_reply_deliveries(outbound_id,owner_id,open_id,digest_at)
-      SELECT $1,$2,id,$3 FROM unnest($4::text[]) id
-      ON CONFLICT(outbound_id,open_id) DO UPDATE SET owner_id=excluded.owner_id,
+      `INSERT INTO guest_reply_deliveries(outbound_id,owner_id,open_id,digest_at,recipient_id)
+      SELECT $1,$2,open_id,$3,recipient_id FROM unnest($4::text[],$5::uuid[]) AS r(open_id,recipient_id)
+      ON CONFLICT(outbound_id,open_id) DO UPDATE SET owner_id=excluded.owner_id,recipient_id=excluded.recipient_id,
         status='pending',error_code=NULL,digest_at=excluded.digest_at,digest_id=NULL
       WHERE guest_reply_deliveries.status='skipped' AND guest_reply_deliveries.error_code='ASSIGNMENT_CHANGED'`,
-      [wait.outbound_id, wait.owner_id, digestAt, [...recipients]],
+      [
+        wait.outbound_id,
+        wait.owner_id,
+        digestAt,
+        [...recipients.keys()],
+        [...recipients.values()],
+      ],
     );
   return [...skipped].join(',') || null;
 }

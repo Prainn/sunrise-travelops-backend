@@ -1,3 +1,4 @@
+import { userDisplayNameSql } from '../users/user-display-name';
 import { ToursService } from '../tours/tours.service';
 import { ConvertDirectLedgerDto } from './ledger.dto';
 import { DirectLedgerTourDto } from '../tours/tour.dto';
@@ -55,18 +56,30 @@ interface DirectRow {
   version: number;
 }
 const WORKFLOW_STATUS = `CASE WHEN operated THEN 'operated' WHEN loss AND reviewed_at IS NULL THEN 'pending_confirmation' ELSE 'pending_operation' END`;
-const SELECT = `website_inquiry_id AS "websiteInquiryId",country_item_id AS "countryItemId",country_code AS "countryCode",country_name AS "countryName",
+const creatorName = userDisplayNameSql(
+  'direct_ledgers.creator_id',
+  'direct_ledgers.creator_name',
+);
+const operatorName = userDisplayNameSql(
+  'direct_ledgers.operator_id',
+  'direct_ledgers.operator_name',
+);
+// Locked rows feed edits and tour creation. Keep the stored names for both.
+const fields = (
+  snapshot: boolean,
+) => `website_inquiry_id AS "websiteInquiryId",country_item_id AS "countryItemId",country_code AS "countryCode",country_name AS "countryName",
  COALESCE((SELECT jsonb_agg(jsonb_build_object('id',dt.id,'tourNo',dt.tour_no,'status',dt.status,'version',dt.version,
    'cancelReason',dt.cancel_reason,'cancelledAt',dt.cancelled_at,'createdAt',dt.created_at) ORDER BY dt.created_at DESC,dt.id DESC)
    FROM tours dt WHERE dt.direct_ledger_id=direct_ledgers.id),'[]'::jsonb) AS tours,
  id,business_unit AS "businessUnit",order_no AS "orderNo",received_date::text AS "receivedDate",
- source,creator_id AS "creatorId",creator_name AS "creatorName",
- receiving_group_id AS "receivingGroupId",receiving_account_name AS "receivingAccountName",operator_id AS "operatorId",operator_name AS "operatorName",
+ source,creator_id AS "creatorId",${snapshot ? 'creator_name' : creatorName} AS "creatorName",
+ receiving_group_id AS "receivingGroupId",receiving_account_name AS "receivingAccountName",operator_id AS "operatorId",${snapshot ? 'operator_name' : operatorName} AS "operatorName",
  order_status AS "orderStatus",effective_contact AS "effectiveContact",proposal_sent AS "proposalSent",loss,priority,itinerary,
  not_converted_reason AS "notConvertedReason",loss_note AS "lossNote",remark,feedback_reason AS "feedbackReason",solution,
  deal_date::text AS "dealDate",departure_date::text AS "departureDate",complaint,satisfied,
  ${WORKFLOW_STATUS} AS "workflowStatus",reviewed_at AS "reviewedAt",reviewed_by AS "reviewedBy",operated,operated_at AS "operatedAt",
  version,created_at AS "createdAt",updated_at AS "updatedAt",updated_by AS "updatedBy"`;
+const SELECT = fields(false);
 
 @Injectable()
 export class DirectLedgersService {
@@ -148,7 +161,7 @@ export class DirectLedgersService {
         ? ''
         : ` AND business_unit=$${params.push(actor.scope)}`;
     const [row] = await manager.query<DirectRow[]>(
-      `SELECT ${SELECT} FROM direct_ledgers WHERE id=$1${scope}${lock ? ' FOR UPDATE' : ''}`,
+      `SELECT ${fields(lock)} FROM direct_ledgers WHERE id=$1${scope}${lock ? ' FOR UPDATE' : ''}`,
       params,
     );
     return row ?? missing();
@@ -165,17 +178,19 @@ export class DirectLedgersService {
       operator: ['operator_id', 'operator_name'],
     }[query.kind];
     where += ` AND ${idColumn} IS NOT NULL`;
-    const snapshots = `SELECT DISTINCT ON (${idColumn}) ${idColumn}::text AS id, ${nameColumn} AS name
+    const displayName = userDisplayNameSql(idColumn, nameColumn);
+    if (query.keyword?.trim()) {
+      const p = `$${params.push(`%${query.keyword.trim()}%`)}`;
+      where += ` AND (${nameColumn} ILIKE ${p} OR ${displayName} ILIKE ${p})`;
+    }
+    const snapshots = `SELECT DISTINCT ON (${idColumn}) ${idColumn}::text AS id, ${displayName} AS name
       FROM direct_ledgers ${where} ORDER BY ${idColumn}, direct_ledgers.updated_at DESC, direct_ledgers.id DESC`;
-    const search = query.keyword?.trim()
-      ? `WHERE name ILIKE $${params.push(`%${query.keyword.trim()}%`)}`
-      : '';
     const [count] = await this.db.query<{ total: string }[]>(
-      `SELECT count(*) AS total FROM (${snapshots}) options ${search}`,
+      `SELECT count(*) AS total FROM (${snapshots}) options`,
       params,
     );
     const list = await this.db.query<{ id: string; name: string }[]>(
-      `SELECT id,name FROM (${snapshots}) options ${search} ORDER BY name,id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      `SELECT id,name FROM (${snapshots}) options ORDER BY name,id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, query.pageSize, (query.page - 1) * query.pageSize],
     );
     return {
@@ -206,7 +221,7 @@ export class DirectLedgersService {
       where += ` AND order_status=$${params.push(query.orderStatus)}`;
     if (query.keyword?.trim()) {
       const p = `$${params.push(`%${query.keyword.trim()}%`)}`;
-      where += ` AND (order_no ILIKE ${p} OR source ILIKE ${p} OR creator_name ILIKE ${p} OR receiving_account_name ILIKE ${p} OR operator_name ILIKE ${p} OR itinerary ILIKE ${p})`;
+      where += ` AND (order_no ILIKE ${p} OR source ILIKE ${p} OR creator_name ILIKE ${p} OR receiving_account_name ILIKE ${p} OR operator_name ILIKE ${p} OR ${creatorName} ILIKE ${p} OR ${operatorName} ILIKE ${p} OR itinerary ILIKE ${p})`;
     }
     const [count] = await this.db.query<{ total: string }[]>(
       `SELECT count(*) AS total FROM direct_ledgers ${where}`,
