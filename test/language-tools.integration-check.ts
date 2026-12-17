@@ -162,7 +162,11 @@ async function main() {
   };
   async function finish(id: string) {
     for (let i = 0; i < 100; i++) {
-      const r = await h.call<TaskResult>(agent, 'GET', tasks + '/' + id);
+      const r = await h.call<TaskResult & { numberReview: unknown }>(
+        agent,
+        'GET',
+        tasks + '/' + id,
+      );
       if (r.status !== 'running') return r;
       await wait(20);
     }
@@ -223,6 +227,21 @@ async function main() {
     });
     const response = await finish(id);
     assert.equal(response.result, expected);
+    if (expected === null) {
+      assert.deepEqual(response.numberReview, {
+        preview: '3 guests',
+        missing: '2',
+        extra: '3',
+      });
+      await h.call(
+        manager,
+        'GET',
+        tasks + '/' + id,
+        undefined,
+        404,
+        'NOT_FOUND',
+      );
+    } else assert.equal(response.numberReview, null);
     assert.equal(response.status, expected ? 'completed' : 'failed');
   }
   assert(calls[0].includes('商务英语') && !calls[2].includes('商务英语'));
@@ -235,6 +254,8 @@ async function main() {
   assert.equal(rows.list.length, 2);
   assert.deepEqual(rows.list[0].usage, usage);
   assert(rows.list[0].failure?.includes('数字'));
+  assert.equal(rows.list[0].result, null);
+  assert(!JSON.stringify(rows).includes('3 guests'));
   assert(!JSON.stringify(rows).includes('isolated-fixture'));
   for (const [filter, n] of [
     ['mode=translate&keyword=你好', 2],
