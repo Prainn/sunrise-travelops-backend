@@ -52,6 +52,7 @@ import {
   ChatAccount,
   ChatMessage,
   Conversation,
+  ConversationListItem,
   CustomerNotes,
   CUSTOMER_NOTES_COLUMNS,
   CONVERSATION_COLUMNS,
@@ -409,7 +410,7 @@ export class WhatsappService {
     if (query.keyword) {
       const p = params.push(`%${query.keyword.replace(/[\\%_]/g, '\\$&')}%`);
       where.push(
-        `(coalesce(p.manual_name,p.name) ILIKE $${p} OR ('@'||p.username) ILIKE $${p} OR p.phone ILIKE $${p} OR p.bsuid ILIKE $${p})`,
+        `(coalesce(p.manual_name,p.name) ILIKE $${p} OR ('@'||p.username) ILIKE $${p} OR p.phone ILIKE $${p} OR p.bsuid ILIKE $${p} OR u.nickname ILIKE $${p})`,
       );
     }
     const unread = unreadCountSql('c.id');
@@ -420,11 +421,27 @@ export class WhatsappService {
       `SELECT count(*)::text total ${CONVERSATION_FROM} WHERE ${sql}`,
       params,
     );
-    const list = await this.db.query<Conversation[]>(
+    const list = await this.db.query<ConversationListItem[]>(
       `SELECT ${CONVERSATION_COLUMNS},${unread} AS "unreadCount",
-      lm.text AS "lastMessageText",lm.occurred_at AS "lastMessageAt"
+      lm.text AS "lastMessageText",lm.media_type AS "lastMessageMediaType",lm.occurred_at AS "lastMessageAt"
       ${CONVERSATION_FROM}
-      LEFT JOIN LATERAL (SELECT CASE WHEN kind='reaction' THEN coalesce(attachment->>'emoji','◌') WHEN kind='edit' THEN attachment#>>'{edit,message,text,body}' WHEN kind='document' THEN coalesce(attachment#>>'{document,fileName}',text) ELSE text END AS text,occurred_at FROM whatsapp_messages WHERE conversation_id=c.id ORDER BY occurred_at DESC,seq DESC LIMIT 1) lm ON true
+      LEFT JOIN LATERAL (
+        SELECT occurred_at,
+          CASE kind
+            WHEN 'reaction' THEN coalesce(attachment->>'emoji','◌')
+            WHEN 'edit' THEN attachment#>>'{edit,message,text,body}'
+            WHEN 'document' THEN coalesce(attachment#>>'{document,fileName}',text)
+            ELSE text
+          END AS text,
+          CASE
+            WHEN kind='image' THEN 'image'
+            WHEN kind='document' AND lower(CASE WHEN source='system'
+              THEN attachment#>>'{document,mimeType}' ELSE attachment->>'mimeType'
+            END)='application/pdf' THEN 'pdf'
+          END AS media_type
+        FROM whatsapp_messages WHERE conversation_id=c.id
+        ORDER BY occurred_at DESC,seq DESC LIMIT 1
+      ) lm ON true
       WHERE ${sql} ORDER BY lm.occurred_at DESC NULLS LAST,c.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, query.pageSize, (query.page - 1) * query.pageSize],
     );

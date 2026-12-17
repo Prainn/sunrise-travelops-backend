@@ -133,6 +133,21 @@ async function main() {
       assert.equal(notes.updatedAt, null);
     },
   );
+  await check('owner search respects conversation scope and view', async () => {
+    await h.db.query("UPDATE users SET nickname='Mira小周' WHERE id=$1", [
+      owner.id,
+    ]);
+    const url =
+      '/whatsapp/conversations?keyword=' + encodeURIComponent('ira小');
+    const found = await h.call<Page>(manager, 'GET', url);
+    assert.equal(found.total, 1);
+    assert.equal(found.list[0].id, ids.conversation);
+    assert.equal((await h.call<Page>(other, 'GET', url)).total, 0);
+    assert.equal(
+      (await h.call<Page>(manager, 'GET', url + '&view=unassigned')).total,
+      0,
+    );
+  });
   await check(
     'title uses username, original name, phone and BSUID in order',
     async () => {
