@@ -32,6 +32,8 @@ import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import { AssignChatDto, CreateChatInquiryDto } from '../whatsapp/whatsapp.dto';
 import {
   DeleteLocalMailDto,
+  BlockSenderDto,
+  MailBlacklistQuery,
   MailCustomerNotesDto,
   MailListQuery,
   MailVersionDto,
@@ -76,6 +78,32 @@ export class MailController {
   @Permissions('mail:thread:list')
   mailboxes(@CurrentUser() user: AuthenticatedUser) {
     return this.mail.mailboxes(user);
+  }
+  @Get('blacklist')
+  @Permissions('mail:message:delete')
+  blacklist(
+    @Query() q: MailBlacklistQuery,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.mail.blacklist(q, user);
+  }
+  @Delete('blacklist/:id')
+  @Permissions('mail:message:delete')
+  unblockSender(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.mail.unblockSender(id, user);
+  }
+  @Post('threads/:id/messages/:source/block')
+  @Permissions('mail:message:delete')
+  blockSender(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('source', ParseUUIDPipe) source: string,
+    @Body() body: BlockSenderDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.mail.blockSender(id, source, body, user);
   }
   @Get('threads')
   @Permissions('mail:thread:list')

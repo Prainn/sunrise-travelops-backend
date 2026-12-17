@@ -92,6 +92,8 @@ async function main() {
     enabled: true,
     translationEnabled: false,
     polishEnabled: false,
+    suggestionEnabled: false,
+    messageTranslationEnabled: false,
     apiKey: 'isolated-fixture',
   };
   await h.call(manager, 'PUT', settings, cfg, 403, 'AUTH_FORBIDDEN');

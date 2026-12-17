@@ -33,7 +33,8 @@ import {
   ReviewMaterials,
   scrub,
 } from './review-materials';
-import { readUsageSummary } from './review-usage-summary';
+import type { CostOverviewDto } from './review.dto';
+import { readUsageSummary, readCostOverview } from './review-usage-summary';
 import {
   parseInquiryDocument,
   type InquiryDocumentFile,
@@ -544,6 +545,12 @@ export class ReviewService implements OnModuleDestroy {
         visibleThreads,
       [id, threadKeys(links)],
     );
+  }
+  overview(q: CostOverviewDto, u: AuthenticatedUser) {
+    this.settings.assertManager(u);
+    if (q.from && q.to && q.from > q.to)
+      chatFail('VALIDATION_ERROR', '结束日期不能早于开始日期', 400);
+    return readCostOverview(this.db, q);
   }
   usageSummary(u: AuthenticatedUser) {
     this.settings.assertManager(u);

@@ -1,3 +1,4 @@
+import { blockThread, lockSender } from './mail-blacklist';
 import { signatureCard } from './mail-signature';
 import {
   BusinessCandidateQuery,
@@ -27,6 +28,8 @@ import {
 import { deleteLocalMail } from './mail.deletion';
 import {
   DeleteLocalMailDto,
+  BlockSenderDto,
+  MailBlacklistQuery,
   MailCustomerNotesDto,
   MailListQuery,
   SetMailArchiveDto,
@@ -189,6 +192,71 @@ export class MailService {
         [id, input.archived],
       );
       return updated;
+    });
+  }
+  private checkBlacklist(user: AuthenticatedUser) {
+    requireMail(user, 'mail:thread:list');
+    requireMail(user, 'mail:message:delete');
+  }
+  async blacklist(q: MailBlacklistQuery, user: AuthenticatedUser) {
+    this.checkBlacklist(user);
+    const { page, pageSize, mailbox } = q;
+    const [{ total }] = await this.db.query<{ total: number }[]>(
+      'SELECT count(*)::int AS total FROM mail_sender_blocks WHERE mailbox=$1 AND released_at IS NULL',
+      [mailbox],
+    );
+    const list = await this.db.query<
+      { id: string; sender: string; blockedAt: Date }[]
+    >(
+      'SELECT id,sender,blocked_at AS "blockedAt" FROM mail_sender_blocks WHERE mailbox=$1 AND released_at IS NULL ORDER BY blocked_at DESC,id DESC LIMIT $2 OFFSET $3',
+      [mailbox, pageSize, (page - 1) * pageSize],
+    );
+    return { list, total, page, pageSize };
+  }
+  async unblockSender(id: string, user: AuthenticatedUser) {
+    this.checkBlacklist(user);
+    return this.db.transaction(async (m) => {
+      const [row] = await m.query<{ mailbox: string; sender: string }[]>(
+        'SELECT mailbox,sender FROM mail_sender_blocks WHERE id=$1 AND released_at IS NULL',
+        [id],
+      );
+      if (!row) mailFail('NOT_FOUND', '黑名单记录不存在', 404);
+      await lockSender(m, row.mailbox, row.sender);
+      const [, count] = await m.query<[unknown[], number]>(
+        'UPDATE mail_sender_blocks SET released_at=clock_timestamp() WHERE id=$1 AND released_at IS NULL',
+        [id],
+      );
+      if (!count) mailFail('NOT_FOUND', '黑名单记录不存在', 404);
+      return { id };
+    });
+  }
+  async blockSender(
+    id: string,
+    source: string,
+    input: BlockSenderDto,
+    user: AuthenticatedUser,
+  ) {
+    this.checkBlacklist(user);
+    const sender = input.sender.trim().toLowerCase();
+    return this.db.transaction(async (m) => {
+      const { mailbox } = await this.thread(id, user, m);
+      await lockSender(m, mailbox, sender);
+      const t = await this.thread(id, user, m, true);
+      this.writable(t, user, 'mail:message:delete');
+      mailVersion(t.version, input.version);
+      const message = await this.original(m, id, source);
+      if (
+        message.state !== 'received' ||
+        message.sender.email.trim().toLowerCase() !== sender
+      )
+        mailFail('CONFLICT', '所选来信发件地址不匹配', 409);
+      const own = await m.query<{ mailbox: string }[]>(
+        'SELECT mailbox FROM mail_sync WHERE lower(mailbox)=$1 LIMIT 1',
+        [sender],
+      );
+      if (sender === MAILBOX || sender === mailbox.toLowerCase() || own.length)
+        mailFail('VALIDATION_ERROR', '不能拉黑本系统邮箱', 400);
+      return blockThread(m, id, mailbox, sender);
     });
   }
   async deleteMessage(

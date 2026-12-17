@@ -12,9 +12,7 @@ export interface UsageSummary {
 
 // Frozen USD and CNY tariffs from the currency transition. Match the original
 // tariff snapshot, so changes to today's prices cannot revalue older reviews.
-export async function readUsageSummary(db: DataSource) {
-  const [summary] = await db.query<UsageSummary[]>(`
-    WITH tariffs(model, usd_hit, usd_miss, usd_output, cny_hit, cny_miss, cny_output) AS (
+const reviewsSql = `    WITH tariffs(model, usd_hit, usd_miss, usd_output, cny_hit, cny_miss, cny_output) AS (
       VALUES ('deepseek-flash', 0.003, 0.15, 0.60, 0.02, 1, 4),
              ('deepseek-v4-pro', 0.022, 0.66, 1.98, 0.15, 4.5, 13.5)
     ), legacy AS (
@@ -22,7 +20,7 @@ export async function readUsageSummary(db: DataSource) {
              cny_hit*m AS hit, cny_miss*m AS miss, cny_output*m AS output
       FROM tariffs CROSS JOIN (VALUES (1), (2)) AS tier(m)
     ), valued AS (
-      SELECT (r.usage->>'total')::numeric AS tokens, r.usage->>'currency' AS currency,
+      SELECT r.created_at,(r.usage->>'input')::numeric AS input_tokens,(r.usage->>'output')::numeric AS output_tokens,(r.usage->>'total')::numeric AS tokens, r.usage->>'currency' AS currency,
         CASE r.usage->>'currency'
           WHEN 'CNY' THEN (r.usage->>'estimatedCost')::numeric
           WHEN 'USD' THEN ((r.usage->>'cacheHit')::numeric * l.hit
@@ -33,6 +31,10 @@ export async function readUsageSummary(db: DataSource) {
         ON r.usage->>'currency' = 'USD' AND r.model = l.model
         AND r.usage->'unitRatesPerMillion' = l.rates
     )
+`;
+export async function readUsageSummary(db: DataSource) {
+  const [summary] = await db.query<UsageSummary[]>(`
+    ${reviewsSql}
     SELECT count(*)::int AS "recordCount",
       (CASE WHEN count(*) = 0 THEN 0 ELSE sum(tokens) END)::float8 AS "totalTokens",
       (CASE WHEN count(*) = 0 THEN 0 ELSE sum(cost) END)::float8 AS "estimatedCost",
@@ -43,4 +45,40 @@ export async function readUsageSummary(db: DataSource) {
     FROM valued
   `);
   return summary;
+}
+
+type CostRow = {
+  feature: 'review' | 'language' | 'suggestion' | 'translation' | 'total';
+  inputTokens: number | null;
+  outputTokens: number | null;
+  totalTokens: number | null;
+  estimatedCost: string | null;
+};
+export async function readCostOverview(
+  db: DataSource,
+  q: { from?: string; to?: string },
+) {
+  const rows = await db.query<CostRow[]>(
+    `
+ ${reviewsSql}, usage_rows AS (
+   SELECT 'review' AS feature,created_at,input_tokens,output_tokens,tokens,cost FROM valued
+   UNION ALL SELECT 'language',created_at,(usage->>'input')::numeric,(usage->>'output')::numeric,
+     (usage->>'total')::numeric,(usage->>'estimatedCost')::numeric FROM website_language_tasks
+   UNION ALL SELECT feature,day::timestamp AT TIME ZONE 'Asia/Shanghai',input_tokens,output_tokens,total_tokens,cost FROM whatsapp_ai_usage_daily
+ ), filtered AS (
+   SELECT * FROM usage_rows WHERE ($1::date IS NULL OR created_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Shanghai'))
+     AND ($2::date IS NULL OR created_at < (($2::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
+ )
+ SELECT coalesce(f.feature,'total') AS feature,
+    (CASE WHEN count(u.feature)=0 THEN 0 ELSE sum(input_tokens) END)::float8 AS "inputTokens",
+    (CASE WHEN count(u.feature)=0 THEN 0 ELSE sum(output_tokens) END)::float8 AS "outputTokens",
+    (CASE WHEN count(u.feature)=0 THEN 0 ELSE sum(tokens) END)::float8 AS "totalTokens",
+    round(CASE WHEN count(u.feature)=0 THEN 0 ELSE sum(cost) END,2)::text AS "estimatedCost"
+ FROM (VALUES ('review',1),('language',2),('suggestion',3),('translation',4)) f(feature,ord)
+ LEFT JOIN filtered u ON u.feature=f.feature
+ GROUP BY GROUPING SETS ((f.feature,f.ord),()) ORDER BY f.ord NULLS LAST
+ `,
+    [q.from ?? null, q.to ?? null],
+  );
+  return { currency: 'CNY', list: rows.slice(0, 4), total: rows[4] };
 }
