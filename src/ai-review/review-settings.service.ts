@@ -11,7 +11,13 @@ import { DataSource, EntityManager } from 'typeorm';
 import { isFullAdministrator } from '../auth/account-access';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { chatFail } from '../whatsapp/whatsapp.policy';
-import { CheckKeyDto, MODELS, Model, ReviewSettingsDto } from './review.dto';
+import {
+  ConversationSettingsDto,
+  CheckKeyDto,
+  MODELS,
+  Model,
+  ReviewSettingsDto,
+} from './review.dto';
 import { DeepSeek, ReviewFailure } from './deepseek';
 interface Check {
   fingerprint: string;
@@ -23,6 +29,8 @@ interface Check {
 export interface Settings {
   version: number;
   enabled: boolean;
+  suggestion_enabled: boolean;
+  message_translation_enabled: boolean;
   translation_enabled: boolean;
   polish_enabled: boolean;
   model: Model;
@@ -102,6 +110,8 @@ export class ReviewSettings {
     return {
       version: s.version,
       enabled: s.enabled,
+      suggestionEnabled: s.suggestion_enabled,
+      messageTranslationEnabled: s.message_translation_enabled,
       translationEnabled: s.translation_enabled,
       polishEnabled: s.polish_enabled,
       model: s.model,
@@ -127,6 +137,27 @@ export class ReviewSettings {
           }
         : null,
     };
+  }
+  async saveConversation(
+    input: ConversationSettingsDto,
+    user: AuthenticatedUser,
+  ) {
+    this.assertManager(user, true);
+    return this.db.transaction(async (m) => {
+      const s = await this.current(m, 'update');
+      if (s.version !== input.version)
+        chatFail('CONFLICT', '配置已更新，请刷新', 409);
+      if (
+        (input.suggestionEnabled || input.messageTranslationEnabled) &&
+        !s.encrypted_key
+      )
+        chatFail('VALIDATION_ERROR', '启用前请配置 API Key', 400);
+      await m.query(
+        'UPDATE website_ai_settings SET suggestion_enabled=$1,message_translation_enabled=$2,version=version+1 WHERE id=1',
+        [input.suggestionEnabled, input.messageTranslationEnabled],
+      );
+      return this.view(user, m);
+    });
   }
   async save(input: ReviewSettingsDto, user: AuthenticatedUser) {
     this.assertManager(user, true);

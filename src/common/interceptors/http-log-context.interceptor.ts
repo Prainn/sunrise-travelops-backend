@@ -25,6 +25,7 @@ export class HttpLogContextInterceptor implements NestInterceptor {
           'InspectionAlertController',
           'OperationLogsController',
           'WhatsappController',
+          'WhatsappAssistantController',
           'WhatsappIngressController',
         ].includes(context.getClass().name)
           ? undefined

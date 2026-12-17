@@ -31,6 +31,8 @@ const mailCommands: Record<string, string> = {
   open: '打开回复草稿',
   save: '保存回复草稿',
   discard: '删除回复草稿',
+  blockSender: '拉黑邮件发件地址',
+  unblockSender: '解除邮件地址黑名单',
   deleteMessage: '删除邮件',
   attach: '添加邮件附件',
   remove: '移除邮件附件',

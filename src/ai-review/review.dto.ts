@@ -66,3 +66,25 @@ export class ReviewListDto extends PaginationQueryDto {
   @IsOptional() @IsISO8601() from?: string;
   @IsOptional() @IsISO8601() to?: string;
 }
+
+export class ConversationSettingsDto {
+  @IsInt() @Min(1) version: number;
+  @IsBoolean() suggestionEnabled: boolean;
+  @IsBoolean() messageTranslationEnabled: boolean;
+}
+export class CostOverviewDto {
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsISO8601({ strict: true })
+  from?: string;
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  @IsISO8601({ strict: true })
+  to?: string;
+}
+export class SuggestionPreferenceDto {
+  @IsBoolean() enabled: boolean;
+}
+export class SuggestionDto {
+  @IsString() @Matches(/\S/) @MaxLength(4096) draft: string;
+}
