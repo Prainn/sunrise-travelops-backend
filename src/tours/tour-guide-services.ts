@@ -22,7 +22,6 @@ export interface TourGuideService {
   serviceStartDate: string;
   serviceEndDate: string;
   remark: string;
-  timeSource: 'legacy' | 'manual';
   invalidDuration: boolean;
   outsideTourWindow: boolean;
   conflictConfirmation: ConflictConfirmation | null;
@@ -40,7 +39,7 @@ export function guideServicesJson(
   return `COALESCE((SELECT jsonb_agg(jsonb_build_object(
     'id',gs.id,'tourId',gs.tour_id,'guideId',gs.guide_id,'guideName',gs.guide_name,'guideCode',gs.guide_code,
     'language',gs.language,'serviceStartDate',gs.service_start_at::date::text,
-    'serviceEndDate',gs.service_end_at::date::text,'remark',gs.remark,'timeSource',gs.time_source,
+    'serviceEndDate',gs.service_end_at::date::text,'remark',gs.remark,
     'invalidDuration',gs.service_start_at::date>gs.service_end_at::date,
     'conflictConfirmation',gs.conflict_confirmation,
     'outsideTourWindow',gs.service_start_at::date<${tourAlias}.pickup_at::date OR gs.service_end_at::date>${tourAlias}.drop_at::date,
@@ -66,7 +65,6 @@ interface StoredService {
   service_start_at: string;
   service_end_at: string;
   remark: string;
-  time_source: 'legacy' | 'manual';
   conflict_confirmation: ConflictConfirmation | null;
 }
 interface Guide {
@@ -83,7 +81,6 @@ interface PreparedService {
   id: string;
   guideName: string;
   guideCode: string;
-  timeSource: 'legacy' | 'manual';
   confirmation?: { token: string; reasons: GuideUnavailableReasonResponse[] };
   retainedConfirmation?: ConflictConfirmation | null;
 }
@@ -123,7 +120,7 @@ export async function prepareGuideServices(
 ): Promise<PreparedService[]> {
   const stored = tourId
     ? await manager.query<StoredService[]>(
-        `SELECT id,guide_id,guide_name,guide_code,language,remark,time_source,conflict_confirmation,
+        `SELECT id,guide_id,guide_name,guide_code,language,remark,conflict_confirmation,
       to_char(service_start_at,'YYYY-MM-DD HH24:MI') AS service_start_at,
       to_char(service_end_at,'YYYY-MM-DD HH24:MI') AS service_end_at
      FROM tour_guide_services WHERE tour_id=$1 ORDER BY service_start_at,service_end_at,id`,
@@ -169,10 +166,6 @@ export async function prepareGuideServices(
       old?.guide_id === input.guideId &&
       old.language === input.language &&
       timeUnchanged;
-    const timeSource =
-      old?.time_source === 'legacy' && timeUnchanged && !input.confirmTime
-        ? 'legacy'
-        : 'manual';
     try {
       validateServiceDates(input.serviceStartDate, input.serviceEndDate);
     } catch {
@@ -261,7 +254,6 @@ export async function prepareGuideServices(
       input,
       old,
       id: old?.id ?? randomUUID(),
-      timeSource,
       confirmation,
       retainedConfirmation: retained ? old?.conflict_confirmation : null,
       guideName: old?.guide_id === input.guideId ? old.guide_name : guide!.name,
@@ -298,7 +290,6 @@ export async function saveGuideServices(
       old.service_start_at.slice(0, 10) === input.serviceStartDate &&
       old.service_end_at.slice(0, 10) === input.serviceEndDate &&
       old.remark === input.remark &&
-      old.time_source === service.timeSource &&
       !service.confirmation
     )
       continue;
@@ -317,16 +308,15 @@ export async function saveGuideServices(
         }
       : (service.retainedConfirmation ?? null);
     const datesUnchanged =
-      !input.confirmTime &&
       old?.service_start_at.slice(0, 10) === input.serviceStartDate &&
       old?.service_end_at.slice(0, 10) === input.serviceEndDate;
     await manager.query(
       `INSERT INTO tour_guide_services
-      (id,tour_id,guide_id,guide_name,guide_code,language,service_start_at,service_end_at,remark,time_source,created_by,updated_by,conflict_confirmation)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$12::jsonb)
+      (id,tour_id,guide_id,guide_name,guide_code,language,service_start_at,service_end_at,remark,created_by,updated_by,conflict_confirmation)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11::jsonb)
       ON CONFLICT (id) DO UPDATE SET guide_id=EXCLUDED.guide_id,guide_name=EXCLUDED.guide_name,guide_code=EXCLUDED.guide_code,
       language=EXCLUDED.language,service_start_at=EXCLUDED.service_start_at,service_end_at=EXCLUDED.service_end_at,
-      conflict_confirmation=EXCLUDED.conflict_confirmation,remark=EXCLUDED.remark,time_source=EXCLUDED.time_source,updated_by=EXCLUDED.updated_by,updated_at=now()`,
+      conflict_confirmation=EXCLUDED.conflict_confirmation,remark=EXCLUDED.remark,updated_by=EXCLUDED.updated_by,updated_at=now()`,
       [
         service.id,
         tourId,
@@ -339,7 +329,6 @@ export async function saveGuideServices(
           : `${input.serviceStartDate} 00:00`,
         datesUnchanged ? old.service_end_at : `${input.serviceEndDate} 23:59`,
         input.remark,
-        service.timeSource,
         actorId,
         confirmation ? JSON.stringify(confirmation) : null,
       ],

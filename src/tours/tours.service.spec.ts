@@ -82,7 +82,6 @@ function setup(
                 service_start_at: '2026-10-25 09:00',
                 service_end_at: '2026-10-28 08:00',
                 remark: '',
-                time_source: 'legacy',
               },
             ]
           : [];

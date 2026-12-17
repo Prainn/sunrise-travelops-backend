@@ -13,7 +13,11 @@ import { PreserveWhatsappActors1796256045000 } from '../src/migrations/179625604
 import { WhatsappEvents } from '../src/whatsapp/whatsapp.events';
 import { WhatsappProvider } from '../src/whatsapp/whatsapp.provider';
 import { WhatsappService } from '../src/whatsapp/whatsapp.service';
-import { ChatMessage, Conversation } from '../src/whatsapp/whatsapp.types';
+import {
+  ChatMessage,
+  Conversation,
+  ConversationListItem,
+} from '../src/whatsapp/whatsapp.types';
 import { Actor, IsolationHarness, Page } from './business-isolation.harness';
 
 const h = new IsolationHarness({
@@ -86,6 +90,16 @@ async function main() {
   assert.equal(chats.total, 2);
   const id = chats.list.find((row) => row.bsuid === 'ZZ.doctest')!.id;
   const otherId = chats.list.find((row) => row.id !== id)!.id;
+  const listItem = async (conversationId: string) => {
+    const { list } = await h.call<Page<ConversationListItem>>(
+      manager,
+      'GET',
+      '/whatsapp/conversations',
+    );
+    const row = list.find((item) => item.id === conversationId);
+    assert(row);
+    return row;
+  };
   const path = '/whatsapp/conversations/' + id;
   const config = h.get(ConfigService);
   config.set('OSS_MEDIA_ENABLED', 'true');
@@ -205,6 +219,9 @@ async function main() {
     ],
   );
   assert(!JSON.stringify(messages).includes('synthetic.example.test'));
+  const withText = await listItem(id);
+  assert.equal(withText.lastMessageMediaType, null);
+  assert.equal(withText.lastMessageText, '附上您的行程。');
   const replay = await h.call<Batch>(manager, 'POST', send, request, 201);
   assert.deepEqual(
     replay.messages.map((m) => m.id),
@@ -391,6 +408,9 @@ async function main() {
   );
   assert.equal(retried.kind, 'document');
   assert.equal(retried.attachment?.documentId, draft.id);
+  const pdfRow = await listItem(id);
+  assert.equal(pdfRow.lastMessageMediaType, 'pdf');
+  assert.equal(pdfRow.lastMessageText, draft.fileName);
   const files = await catalog();
   assert.equal(files.total, 1);
   const [file] = files.list;
@@ -420,6 +440,29 @@ async function main() {
     ),
     [{ actor_identity_id: otherManager.identityId }],
   );
+  // Incoming media and mobile echoes use provider metadata at the top level.
+  const timestamp = Date.now();
+  for (const [mobile, type, mimeType, expected] of [
+    [false, 'IMAGE', 'image/jpeg', 'image'],
+    [true, 'DOCUMENT', 'application/pdf', 'pdf'],
+    [false, 'DOCUMENT', 'application/msword', null],
+    [false, 'DOCUMENT', 'application/pdf', 'pdf'],
+  ] as const) {
+    await events.receive(
+      {
+        MessageId: randomUUID(),
+        NoticeType: mobile ? 'echos' : 'inbound',
+        From: mobile ? '0000000000' : 'ZZ.othertest',
+        To: mobile ? 'ZZ.othertest' : '0000000000',
+        Type: type,
+        Message: { mimeType },
+        Timestamp: timestamp,
+      },
+      'inbound',
+    );
+    assert.equal(await events.processOne(), true);
+    assert.equal((await listItem(otherId)).lastMessageMediaType, expected);
+  }
   console.log(
     'WhatsApp documents: upgrade, authorization, drafts, idempotency, private links, outbox and deleted sender history; ' +
       h.requests +
