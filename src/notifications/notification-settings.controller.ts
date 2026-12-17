@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Put } from '@nestjs/common';
+import { Body, Controller, Get, Param, Put, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -21,10 +21,16 @@ import { Permissions } from '../auth/decorators/permissions.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import {
   ApiCommonErrorResponses,
+  ApiPaginatedResponse,
   ApiSuccessResponse,
 } from '../common/swagger/api-response.decorator';
 import { NotificationSettingsService } from './notification-settings.service';
 import { NOTIFICATION_TYPES } from './notification-settings';
+
+import {
+  NotificationRecord,
+  NotificationRecordQuery,
+} from './notification-records';
 
 class NotificationWindowDto {
   @ApiProperty({ example: '09:00' })
@@ -66,6 +72,17 @@ export class NotificationSettingsController {
   @ApiSuccessResponse({ type: NotificationSettingResponse, isArray: true })
   list(@CurrentUser() actor: AuthenticatedUser) {
     return this.service.list(actor);
+  }
+
+  @Get('records')
+  @Permissions('sys:notification-record:list')
+  @ApiOperation({ summary: '分页查询飞书业务通知记录' })
+  @ApiPaginatedResponse(NotificationRecord)
+  records(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Query() query: NotificationRecordQuery,
+  ) {
+    return this.service.records(actor, query);
   }
 
   @Put(':type')

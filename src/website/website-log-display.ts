@@ -231,13 +231,22 @@ export function displayLogChanges(
   return result;
 }
 
-export function renderLogNames(changes: WebsiteLogChange[], names: LogNames) {
+export function renderLogNames(
+  changes: WebsiteLogChange[],
+  names: LogNames,
+  ownerNames?: ReadonlyMap<string, string>,
+) {
   return displayLogChanges(
     changes,
-    (side, kind, id) =>
-      names[side][kind + ':' + id] ?? {
-        ref: kind === 'event' && id.endsWith('-guide') ? 'guide' : kind,
-      },
+    (side, kind, id) => {
+      const owner = kind === 'owner' && ownerNames?.get(id);
+      if (owner) return { ref: 'owner', nameZh: owner };
+      return (
+        names[side][kind + ':' + id] ?? {
+          ref: kind === 'event' && id.endsWith('-guide') ? 'guide' : kind,
+        }
+      );
+    },
     names.orders,
   );
 }

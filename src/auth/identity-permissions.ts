@@ -35,6 +35,7 @@ export const ROLE_PERMISSIONS: Record<string, readonly string[]> = {
     'sys:oss:update',
     'sys:oss:delete',
     'sys:notification:list',
+    'sys:notification-record:list',
     'sys:notification:update',
     'sys:account-link:manage',
     'sys:menu-permission:list',
@@ -51,6 +52,7 @@ export const ROLE_PERMISSIONS: Record<string, readonly string[]> = {
     'sys:oss:update',
     'sys:oss:delete',
     'sys:notification:list',
+    'sys:notification-record:list',
     'sys:notification:update',
     'sys:account-link:manage',
     ...ADMIN_PERMISSIONS.filter(

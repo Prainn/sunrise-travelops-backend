@@ -1,3 +1,4 @@
+import { userDisplayNameSql } from '../users/user-display-name';
 import {
   customerManager,
   readable,
@@ -111,6 +112,11 @@ const RATING_SELECT = RATING_FIELDS.map(
   (f) => `r.${RATING_COLUMNS[f]}::float8 AS "${f}"`,
 ).join(',');
 
+const collectName = userDisplayNameSql(
+  't.collect_coordinator_id',
+  't.collect_coordinator_name',
+);
+const operatorName = userDisplayNameSql('t.operator_id', 't.operator_name');
 const TOUR_SELECT = `t.id, t.tour_no AS "tourNo", t.source_module AS "sourceModule", t.business_unit AS "businessUnit",
   t.is_series_source AS "isSeriesSource", t.direct_ledger_id AS "directLedgerId",
   (SELECT dl.order_no FROM direct_ledgers dl WHERE dl.id=t.direct_ledger_id) AS "directLedgerOrderNo",
@@ -122,8 +128,8 @@ const TOUR_SELECT = `t.id, t.tour_no AS "tourNo", t.source_module AS "sourceModu
   t.occupy_from::text AS "occupyFrom", t.occupy_to::text AS "occupyTo",
   t.country_item_id AS "countryItemId", t.country_code AS "countryCode", t.country_name AS "countryName",
   t.creator_id AS "creatorId", t.creator_tour_code AS "creatorTourCode",
-  t.collect_coordinator_id AS "collectCoordinatorId", t.collect_coordinator_name AS "collectCoordinatorName",
-  t.operator_id AS "operatorId", t.operator_name AS "operatorName",
+  t.collect_coordinator_id AS "collectCoordinatorId", ${collectName} AS "collectCoordinatorName",
+  t.operator_id AS "operatorId", ${operatorName} AS "operatorName",
   t.adults, t.children, t.leaders, (t.adults + t.children + t.leaders) AS "totalPeople",
   t.language, t.shopping, t.pickup_flight_id AS "pickupFlightId", t.drop_flight_id AS "dropFlightId",
   t.pickup_flight AS "pickupFlight", t.drop_flight AS "dropFlight",
@@ -268,7 +274,7 @@ export class ToursService {
       const rows = await manager.query<MapTourRow[]>(
         `SELECT t.id,t.tour_no AS "tourNo",t.business_unit AS "businessUnit",t.source_module AS "sourceModule",
           t.adults,t.children,t.leaders,(t.adults+t.children+t.leaders) AS "totalPeople",t.days,
-          ${guideServicesJson('t')} AS "guideServices",t.collect_coordinator_name AS "collectCoordinatorName",t.operator_name AS "operatorName",
+          ${guideServicesJson('t')} AS "guideServices",${collectName} AS "collectCoordinatorName",${operatorName} AS "operatorName",
           to_char(t.pickup_at,'YYYY-MM-DD HH24:MI') AS "pickupAt",to_char(t.drop_at,'YYYY-MM-DD HH24:MI') AS "dropAt",
           t.pickup_flight AS "pickupFlight",t.drop_flight AS "dropFlight"
          FROM tours t WHERE ${where} ORDER BY t.start_date,t.tour_no,t.id`,
@@ -342,17 +348,25 @@ export class ToursService {
       agency: ['t.agency_name', 't.agency_name'],
     }[query.kind];
     where += ` AND ${idColumn} IS NOT NULL`;
-    const snapshots = `SELECT DISTINCT ON (${idColumn}) ${idColumn}::text AS id, ${nameColumn} AS name
+    const displayName =
+      query.kind === 'agency'
+        ? nameColumn
+        : userDisplayNameSql(idColumn, nameColumn);
+    if (query.keyword?.trim()) {
+      const p = `$${params.push(`%${query.keyword.trim()}%`)}`;
+      where +=
+        displayName === nameColumn
+          ? ` AND ${nameColumn} ILIKE ${p}`
+          : ` AND (${nameColumn} ILIKE ${p} OR ${displayName} ILIKE ${p})`;
+    }
+    const snapshots = `SELECT DISTINCT ON (${idColumn}) ${idColumn}::text AS id, ${displayName} AS name
       FROM tours t ${where} ORDER BY ${idColumn}, t.updated_at DESC, t.id DESC`;
-    const search = query.keyword?.trim()
-      ? `WHERE name ILIKE $${params.push(`%${query.keyword.trim()}%`)}`
-      : '';
     const [count] = await this.db.query<{ total: string }[]>(
-      `SELECT count(*) AS total FROM (${snapshots}) options ${search}`,
+      `SELECT count(*) AS total FROM (${snapshots}) options`,
       params,
     );
     const list = await this.db.query<{ id: string; name: string }[]>(
-      `SELECT id,name FROM (${snapshots}) options ${search} ORDER BY name,id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      `SELECT id,name FROM (${snapshots}) options ORDER BY name,id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, query.pageSize, (query.page - 1) * query.pageSize],
     );
     return {
@@ -460,7 +474,7 @@ export class ToursService {
         scope += ` AND i.owner_id = $${params.push(user.id)}`;
       return this.db.query<Row[]>(
         `SELECT i.id AS "inquiryId", i.code AS "inquiryCode", i.customer_name AS "agencyName", '' AS "contactName",
-          i.owner AS "ownerName", i.business_unit AS "businessUnit", i.country_code AS "countryCode",
+          ${userDisplayNameSql('i.owner_id', 'i.owner')} AS "ownerName", i.business_unit AS "businessUnit", i.country_code AS "countryCode",
           i.country_or_region AS "countryName", q.id AS "quoteId", q.code AS "quoteCode",
           it.code AS "itineraryCode", it.start_date::text AS "startDate", it.duration AS days, it.service_dates::text[] AS "serviceDates",
           (q.first_downloaded_at IS NOT NULL) AS downloaded
@@ -483,7 +497,7 @@ export class ToursService {
     }
     return this.db.query<Row[]>(
       `SELECT i.is_series AS "isSeries", i.id AS "inquiryId", i.code AS "inquiryCode", i.agency_name AS "agencyName", i.contact_name AS "contactName",
-        i.owner AS "ownerName", i.business_unit AS "businessUnit", i.country_code AS "countryCode",
+        ${userDisplayNameSql('i.owner_id', 'i.owner')} AS "ownerName", i.business_unit AS "businessUnit", i.country_code AS "countryCode",
         i.country_or_region AS "countryName", q.id AS "quoteId", q.quote_code AS "quoteCode",
         q.snapshot->'itinerary'->>'code' AS "itineraryCode", q.snapshot->'itinerary'->>'startDate' AS "startDate",
         (q.snapshot->'itinerary'->>'days')::int AS days, (q.first_downloaded_at IS NOT NULL) AS downloaded

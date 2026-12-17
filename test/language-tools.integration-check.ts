@@ -25,6 +25,9 @@ async function main() {
   const agent = await h.actor('website'),
     manager = await h.actor('website', 'BUSINESS_MANAGER'),
     other = await h.actor('linxi');
+  await h.db.query("UPDATE users SET nickname='原姓名' WHERE id=$1", [
+    agent.id,
+  ]);
   const body = {
     requestId: randomUUID(),
     mode: 'polish',
@@ -320,6 +323,44 @@ async function main() {
     assert.equal((await finish(id)).status, 'completed');
     assert.equal(calls.length, count + 1);
   }
+  const byActor = (actor: string) =>
+    h.call<{ list: RecordRow[]; total: number }>(
+      manager,
+      'GET',
+      history + '?actor=' + encodeURIComponent(actor),
+    );
+  await h.db.query("UPDATE users SET nickname='新姓名' WHERE id=$1", [
+    agent.id,
+  ]);
+  for (const actor of ['新姓名', '原姓名', records.list[0].username]) {
+    const page = await byActor(actor);
+    assert.equal(page.total, 10);
+    assert(page.list.every((r) => r.actorName === '新姓名'));
+  }
+  await h.db.query("UPDATE users SET status='disabled' WHERE id=$1", [
+    agent.id,
+  ]);
+  assert.equal((await byActor('新姓名')).total, 10);
+  await h.call(root, 'DELETE', '/users/' + agent.id, undefined, 204);
+  await h.actor(
+    'website',
+    'COORDINATOR',
+    'both',
+    undefined,
+    records.list[0].username,
+  );
+  const deleted = await byActor('新姓名');
+  assert.equal(deleted.total, 10);
+  assert(deleted.list.every((r) => r.actorName === '新姓名'));
+  await h.db.query(
+    'UPDATE website_language_tasks SET actor_id=$1 WHERE id=$2',
+    [randomUUID(), accepted.id],
+  );
+  const missing = await byActor('原姓名');
+  assert.equal(
+    missing.list.find((r) => r.id === accepted.id)?.actorName,
+    '原姓名',
+  );
   console.log(
     'Language tools: isolated upgrade, permissions, concurrency, all three modes, failures, usage and search passed',
   );

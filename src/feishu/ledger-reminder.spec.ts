@@ -27,9 +27,10 @@ describe('ledger reminders', () => {
         '\n',
       )[0],
     ).toBe('【霖熹】审核台账');
-    expect(formatLedgerReminder('operate', row).split('\n')[0]).toBe(
-      '【独立站】操作台账',
-    );
+    const website = formatLedgerReminder('operate', row);
+    expect(website.split('\n')[0]).toBe('【独立站】操作台账');
+    expect(website).toContain('已成团，请处理。');
+    expect(website).not.toContain('已发送方案');
     for (const line of [
       '业务部：独立站',
       '台账编号：WEB-123',
@@ -47,6 +48,7 @@ describe('ledger reminders', () => {
       businessUnit: 'linxi',
     });
     expect(operate).toContain('业务部：霖熹');
+    expect(operate).toContain('已发送方案且已成团，请处理。');
     expect(operate.split('\n')[0]).toBe('【霖熹】操作台账');
     expect(operate).not.toContain('亏损');
   });

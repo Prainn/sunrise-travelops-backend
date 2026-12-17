@@ -2,12 +2,15 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
+import { plainToInstance } from 'class-transformer';
+import type { NotificationRecord } from '../src/notifications/notification-records';
 import { IsolationHarness } from './business-isolation.harness';
 import { ToursService } from '../src/tours/tours.service';
 import { FeishuService } from '../src/feishu/feishu.service';
 import { LedgerNotificationsService } from '../src/ledgers/ledger-notifications.service';
 import { DirectLedgersService } from '../src/ledgers/direct-ledgers.service';
 import {
+  ConvertDirectLedgerDto,
   CreateDirectLedgerDto,
   UpdateDirectLedgerDto,
 } from '../src/ledgers/ledger.dto';
@@ -186,7 +189,7 @@ async function main() {
       loss: true,
       lossNote: '亏损测试备注' + '😀'.repeat(130),
       orderStatus: 'unconverted',
-      proposalSent: true,
+      proposalSent: false,
     });
     let row = await ledgers.create(input, actor);
     await h.db.query(
@@ -244,6 +247,8 @@ async function main() {
     fail = true;
     await notifications.drain();
     assert(sent.at(-1)!.text.includes('操作台账'));
+    assert(sent.at(-1)!.text.includes('已成团，请处理。'));
+    assert(!sent.at(-1)!.text.includes('已发送方案'));
     assert(sent.at(-1)!.text.includes('来源：fixture'));
     assert(!sent.at(-1)!.text.includes('亏损备注'));
     const failedUuid = sent.at(-1)!.uuid;
@@ -275,18 +280,51 @@ async function main() {
       0,
       'pending status without prerequisites must not notify',
     );
-    await h.db.query(
-      "UPDATE direct_ledgers SET order_status='converted' WHERE id=$1",
-      [ready.id],
+    const [country] = await h.db.query<{ id: string }[]>(
+      `INSERT INTO system_business_dictionary_items(type_id,code,name,english_name)
+       SELECT id,'REMINDER','测试国家','Test region' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id`,
     );
-    ready = await ledgers.get(ready.id, actor);
+    ready = await ledgers.convert(
+      ready.id,
+      plainToInstance(ConvertDirectLedgerDto, {
+        version: ready.version,
+        tour: {
+          countryItemId: country.id,
+          startDate: '2026-11-05',
+          days: 1,
+          itinerarySummary: '昆明',
+          adults: 2,
+          children: 0,
+          leaders: 0,
+          shopping: false,
+          guideServices: [],
+          scheduleMode: 'manual',
+          pickupAt: '2026-11-05 09:00',
+          dropAt: '2026-11-05 18:00',
+        },
+      }),
+      actor,
+    );
+    assert.equal(ready.proposalSent, false);
+    const [firstJob] = await jobs(ready.id);
+    assert.equal(firstJob.recipient_id, operator.id);
+    assert.equal(firstJob.status, 'pending');
+    await h.call(
+      operator,
+      'PUT',
+      `/ledgers/direct/${ready.id}/operation`,
+      { version: ready.version },
+      409,
+      'DIRECT_LEDGER_OPERATION_PREREQUISITES_NOT_MET',
+    );
     const readyInput = Object.assign(new UpdateDirectLedgerDto(), initial, {
       version: ready.version,
+      countryItemId: country.id,
       orderStatus: 'converted',
       proposalSent: true,
     });
     ready = await ledgers.update(ready.id, readyInput, actor);
-    const firstJob = (await jobs(ready.id))[0];
+    assert.deepEqual(await jobs(ready.id), [firstJob]);
     ready = await ledgers.update(
       ready.id,
       Object.assign(readyInput, {
@@ -329,6 +367,59 @@ async function main() {
     assert.equal((await jobs(failing.id))[0].attempts, 4);
     assert.equal((await ledgers.get(failing.id, actor)).loss, true);
     fail = false;
+    const records = '/system/notifications/records';
+    const read = (params: string) =>
+      h.call<{ list: NotificationRecord[]; total: number }>(
+        root,
+        'GET',
+        records + '?' + params,
+      );
+    await h.call(manager, 'GET', records, undefined, 403, 'AUTH_FORBIDDEN');
+    for (const bad of [
+      'status=read',
+      'type=invalid',
+      'pageSize=101',
+      'start=2026-02-30',
+      'start=2026-12-02&end=2026-12-01',
+    ])
+      await h.call(
+        root,
+        'GET',
+        records + '?' + bad,
+        undefined,
+        400,
+        'VALIDATION_ERROR',
+      );
+    await h.db.query(
+      "UPDATE feishu_ledger_notifications SET created_at='2026-11-02 16:00:00+00' WHERE id=$1",
+      [failedUuid],
+    );
+    const filters =
+      'type=website_ledger_operate&status=sent&mode=direct&start=2026-11-03&end=2026-11-03&recipient=ISO_WEBSITE&keyword=' +
+      row.orderNo;
+    const found = await read(filters);
+    assert.equal(found.total, 1);
+    assert.equal(found.list[0].id, failedUuid);
+    assert(found.list[0].sentAt);
+    assert.equal(found.list[0].errorCode, null);
+    assert.equal(JSON.stringify(found).includes('ou_website'), false);
+    assert.equal(
+      (await read(filters.replaceAll('2026-11-03', '2026-11-02'))).total,
+      0,
+    );
+    assert.equal((await read('recipient=%25')).total, 0);
+    assert.equal(
+      (await read('keyword=' + row.orderNo + '&pageSize=1&page=3')).total,
+      2,
+    );
+    assert.equal(
+      (await read('status=skipped&keyword=' + ready.orderNo)).total,
+      2,
+    );
+    assert.equal(
+      (await read('status=unknown&keyword=' + failing.orderNo)).total,
+      1,
+    );
     // Queue and ledger transaction roll back together even if failure occurs after enqueue.
     const rollbackQueue = new LedgerNotificationsService(h.db, sender);
     const enqueue = rollbackQueue.enqueue.bind(rollbackQueue);
@@ -427,7 +518,7 @@ async function main() {
     for (const [template, title] of [
       ['whatsapp_unassigned', '【WhatsApp待分配】'],
       ['whatsapp_message', '【WhatsApp新消息】'],
-      ['whatsapp_assignment', '【WhatsApp 分配提醒】'],
+      ['whatsapp_assignment', '【WhatsApp分配提醒】'],
       ['linxi_ledger_review', '【霖熹】审核台账'],
       ['linxi_ledger_operate', '【霖熹】操作台账'],
       ['website_ledger_review', '【独立站】审核台账'],

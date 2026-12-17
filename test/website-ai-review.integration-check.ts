@@ -562,6 +562,32 @@ async function main() {
       ).total,
       2,
     );
+    // The recorded initiator and owner can differ, even after reassignment.
+    await h.db.query(
+      "UPDATE website_ai_reviews SET actor_id=$1,actor_name='原发起人',owner_name='原计调' WHERE id=$2",
+      [other.id, r.id],
+    );
+    await h.db.query("UPDATE users SET nickname='新发起人' WHERE id=$1", [
+      other.id,
+    ]);
+    await h.db.query("UPDATE users SET nickname='新计调' WHERE id=$1", [
+      owner.id,
+    ]);
+    type Names = { id: string; actorName: string; ownerName: string };
+    const current = await h.call<{ list: Names[] }>(
+      manager,
+      'GET',
+      '/website/ai-reviews?ownerId=' + owner.id,
+    );
+    const row = current.list.find((item) => item.id === r.id);
+    assert.equal(row?.ownerName, '新计调');
+    assert.equal(row.actorName, '新发起人');
+    await h.db.query('UPDATE users SET deleted_at=now() WHERE id=$1', [
+      other.id,
+    ]);
+    const retained = await h.call<Names>(manager, 'GET', detail);
+    assert.equal(retained.actorName, '新发起人');
+    assert.equal(retained.ownerName, '新计调');
     assert.equal(reviews, 2);
     const summary = () => h.call<UsageSummary>(mango, 'GET', summaryPath);
     assert.equal((await summary()).totalTokens, 20_110 + 32_878);
