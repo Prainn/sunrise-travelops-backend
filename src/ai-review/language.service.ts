@@ -12,7 +12,11 @@ import { DeepSeek, ReviewFailure } from './deepseek';
 import { ReviewSettings } from './review-settings.service';
 import type { Model } from './review.dto';
 import type { LanguageTaskDto, LanguageListDto } from './language.dto';
-import { languageOutput, languagePrompt } from './language-output';
+import {
+  languageOutput,
+  languagePrompt,
+  NumberMismatch,
+} from './language-output';
 
 export interface TaskResult {
   id: string;
@@ -32,11 +36,35 @@ export interface RecordRow extends TaskResult {
   usage: unknown;
 }
 
+interface NumberReview {
+  preview: string;
+  missing: string;
+  extra: string;
+}
+
 @Injectable()
 export class LanguageService {
   private readonly logger = new Logger(LanguageService.name);
   private readonly pending = new Set<Promise<unknown>>();
   private draining = false;
+  // Failed drafts are only for immediate review. Keep them out of saved results and admin history.
+  private readonly reviews = new Map<
+    string,
+    NumberReview & { failure: string }
+  >();
+
+  private rememberReview(id: string, mismatch: NumberMismatch) {
+    if (this.reviews.size >= 100) {
+      const oldest = this.reviews.keys().next().value;
+      if (oldest) this.reviews.delete(oldest);
+    }
+    this.reviews.set(id, {
+      failure: mismatch.message,
+      preview: mismatch.preview,
+      ...mismatch.difference,
+    });
+    setTimeout(() => this.reviews.delete(id), 10 * 60_000).unref();
+  }
   constructor(
     private readonly db: DataSource,
     private readonly settings: ReviewSettings,
@@ -174,6 +202,7 @@ export class LanguageService {
         throw new ReviewFailure('模型未完整返回结果，请重试');
       output = languageOutput(input, response.content);
     } catch (err) {
+      if (err instanceof NumberMismatch) this.rememberReview(id, err);
       failure =
         err instanceof ReviewFailure ? err.message : '语言处理失败，请稍后重试';
     }
@@ -198,7 +227,16 @@ export class LanguageService {
       [id, user.identityId],
     );
     if (!row) chatFail('NOT_FOUND', '记录不存在', 404);
-    return row;
+    const review = this.reviews.get(row.id);
+    const numberReview =
+      review && row.status === 'failed' && review.failure === row.failure
+        ? {
+            preview: review.preview,
+            missing: review.missing,
+            extra: review.extra,
+          }
+        : null;
+    return { ...row, numberReview };
   }
 
   async list(q: LanguageListDto, user: AuthenticatedUser) {
