@@ -85,7 +85,7 @@ export class ConversationAssistant {
     try {
       result = await this.provider.complete(
         this.settings.key(s),
-        suggest ? 'deepseek-flash' : s.model,
+        s.model,
         suggest ? suggestionPrompt : translationPrompt,
         input,
         feature,
@@ -168,7 +168,11 @@ export class ConversationAssistant {
         user.identityId,
         draft
           ? undefined
-          : createHash('sha256').update(id).update(input).digest('hex'),
+          : createHash('sha256')
+              .update(id)
+              .update(s.model)
+              .update(input)
+              .digest('hex'),
       );
       if (attempt.preview) return attempt.preview;
       const output = await this.generate(

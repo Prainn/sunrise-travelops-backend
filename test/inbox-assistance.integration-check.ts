@@ -264,12 +264,12 @@ async function main() {
   let calls = 0;
   provider.complete = async (_key, model, _system, input, mode) => {
     calls++;
+    assert.equal(model, config.model);
     let emptyDraft = false;
     if (mode === 'translation') {
-      assert.equal(model, 'deepseek-v4-pro');
       assert.match(input, /^Hello [67]$/);
     } else {
-      assert.equal(model, 'deepseek-flash');
+      assert.equal(mode, 'suggestion');
       const payload = JSON.parse(input) as {
         messages: { text: string }[];
         draft: string;
@@ -349,7 +349,7 @@ async function main() {
     summary.list.map((x) => x.totalTokens),
     [0, 0, 2200, 1100],
   );
-  assert.equal(summary.total.estimatedCost, '0.01');
+  assert.equal(summary.total.estimatedCost, '0.02');
   assert.equal(summary.total.totalTokens, 3300);
   assert.equal(
     (await h.call<typeof summary>(manager, 'GET', cost + '?to=2000-01-01'))
@@ -393,6 +393,12 @@ async function main() {
     ),
     /check constraint/,
   );
+  // A model change must bypass the previous empty-draft preview, even on failure.
+  await h.call(admin, 'PUT', settings, {
+    ...config,
+    version: updated.version,
+    model: 'deepseek-flash',
+  });
   // Simulate a provider outage. Failed calls consume the same quota as successes.
   await h.db.query(
     'UPDATE whatsapp_contacts SET last_inbound_at=now() WHERE id=$1',
@@ -407,7 +413,9 @@ async function main() {
     release = resolve;
   });
   let failedCalls = 0;
-  provider.complete = async () => {
+  const attemptedModels = new Set<string>();
+  provider.complete = async (_key, model) => {
+    attemptedModels.add(model);
     failedCalls++;
     start();
     await released;
@@ -430,8 +438,10 @@ async function main() {
     release();
     await first;
   }
-  // One empty draft already succeeded. Five different contexts exhaust the empty quota.
-  for (let i = 1; i <= 6; i++) {
+  await predict('', 502);
+  assert.deepEqual([...attemptedModels], ['deepseek-flash']);
+  // One empty draft per model counted. Four more contexts exhaust the empty quota.
+  for (let i = 2; i <= 6; i++) {
     await h.db.query('UPDATE whatsapp_messages SET text=$1 WHERE id=$2', [
       'New request ' + i,
       ids[20].id,
