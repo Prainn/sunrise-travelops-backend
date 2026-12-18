@@ -206,13 +206,13 @@ export class LanguageService {
       const review = await this.provider.complete(
         key,
         model,
-        numberReviewPrompt,
+        numberReviewPrompt(input.mode, draft.sourceLanguage),
         JSON.stringify({ source: input.input, result: draft.result }),
         'language-review',
       );
       usage = languageUsage(usage, review.usage);
       if (review.finishReason !== 'stop')
-        throw new ReviewFailure('数字复核未完成，请重新生成');
+        throw new ReviewFailure('数字和单位复核未完成，请重新生成');
       checkNumberReview(draft.result, review.content);
       output = draft;
     } catch (err) {

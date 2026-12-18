@@ -1,4 +1,9 @@
 import type { EntityManager } from 'typeorm';
+import {
+  indexSignedMail,
+  signatureLogo,
+  type SignedMail,
+} from './mail-reading';
 import { mailFail } from './mail.types';
 
 // The caller holds the thread lock. Keep synchronization IDs and business links intact.
@@ -27,13 +32,53 @@ export async function deleteLocalMail(
     );
     return { threadId, empty: false };
   }
-  const [updated] = await manager.query<[{ id: string }[], number]>(
+  const [updated] = await manager.query<[{ signed: boolean }[], number]>(
     `UPDATE mail_messages SET deleted_at=now(),is_read=true,version=version+1
-       WHERE thread_id=$1 AND id=$2 AND deleted_at IS NULL AND state IN ('received','sent') RETURNING id`,
+       WHERE thread_id=$1 AND id=$2 AND deleted_at IS NULL AND state IN ('received','sent')
+       RETURNING state='sent' AND signature IS NOT NULL AS signed`,
     [threadId, messageId],
   );
   if (!updated.length) mailFail('NOT_FOUND', '已收发邮件不存在', 404);
-  // Match the same two representations as the reader, including an outgoing signature.
+  // Include competing sends within two minutes so an ambiguous quote stays visible.
+  if (updated[0].signed) {
+    const sent = await manager.query<(SignedMail & { id: string })[]>(
+      `SELECT s.id,s.state,s.sender,s.signature,s.body,s.authored_body AS "authoredBody",s.internet_id AS "internetId",
+         to_char(s.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS "occurredMinute",
+         coalesce((SELECT jsonb_agg(jsonb_build_object('fileName',file_name))
+           FROM mail_attachments WHERE message_id=s.id AND removed_at IS NULL),'[]') AS attachments
+       FROM mail_messages s JOIN mail_messages target ON target.id=$2 AND target.thread_id=s.thread_id
+       WHERE s.thread_id=$1 AND s.state='sent' AND (s.id=$2 OR s.deleted_at IS NULL)
+         AND abs(extract(epoch FROM s.occurred_at-target.occurred_at)) < 180`,
+      [threadId, messageId],
+    );
+    const findSigned = indexSignedMail(sent);
+    const quotes = await manager.query<
+      {
+        sender: string;
+        sentAt: string;
+        body: string;
+        refs: string[];
+        fingerprint: Buffer;
+      }[]
+    >(
+      `SELECT q.sender,q.sent_at_text AS "sentAt",q.body,m.refs,
+          mail_quote_fingerprint(q.sender,q.sent_at_text,q.body) AS fingerprint
+        FROM mail_visible_quotes q JOIN mail_messages m ON m.id=q.message_id
+        WHERE m.thread_id=$1 AND m.state IN ('received','sent') AND strpos(q.body,$2)>0`,
+      [threadId, signatureLogo],
+    );
+    const hidden = quotes
+      .filter((q) => {
+        const index = findSigned(q, q.refs);
+        return index !== undefined && sent[index].id === messageId;
+      })
+      .map((q) => q.fingerprint);
+    if (hidden.length)
+      await manager.query(
+        'INSERT INTO mail_hidden_quotes(thread_id,fingerprint) SELECT $1,unnest($2::bytea[]) ON CONFLICT DO NOTHING',
+        [threadId, hidden],
+      );
+  }
   await manager.query(
     `INSERT INTO mail_hidden_quotes(thread_id,fingerprint)
        SELECT m.thread_id,mail_quote_fingerprint(m.sender->>'email',

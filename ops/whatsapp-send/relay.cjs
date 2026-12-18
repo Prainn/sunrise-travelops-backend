@@ -51,7 +51,8 @@ function validateSend(value, mediaOrigin, environment) {
           (description !== undefined && (typeof description !== 'string' || !description.trim() ||
            Array.from(description).length > 160 || description.split('\n').length > 3))) return false;
       const id = link.split('/').at(-2);
-      if (!/^[a-f0-9-]{36}$/.test(id) || link !== mediaOrigin + '/' + environment + '/upload/' + id + '/original.jpg') return false;
+      const base = mediaOrigin + '/' + environment + '/upload/' + id + '/original.';
+      if (!/^[a-f0-9-]{36}$/.test(id) || (link !== base + 'jpg' && link !== base + 'png')) return false;
       expected.action.cards.push({
         card_index:index, type:'button', header:{type:'image',image:{link}},
         ...(description ? {body:{text:description}} : {}),

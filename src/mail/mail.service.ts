@@ -32,9 +32,14 @@ import {
   MailBlacklistQuery,
   MailCustomerNotesDto,
   MailListQuery,
+  MailBodyQuery,
   SetMailArchiveDto,
 } from './mail.dto';
-import { orderMailReadingHistory, StoredReadingMessage } from './mail-reading';
+import {
+  orderMailReadingHistory,
+  visibleReplyContent,
+  StoredReadingMessage,
+} from './mail-reading';
 import { AliMailProvider } from './alimail.provider';
 import { MailRuntime } from './mail-runtime.service';
 import { canPreviewMailImage, renderMailImage } from './mail-image-preview';
@@ -51,15 +56,17 @@ const columns = `t.id,t.mailbox,t.subject,t.customer_email AS "customerEmail",co
  t.owner_id AS "ownerId",u.nickname AS "ownerName",t.inquiry_id AS "inquiryId",(SELECT s.id FROM mail_messages s WHERE s.id=t.source_message_id AND s.deleted_at IS NULL) AS "sourceMessageId",
  t.archived,t.assignment_locked AS "assignmentLocked",t.version,(SELECT count(*)::int FROM mail_messages m WHERE m.thread_id=t.id AND m.direction='inbound' AND m.deleted_at IS NULL AND NOT m.is_read) AS "unreadCount"`;
 const threadFrom = 'FROM mail_threads t LEFT JOIN users u ON u.id=t.owner_id';
-export const messageColumns = `m.id,m.thread_id AS "threadId",m.direction,m.state,m.subject,m.sender,m.recipients,m.cc,m.reply_to AS "replyTo",
- CASE WHEN m.authored_body IS NOT NULL AND EXISTS(
+const readableBody = `CASE WHEN m.authored_body IS NOT NULL AND EXISTS(
    SELECT 1 FROM mail_message_quotes q JOIN mail_hidden_quotes h ON h.thread_id=m.thread_id
      AND h.fingerprint=mail_quote_fingerprint(q.sender,q.sent_at_text,q.body) WHERE q.message_id=m.id)
-      AND m.state IN ('received','sent') THEN m.authored_body ELSE m.body END AS body,m.occurred_at AS "occurredAt",
+      AND m.state IN ('received','sent') THEN m.authored_body ELSE m.body END`;
+const messageFields = `m.id,m.thread_id AS "threadId",m.direction,m.state,m.subject,m.sender,m.recipients,m.cc,m.reply_to AS "replyTo",
+ m.occurred_at AS "occurredAt",
  CASE WHEN m.state IN ('draft','failed') THEN m.reply_content END AS "replyContent",
  m.actor_id AS "actorId",m.original_id AS "originalId",m.signature,m.version,m.is_read AS "isRead",m.internet_id AS "internetId",m.refs,
  coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'fileName',a.file_name,'sizeBytes',a.size_bytes,'available',a.object_key IS NOT NULL) ORDER BY a.file_name,a.id)
  FROM mail_attachments a WHERE a.message_id=m.id AND a.removed_at IS NULL),'[]') AS attachments`;
+export const messageColumns = `${messageFields}, ${readableBody} AS body`;
 
 export function mailVersion(actual: number, expected: number) {
   if (actual !== expected)
@@ -78,7 +85,9 @@ export class MailService {
   private scope(user: AuthenticatedUser, params: unknown[]) {
     requireMail(user, 'mail:thread:list');
     const owner = '$' + params.push(user.id);
-    const visible = `t.has_inbound AND EXISTS(SELECT 1 FROM mail_messages visible WHERE visible.thread_id=t.id
+    // Keep unrelated Sent-folder imports hidden until an inbound message arrives.
+    const visible = `EXISTS(SELECT 1 FROM mail_messages visible WHERE visible.thread_id=t.id
+      AND (t.has_inbound OR visible.actor_id IS NOT NULL)
       AND visible.deleted_at IS NULL AND (visible.state IN ('sent','received') OR visible.actor_id=${owner}))`;
     if (mailManager(user)) return visible;
     // Explicit customer history follows the WhatsApp rule only once the older inquiry has formed a tour.
@@ -115,7 +124,28 @@ export class MailService {
     if (t.ownerId !== user.id && !mailManager(user))
       mailFail('AUTH_FORBIDDEN', '历史邮件会话只读', 403);
   }
+  private async sendOptions(user: AuthenticatedUser, m: EntityManager) {
+    const { outboundEnabled, outboundAvailable } = await this.runtime.state(m);
+    const [{ name }] = await m.query<{ name: string | null }[]>(
+      'SELECT trim(english_name) AS name FROM users WHERE id=$1',
+      [user.id],
+    );
+    return {
+      signature: name ? signatureCard(name) : null,
+      sendBlockedReason: !outboundAvailable
+        ? 'not_configured'
+        : outboundEnabled
+          ? null
+          : 'send_paused',
+    };
+  }
   async mailboxes(user: AuthenticatedUser) {
+    return {
+      ...(await this.mailboxAccess(user)),
+      ...(await this.sendOptions(user, this.db.manager)),
+    };
+  }
+  async mailboxAccess(user: AuthenticatedUser) {
     requireMail(user, 'mail:thread:list');
     const canSwitch = mailManager(user);
     if (!this.provider.enabled) return { mailboxes: [], canSwitch };
@@ -281,6 +311,20 @@ export class MailService {
     if (!msg) mailFail('NOT_FOUND', '所选来信不在此会话中', 404);
     return msg;
   }
+  private async businessThread(
+    id: string,
+    user: AuthenticatedUser,
+    m = this.db.manager,
+    lock = false,
+  ) {
+    const thread = await this.thread(id, user, m, lock);
+    const [delivered] = await m.query<{ id: string }[]>(
+      "SELECT id FROM mail_messages WHERE thread_id=$1 AND deleted_at IS NULL AND state IN ('received','sent') LIMIT 1",
+      [id],
+    );
+    if (!delivered) mailFail('CONFLICT', '草稿不能分配或关联业务', 409);
+    return thread;
+  }
   async businessCandidates(
     id: string,
     q: BusinessCandidateQuery,
@@ -288,7 +332,7 @@ export class MailService {
   ) {
     return businessCandidates(
       'mail',
-      await this.thread(id, user),
+      await this.businessThread(id, user),
       q,
       user,
       this.db.manager,
@@ -302,7 +346,7 @@ export class MailService {
     return linkBusiness(
       this.db,
       'mail',
-      (m, lock) => this.thread(id, user, m, lock),
+      (m, lock) => this.businessThread(id, user, m, lock),
       input,
       user,
     );
@@ -324,10 +368,12 @@ export class MailService {
     return this.db.transaction(async (m) => {
       const t = await this.thread(id, user, m);
       const canWrite = t.ownerId === user.id || mailManager(user);
-      const { outboundEnabled, outboundAvailable } =
-        await this.runtime.state(m);
       const messages = await m.query<StoredReadingMessage[]>(
-        `SELECT ${messageColumns}, CASE WHEN m.state='sent' THEN m.reply_content END AS "sentContent",
+        `SELECT ${messageFields},
+          CASE WHEN m.state IN ('received','sent') THEN coalesce(m.authored_body,m.body) ELSE m.body END AS body,
+          CASE WHEN m.state IN ('received','sent') AND m.authored_body IS NOT NULL
+               THEN m.authored_body <> (${readableBody}) ELSE false END AS "hasOriginal",
+          CASE WHEN m.state='sent' THEN m.reply_content END AS "sentContent",
           CASE WHEN m.state IN ('received','sent') THEN m.authored_body END AS "authoredBody",
           to_char(m.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS "occurredMinute",
           coalesce((SELECT jsonb_agg(jsonb_build_object('sourceMessageId',q.message_id,'position',q.position,
@@ -337,11 +383,12 @@ export class MailService {
        ORDER BY m.occurred_at,m.id`,
         [id, user.id],
       );
-      const assignmentBlockedReason = await this.assignmentBlockedReason(
-        t,
-        user,
-        m,
+      const delivered = messages.some((msg) =>
+        ['sent', 'received'].includes(msg.state),
       );
+      const assignmentBlockedReason = delivered
+        ? await this.assignmentBlockedReason(t, user, m)
+        : 'permission';
       const assignments = mailManager(user)
         ? await m.query<
             {
@@ -357,10 +404,6 @@ export class MailService {
             [id],
           )
         : [];
-      const [{ englishName }] = await m.query<{ englishName: string }[]>(
-        'SELECT english_name AS "englishName" FROM users WHERE id=$1',
-        [user.id],
-      );
       const [ledger] =
         t.inquiryId && user.permissions.includes('ledger:direct:list')
           ? await m.query<{ id: string; orderNo: string }[]>(
@@ -373,7 +416,9 @@ export class MailService {
         messages: orderMailReadingHistory(messages),
         assignments,
         ledger: ledger ?? null,
-        ...linkActions('mail', t, user, !!ledger),
+        ...(delivered
+          ? linkActions('mail', t, user, !!ledger)
+          : { canLinkInquiry: false, canLinkLedger: false }),
         canArchive: canWrite && user.permissions.includes('mail:thread:update'),
         canUpdateCustomer:
           canWrite && user.permissions.includes('mail:thread:update'),
@@ -381,25 +426,55 @@ export class MailService {
           !!t.inquiryId &&
           !ledger &&
           (await canCreateLinkedWebsiteLedger(m, user, t.ownerId)),
-        signature: englishName?.trim()
-          ? signatureCard(englishName.trim())
-          : null,
+        ...(await this.sendOptions(user, m)),
         canReply: canWrite && user.permissions.includes('mail:message:send'),
-        sendBlockedReason: !outboundAvailable
-          ? 'not_configured'
-          : outboundEnabled
-            ? null
-            : 'send_paused',
         canDeleteMessage:
           canWrite && user.permissions.includes('mail:message:delete'),
         canAssign: assignmentBlockedReason === null,
         assignmentBlockedReason,
         canCreateInquiry:
+          messages.some((msg) => msg.state === 'received') &&
           canWrite &&
           !!t.ownerId &&
           !t.inquiryId &&
           user.permissions.includes('mail:inquiry:create') &&
           user.permissions.includes('website:inquiry:create'),
+      };
+    });
+  }
+  async messageBody(
+    id: string,
+    source: string,
+    query: MailBodyQuery,
+    user: AuthenticatedUser,
+  ) {
+    const { part, quotePosition } = query;
+    if ((part === 'quote') !== (quotePosition !== undefined))
+      mailFail('VALIDATION_ERROR', '请核对历史引用位置', 400);
+    return this.db.transaction('REPEATABLE READ', async (manager) => {
+      await this.thread(id, user, manager);
+      const visible = `m.thread_id=$1 AND m.id=$2 AND m.deleted_at IS NULL AND m.state IN ('received','sent')`;
+      if (part === 'quote') {
+        const [quote] = await manager.query<{ body: string }[]>(
+          `SELECT q.body FROM mail_messages m JOIN mail_visible_quotes q ON q.message_id=m.id
+           WHERE ${visible} AND q.position=$3`,
+          [id, source, quotePosition],
+        );
+        if (!quote) mailFail('NOT_FOUND', '引用邮件不存在', 404);
+        return { body: quote.body, replyContent: null };
+      }
+      const [row] = await manager.query<
+        Pick<StoredReadingMessage, 'body' | 'authoredBody' | 'replyContent'>[]
+      >(
+        `SELECT ${part === 'original' ? readableBody : 'coalesce(m.authored_body,m.body)'} AS body,
+           m.authored_body AS "authoredBody", CASE WHEN m.state='sent' AND $3 THEN m.reply_content END AS "replyContent"
+         FROM mail_messages m WHERE ${visible}`,
+        [id, source, part === 'current'],
+      );
+      if (!row) mailFail('NOT_FOUND', '邮件不存在或不可访问', 404);
+      return {
+        body: row.body,
+        replyContent: visibleReplyContent(row.replyContent, row.authoredBody),
       };
     });
   }
@@ -454,7 +529,7 @@ export class MailService {
             [initial.inquiryId],
           )
         : [];
-      const t = await this.thread(id, user, m, true);
+      const t = await this.businessThread(id, user, m, true);
       mailVersion(t.version, input.version);
       if (t.inquiryId !== initial.inquiryId)
         mailFail('CONFLICT', '会话关联已更新，请重试', 409);

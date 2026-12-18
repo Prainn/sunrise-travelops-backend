@@ -81,6 +81,7 @@ export async function prepareImage(
   const type = types[meta.format ?? ''];
   if (
     !type ||
+    (vehicle && meta.format !== 'jpeg' && meta.format !== 'png') ||
     !meta.width ||
     !meta.height ||
     meta.width > 12000 ||
@@ -104,26 +105,24 @@ export async function prepareImage(
       throw new Error('MEDIA_TYPE_INVALID');
     });
   if (vehicle) {
-    const original = await image
-      .clone()
-      .rotate()
-      .resize({
-        width: 2000,
-        height: 2000,
-        fit: 'inside',
-        withoutEnlargement: true,
-      })
-      .flatten({ background: '#fff' })
-      .jpeg({ quality: 90 })
-      .toBuffer({ resolveWithObject: true });
+    const resized = image.clone().rotate().resize({
+      width: 2000,
+      height: 2000,
+      fit: 'inside',
+      withoutEnlargement: true,
+    });
+    const original = await (
+      meta.format === 'png'
+        ? resized.png({ compressionLevel: 9 })
+        : resized.jpeg({ quality: 90 })
+    ).toBuffer({ resolveWithObject: true });
     if (original.data.length > MAX_IMAGE_BYTES)
       throw new Error('MEDIA_TOO_LARGE');
     return {
       original: original.data,
       thumbnail,
       send: null,
-      mime: 'image/jpeg',
-      ext: 'jpg',
+      ...type,
       width: original.info.width,
       height: original.info.height,
     };

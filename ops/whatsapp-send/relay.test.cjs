@@ -119,6 +119,14 @@ test('vehicle carousel restricts photos, descriptions and buttons', () => {
   }));
   const message={recipient:'ZZ.synthetic',text:'宇通38座',taskId:randomUUID(),carousel:{type:'carousel',body:{text:'宇通38座'},action:{cards}}};
   assert(validateSend(message,origin,'dev'));
+  const photo = cards[0].header.image;
+  const prefix = photo.link.slice(0, -3);
+  for (const invalid of ['webp', 'gif', 'png?redirect=x', 'png/other']) {
+    photo.link = prefix + invalid;
+    assert(!validateSend(message,origin,'dev'));
+  }
+  photo.link = prefix + 'png';
+  assert(validateSend(message,origin,'dev'));
   assert(!validateSend(message,origin,'prod'));
   assert(!validateSend(message,'https://example.com','dev'));
   assert(!validateSend({...message,document:{}},origin,'dev'));

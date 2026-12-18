@@ -3,6 +3,7 @@ import {
   languageOutput,
   languagePrompt,
   NumberMismatch,
+  numberReviewPrompt,
 } from './language-output';
 import type { LanguageTaskDto } from './language.dto';
 
@@ -110,8 +111,31 @@ describe('商务邮件润色', () => {
   });
 });
 
+describe('语言助手单位与金额格式', () => {
+  it.each(['translate', 'polish', 'email'] as const)(
+    '%s 生成和英文复核共用同一格式',
+    (mode) => {
+      const generate = languagePrompt({ ...task, mode });
+      const review = numberReviewPrompt(mode, 'zh');
+      for (const prompt of [generate, review]) {
+        expect(prompt).toContain('RMB 1,035');
+        expect(prompt).toContain('RMB 88');
+        expect(prompt).toContain('RMB 1,013.50');
+        expect(prompt).toContain('RMB 600–RMB 1,400');
+        expect(prompt).toContain('不把美元、港元');
+        expect(prompt).not.toContain('数字优先使用原文写法');
+      }
+      expect(review).toContain('本次目标语言是英语');
+      expect(review).toContain('unitsCorrect');
+      expect(numberReviewPrompt(mode, 'en')).toContain(
+        mode === 'translate' ? '本次目标语言是简体中文' : '本次目标语言是英语',
+      );
+    },
+  );
+});
+
 describe('DeepSeek 数字复核', () => {
-  const pass = { consistent: true, missing: [], extra: [] };
+  const pass = { consistent: true, unitsCorrect: true, missing: [], extra: [] };
   const draft = 'As a photographer, you may pay less.';
 
   it('仅明确通过时接受原稿', () => {
@@ -123,7 +147,11 @@ describe('DeepSeek 数字复核', () => {
     { missing: [], extra: ['120'] },
     { missing: ['2人', '3晚'], extra: ['3人', '2晚'] },
   ])('差异仅用于失败预览 %j', (difference) => {
-    const content = JSON.stringify({ consistent: false, ...difference });
+    const content = JSON.stringify({
+      ...pass,
+      consistent: false,
+      ...difference,
+    });
     expect(() => checkNumberReview(draft, content)).toThrow(
       new NumberMismatch(draft, {
         missing: difference.missing.join('、'),
@@ -132,10 +160,28 @@ describe('DeepSeek 数字复核', () => {
     );
   });
 
+  it.each(['1035元 → RMB 1,035', 'RMB 1035 → RMB 1,035', '2晚 → 2 nights'])(
+    '数值一致但单位或格式未通过时保留差异 %s',
+    (item) => {
+      const content = JSON.stringify({
+        ...pass,
+        unitsCorrect: false,
+        extra: [item],
+      });
+      expect(() => checkNumberReview(draft, content)).toThrow(
+        new NumberMismatch(draft, { missing: '', extra: item }),
+      );
+    },
+  );
+
   it.each([
     undefined,
     'bad JSON',
     '{}',
+    JSON.stringify({ consistent: true, missing: [], extra: [] }),
+    JSON.stringify({ ...pass, unitsCorrect: null }),
+    JSON.stringify({ ...pass, unitsCorrect: 'true' }),
+    JSON.stringify({ ...pass, unitsCorrect: false }),
     JSON.stringify({ ...pass, consistent: null }),
     JSON.stringify({ ...pass, consistent: false }),
     JSON.stringify({ ...pass, extra: ['3'] }),
@@ -150,7 +196,7 @@ describe('DeepSeek 数字复核', () => {
     ].map((extra) => JSON.stringify({ ...pass, consistent: false, extra })),
   ])('异常或矛盾的复核响应不能放行 %s', (content) => {
     expect(() => checkNumberReview(draft, content)).toThrow(
-      '数字复核未返回明确结果',
+      '数字和单位复核未返回明确结果',
     );
   });
 });

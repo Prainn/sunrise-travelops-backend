@@ -59,7 +59,7 @@ export interface OutgoingMail {
   replyContent?: import('./mail-format').ReplyTextRun[] | null;
   mailbox: string;
   id: string;
-  parent: string;
+  parent: string | null;
   references: string[];
   subject: string;
   name: string;
@@ -268,9 +268,14 @@ export class AliMailProvider {
       input.replyContent,
     );
     const internetId = input.id + '@lynxtour.cn';
-    const references = [...new Set([...input.references, input.parent])]
-      .map((x) => '<' + x + '>')
-      .join(' ');
+    const replyHeaders = input.parent
+      ? {
+          'In-Reply-To': '<' + input.parent + '>',
+          References: [...new Set([...input.references, input.parent])]
+            .map((x) => '<' + x + '>')
+            .join(' '),
+        }
+      : {};
     const data = await this.json<{ message: { id: string } }>(
       mailboxPath(input.mailbox) + '/messages',
       'POST',
@@ -284,8 +289,7 @@ export class AliMailProvider {
           internetMessageHeaders: {
             // AliMail adds the angle brackets when serializing this header to MIME.
             'Message-ID': internetId,
-            'In-Reply-To': '<' + input.parent + '>',
-            References: references,
+            ...replyHeaders,
             'X-TravelOps-Reply': input.id,
           },
         },

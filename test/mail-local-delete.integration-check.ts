@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { IsolationHarness } from './business-isolation.harness';
 import { MailSync } from '../src/mail/mail.sync';
+import { mailSignature } from '../src/mail/mail-signature';
 import { MAILBOX } from '../src/mail/mail.types';
 import type { RemoteMail } from '../src/mail/alimail.provider';
 
@@ -46,7 +47,10 @@ async function main() {
     h.call<{
       version: number;
       canDeleteMessage: boolean;
-      messages: { id: string; quotedHistory: unknown[] }[];
+      messages: {
+        id: string;
+        quotedHistory: { position: number; body: string }[];
+      }[];
     }>(mango, 'GET', path);
   const setPath = (identity: string) => '/system/identity-access/' + identity;
   assert.equal((await get()).canDeleteMessage, true);
@@ -122,10 +126,32 @@ async function main() {
     VALUES($1,2,'test@example.test','2026-12-01 08:10','First body')`,
     [next.id],
   );
+  await h.db.query(
+    "UPDATE mail_messages SET body='Second body with history',authored_body='Second body' WHERE id=$1",
+    [next.id],
+  );
+  const originalUrl = endpoint(next.id) + '/body?part=original';
+  assert.equal(
+    (await h.call<{ body: string }>(mango, 'GET', originalUrl)).body,
+    'Second body with history',
+  );
   await h.call(enabledHou, 'DELETE', endpoint(next.id), {
     version: 1,
     quotePosition: 1,
   });
+  for (const id of [message, next.id])
+    await h.call(
+      mango,
+      'GET',
+      endpoint(id) + '/body?part=quote&quotePosition=1',
+      undefined,
+      404,
+      'NOT_FOUND',
+    );
+  assert.equal(
+    (await h.call<{ body: string }>(mango, 'GET', originalUrl)).body,
+    'Second body',
+  );
   const afterQuote = await get();
   assert.equal(afterQuote.messages.length, 2);
   assert(afterQuote.messages.every((m) => m.quotedHistory.length === 0));
@@ -148,6 +174,14 @@ async function main() {
     mango,
     'GET',
     path + '/attachments/' + attachment.id + '/download',
+    undefined,
+    404,
+    'NOT_FOUND',
+  );
+  await h.call(
+    mango,
+    'GET',
+    endpoint(message) + '/body?part=original',
     undefined,
     404,
     'NOT_FOUND',
@@ -192,15 +226,42 @@ async function main() {
     undefined,
     201,
   );
+  const signature = mailSignature('Alex');
   const [sent] = await h.db.query<{ id: string }[]>(
-    `INSERT INTO mail_messages(thread_id,direction,state,subject,sender,occurred_at)
-     VALUES ($1,'outbound','sent','Sent','{"email":"example@example.test"}',now()) RETURNING id`,
-    [thread],
+    `INSERT INTO mail_messages(thread_id,direction,state,subject,sender,body,signature,occurred_at)
+     VALUES ($1,'outbound','sent','Sent','{"email":"example@example.test"}','Confirmed',$2,'2026-12-01 08:15+08') RETURNING id`,
+    [thread, signature],
+  );
+  await h.db.query(
+    `INSERT INTO mail_attachments(message_id,file_name,size_bytes) VALUES ($1,'trip.pdf',5)`,
+    [sent.id],
+  );
+  const quoted =
+    'Confirmed\n<lynxtour-signature.png>\n' + signature + '\n<trip.pdf>';
+  await h.db.query(
+    `INSERT INTO mail_message_quotes(message_id,position,sender,sent_at_text,body)
+     VALUES ($1,1,'example@example.test','2026-12-01 08:15',$2),
+            ($1,2,'example@example.test','2026-12-01 08:15',$3)`,
+    [inboundId, quoted, 'Changed dates\n' + quoted],
+  );
+  const visibleQuotes = (await get()).messages.flatMap((m) => m.quotedHistory);
+  assert.equal(visibleQuotes.length, 1);
+  assert.equal(visibleQuotes[0].position, 2);
+  assert.equal(
+    (
+      await h.call<{ body: string }>(
+        mango,
+        'GET',
+        endpoint(inboundId) + '/body?part=quote&quotePosition=2',
+      )
+    ).body,
+    'Changed dates\n' + quoted,
   );
   await h.call(mango, 'DELETE', endpoint(sent.id), {
     version: reopened.version,
   });
   const afterSent = await get();
+  assert.deepEqual(afterSent.messages[0].quotedHistory, visibleQuotes);
   assert.deepEqual(
     afterSent.messages.map((m) => m.id),
     [inboundId],

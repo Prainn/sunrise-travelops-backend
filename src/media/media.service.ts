@@ -405,10 +405,12 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
         chatFail(
           'VALIDATION_ERROR',
           error.message === 'MEDIA_TOO_LARGE'
-            ? management
+            ? management && !vehicle
               ? `单张图片不能超过 ${MAX_MANAGEMENT_IMAGE_BYTES / (1024 * 1024)} MiB`
               : '单张图片不能超过5MB'
-            : '仅支持有效的JPEG、PNG、WebP、GIF图片',
+            : vehicle
+              ? '车型图片仅支持 JPEG 和 PNG 格式'
+              : '仅支持有效的JPEG、PNG、WebP、GIF图片',
           400,
         );
       chatFail('CONFLICT', '图片处理或上传失败，请稍后重试', 409);

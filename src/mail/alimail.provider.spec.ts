@@ -117,7 +117,7 @@ describe('AliMail mailbox contract', () => {
       ),
     ).toHaveLength(1);
   });
-  it('sends one original reply with a signed plain and HTML body plus a binary attachment', async () => {
+  it.each([true, false])('signed attachment mail, reply %s', async (reply) => {
     const payloads: Record<string, unknown>[] = [];
     const uploads: Buffer[] = [];
     const http = jest
@@ -152,8 +152,8 @@ describe('AliMail mailbox contract', () => {
     const remote = await provider.createReply({
       mailbox: 'groups@example.test',
       id: 'reply-1',
-      parent: 'parent@example.test',
-      references: ['root@example.test'],
+      parent: reply ? 'parent@example.test' : null,
+      references: reply ? ['root@example.test'] : [],
       subject: 'Re: Trip',
       name: 'Taylor',
       to: [{ email: 'customer@example.test' }],
@@ -185,8 +185,7 @@ describe('AliMail mailbox contract', () => {
         from: { email: 'groups@example.test' },
         internetMessageHeaders: {
           'Message-ID': 'reply-1@lynxtour.cn',
-          'In-Reply-To': '<parent@example.test>',
-          References: '<root@example.test> <parent@example.test>',
+          'X-TravelOps-Reply': 'reply-1',
         },
         body: {
           bodyText:
@@ -194,7 +193,19 @@ describe('AliMail mailbox contract', () => {
         },
       },
     });
-    const message = payloads[0].message as { body: { bodyHtml: string } };
+    const message = payloads[0].message as {
+      body: { bodyHtml: string };
+      internetMessageHeaders: Record<string, string>;
+    };
+    if (reply) {
+      expect(message.internetMessageHeaders).toMatchObject({
+        'In-Reply-To': '<parent@example.test>',
+        References: '<root@example.test> <parent@example.test>',
+      });
+    } else {
+      expect(message.internetMessageHeaders).not.toHaveProperty('In-Reply-To');
+      expect(message.internetMessageHeaders).not.toHaveProperty('References');
+    }
     expect(message.body.bodyHtml).toContain(
       '<span style="color:#223344;background-color:#ffff00"><s><u><em><strong>Two &lt; three</strong></em></u></s></span></td></tr></table>',
     );

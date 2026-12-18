@@ -268,7 +268,7 @@ export class VehicleGalleryController {
   @Get(':id/photos/:assetId')
   @Permissions('website:config:list')
   @Header('Cache-Control', 'private, no-store')
-  @ApiProduces('image/jpeg')
+  @ApiProduces('image/jpeg', 'image/png')
   async photo(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('assetId', ParseUUIDPipe) assetId: string,
@@ -290,7 +290,9 @@ export class VehicleGalleryController {
         signal: AbortSignal.timeout(15000),
       });
       const bytes = await readImageBytes(response);
-      return new StreamableFile(bytes, { type: 'image/jpeg' });
+      return new StreamableFile(bytes, {
+        type: photo.originalUrl.endsWith('.png') ? 'image/png' : 'image/jpeg',
+      });
     } catch {
       chatFail('CONFLICT', '读取车型图片失败，请重试', 409);
     }

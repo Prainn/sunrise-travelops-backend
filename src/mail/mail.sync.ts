@@ -232,10 +232,11 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
     if (!inbound && mail.sender.email.toLowerCase() === MAILBOX) {
       // A sent parent can acquire its final Message-ID after this reply was sent.
       const [local] = await m.query<{ id: string; threadId: string }[]>(
-        `SELECT d.id,d.thread_id AS "threadId" FROM mail_messages d JOIN mail_messages original ON original.id=d.original_id
+        `SELECT d.id,d.thread_id AS "threadId" FROM mail_messages d LEFT JOIN mail_messages original ON original.id=d.original_id
          JOIN mail_threads t ON t.id=d.thread_id
          WHERE t.mailbox=$5 AND d.actor_id IS NOT NULL AND d.state IN ('sending','unknown','sent')
-         AND (original.internet_id=ANY($3::text[]) OR d.refs[cardinality(d.refs)]=ANY($3::text[]))
+         AND ((d.original_id IS NULL AND cardinality($3::text[])=0)
+              OR original.internet_id=ANY($3::text[]) OR d.refs[cardinality(d.refs)]=ANY($3::text[]))
          AND (d.id::text=$1 OR d.internet_id=$2 OR d.remote_draft_id=$4) FOR UPDATE OF t`,
         [
           mail.marker ?? '',

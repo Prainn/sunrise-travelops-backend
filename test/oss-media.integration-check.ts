@@ -854,14 +854,36 @@ async function main() {
     201,
   );
   assert.deepEqual(disabled.photos, []);
-  const photos = [];
-  for (let i = 0; i < 3; i++) {
+  const vehicleFile = (buffer: Buffer, mime: string, name: string) => {
     const form = new FormData();
     form.append(
       'file',
-      new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
-      'photo.png',
+      new Blob([new Uint8Array(buffer)], { type: mime }),
+      name,
     );
+    return form;
+  };
+  for (const format of ['webp', 'gif'] as const) {
+    const content = await sharp(bytes).toFormat(format).toBuffer();
+    await h.call(
+      root,
+      'POST',
+      gallery + '/photos',
+      vehicleFile(content, 'image/png', 'fake.png'),
+      400,
+      'VALIDATION_ERROR',
+    );
+  }
+  const photos = [];
+  for (let i = 0; i < 3; i++) {
+    const form =
+      i === 1
+        ? vehicleFile(
+            await sharp(bytes).jpeg().toBuffer(),
+            'image/jpeg',
+            'photo.jpeg',
+          )
+        : vehicleFile(bytes, 'image/png', 'photo.png');
     const photo = await h.call<{ assetId: string }>(
       root,
       'POST',
@@ -938,26 +960,34 @@ async function main() {
     ).list[0].version,
     savedGallery.version,
   );
-  const photoPath =
-    vehiclePath +
-    '/photos/' +
-    photos[0].assetId +
-    '?version=' +
-    savedGallery.version;
-  const jpeg = written.get('dev/upload/' + photos[0].assetId + '/original.jpg');
-  assert.ok(jpeg);
-  globalThis.fetch = (input, init) =>
-    typeof input === 'string' && input === savedGallery.photos[0].originalUrl
-      ? Promise.resolve(new Response(new Uint8Array(jpeg)))
-      : originalFetch(input, init);
-  try {
-    const result = await fetch(h.url + photoPath, {
-      headers: { authorization: 'Bearer ' + actor.token },
-    });
-    assert.equal(result.headers.get('content-type'), 'image/jpeg');
-    assert.deepEqual(Buffer.from(await result.arrayBuffer()), jpeg);
-  } finally {
-    globalThis.fetch = originalFetch;
+  const photoPath = (assetId: string) =>
+    vehiclePath + '/photos/' + assetId + '?version=' + savedGallery.version;
+  for (const [index, ext, mime] of [
+    [0, 'png', 'image/png'],
+    [1, 'jpg', 'image/jpeg'],
+  ] as const) {
+    const { assetId, originalUrl } = savedGallery.photos[index];
+    const key = 'dev/upload/' + assetId + '/original.' + ext;
+    assert.equal(originalUrl, 'https://media.example.test/' + key);
+    const stored = written.get(key);
+    assert.ok(stored);
+    assert.equal(
+      (await sharp(stored).metadata()).format,
+      ext === 'png' ? 'png' : 'jpeg',
+    );
+    globalThis.fetch = (input, init) =>
+      typeof input === 'string' && input === originalUrl
+        ? Promise.resolve(new Response(new Uint8Array(stored)))
+        : originalFetch(input, init);
+    try {
+      const result: Response = await fetch(h.url + photoPath(assetId), {
+        headers: { authorization: 'Bearer ' + actor.token },
+      });
+      assert.equal(result.headers.get('content-type'), mime);
+      assert.deepEqual(Buffer.from(await result.arrayBuffer()), stored);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   }
   const vehicleMessage = chat + '/vehicle-messages';
   const sendVehicle = {
@@ -995,7 +1025,14 @@ async function main() {
     409,
     'CONFLICT',
   );
-  await h.call(actor, 'GET', photoPath, undefined, 409, 'CONFLICT');
+  await h.call(
+    actor,
+    'GET',
+    photoPath(photos[0].assetId),
+    undefined,
+    409,
+    'CONFLICT',
+  );
   const detail = await h.call<Resource>(
     root,
     'GET',
@@ -1014,6 +1051,10 @@ async function main() {
   const carousel = attempts.at(-1)?.[8];
   assert.ok(carousel);
   assert.equal(carousel.action.cards.length, 3);
+  assert.deepEqual(
+    carousel.action.cards.map((card) => card.header.image.link),
+    savedGallery.photos.map((photo) => photo.originalUrl),
+  );
   assert.equal('body' in carousel.action.cards[0], false);
   assert.equal(carousel.action.cards[1].body?.text, 'Seats');
   const resent = await h.call<ChatMessage>(
