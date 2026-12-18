@@ -41,6 +41,7 @@ import {
   MailBodyQuery,
   MailVersionDto,
   SaveMailDraftDto,
+  SendMailDto,
   SetMailArchiveDto,
   UpdateMailRuntimeDto,
   ReadMailDto,
@@ -309,7 +310,7 @@ export class MailController {
   send(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('draft', ParseUUIDPipe) draft: string,
-    @Body() input: MailVersionDto,
+    @Body() input: SendMailDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.replies.send(id, draft, input, user);
