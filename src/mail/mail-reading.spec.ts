@@ -1,3 +1,4 @@
+import { mailSignature } from './mail-signature';
 import type { MailMessage } from './mail.types';
 import { orderMailReadingHistory, StoredReadingMessage } from './mail-reading';
 import { splitMailBody } from '../migrations/support/mail-quoted-body-v1';
@@ -191,6 +192,99 @@ describe('quoted email history', () => {
       expect(entry?.quotedHistory[0]?.sentAt).toBe(expected);
     },
   );
+
+  const signature = mailSignature('Alex');
+  const quoted = [
+    officeText,
+    '<lynxtour-signature.png>',
+    signature
+      .replace('WhatsApp:', '<lynxtour-whatsapp.png>\nWhatsApp:')
+      .replace('\nEmail:', ' · <lynxtour-email.png>\nEmail:')
+      .replace('\nWebsite:', ' · <lynxtour-website.png>\nWebsite:')
+      .replace(' · Lynxtour', '  ·  Lynxtour'),
+  ].join('\n\n\n');
+  function signedReply() {
+    const sent = message(
+      'sent',
+      'office@example.test',
+      officeText,
+      '2026-11-06 15:06',
+      'sent',
+    );
+    sent.signature = signature;
+    const reply = message(
+      'reply',
+      'guest@example.test',
+      ['Thanks', officeHeader, quoted, firstHeader, guestText].join('\n\n'),
+      '2026-11-07 10:00',
+    );
+    return { sent, reply };
+  }
+
+  it('keeps the sent card and anchors older turns without changing the source text', () => {
+    const { sent, reply } = signedReply();
+    const [original, received] = orderMailReadingHistory([sent, reply]);
+    expect(original.signatureCard?.name).toBe('Alex');
+    expect(original.quotedHistory.map((q) => q.body)).toEqual([guestText]);
+    expect(received.quotedHistory).toEqual([]);
+    expect(received.body).toContain(quoted);
+    expect(orderMailReadingHistory([reply])[0].quotedHistory).toHaveLength(2);
+  });
+
+  it('requires a matching reference for a one-minute difference and checks attachment names', () => {
+    const { sent, reply } = signedReply();
+    const quote = reply.quotedHistory[0];
+    quote.sentAt = '2026-11-06 15:07';
+    quote.body += '\n<photo.jpg>\n<trip plan.pdf>';
+    sent.attachments = ['trip plan.pdf', 'photo.jpg'].map((fileName) => ({
+      id: fileName,
+      fileName,
+      available: true,
+      sizeBytes: 5,
+    }));
+    const visible = () =>
+      orderMailReadingHistory([sent, reply])[1].quotedHistory;
+    expect(visible()).toContain(quote);
+    reply.refs = ['sent'];
+    expect(visible()).toEqual([]);
+    quote.sentAt = '2026-11-06 15:08';
+    expect(visible()).toContain(quote);
+    quote.sentAt = sent.occurredMinute;
+    quote.body += '\n<other.pdf>';
+    expect(visible()).toContain(quote);
+  });
+
+  it('leaves ambiguous matches visible when two referenced sends straddle the quoted minute', () => {
+    const { sent, reply } = signedReply();
+    const other = {
+      ...sent,
+      id: 'other',
+      internetId: 'other',
+      occurredMinute: '2026-11-06 15:08',
+    };
+    reply.refs = ['sent', 'other'];
+    const quote = reply.quotedHistory[0];
+    quote.sentAt = '2026-11-06 15:07';
+    expect(
+      orderMailReadingHistory([sent, other, reply])[2].quotedHistory,
+    ).toContain(quote);
+  });
+
+  it('preserves extra answers, different senders, changed signatures and unknown files', () => {
+    for (const changes of [
+      { body: 'New answer\n' + quoted },
+      { body: quoted.replace('Alex', 'Other') },
+      { body: quoted.replace('lynxtour-email.png', 'other.png') },
+      { body: quoted + '\nMore text' },
+      { sender: 'elsewhere@example.test' },
+    ]) {
+      const { sent, reply } = signedReply();
+      const quote = Object.assign(reply.quotedHistory[0], changes);
+      expect(orderMailReadingHistory([sent, reply])[1].quotedHistory).toContain(
+        quote,
+      );
+    }
+  });
 
   it('anchors missing quotes before a matching original and suppresses repeated history without merging similar replies', () => {
     const genuine = message(

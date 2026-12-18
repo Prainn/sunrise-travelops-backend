@@ -25,8 +25,8 @@ RUN pnpm build && \
 
 FROM node:24.24.0-alpine@sha256:f20c179292581ef2924be1cd1ccbde34a37d485fe5fa4abeca0cb703c3b20b53 AS runtime
 # Fetch the same signed Alpine branch from a mirror reachable by the ECS builder.
-RUN sed 's#https://dl-cdn.alpinelinux.org/alpine#https://mirrors.aliyun.com/alpine#g' /etc/apk/repositories > /tmp/ocr-repositories && \
-    apk --repositories-file /tmp/ocr-repositories add --no-cache tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-chi_sim && \
+RUN sed -E 's#^https://(dl-cdn\.alpinelinux\.org/alpine|cdn\.alpinelinux\.org)/#https://mirrors.aliyun.com/alpine/#' /etc/apk/repositories > /tmp/ocr-repositories && \
+    apk --repositories-file /tmp/ocr-repositories add --no-cache font-noto-cjk tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-chi_sim && \
     rm /tmp/ocr-repositories
 ENV NODE_ENV=production
 WORKDIR /app

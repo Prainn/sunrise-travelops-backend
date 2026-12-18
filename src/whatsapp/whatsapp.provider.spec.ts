@@ -1,3 +1,4 @@
+import { vehicleCarousel } from './whatsapp.vehicle';
 import Cams, {
   SendChatappMessageResponse,
   SendChatappMessageResponseBody,
@@ -124,6 +125,67 @@ describe('WhatsApp official SDK adapter', () => {
       }),
       expect.objectContaining({ autoretry: false, maxAttempts: 1 }),
     );
+  });
+  it('fills missing carousel captions with the vehicle name without changing descriptions', async () => {
+    const transport = jest
+      .spyOn(Cams.prototype, 'sendChatappMessageWithOptions')
+      .mockResolvedValue(
+        new SendChatappMessageResponse({
+          body: new SendChatappMessageResponseBody({
+            code: 'OK',
+            messageId: 'vehicle',
+          }),
+        }),
+      );
+    const payload = vehicleCarousel({
+      id: 'v',
+      name: '宇通38座',
+      version: 'v1',
+      photos: ['', 'Seats', '   ', '', ''].map((description, i) => ({
+        assetId: String(i),
+        description,
+        originalUrl: 'https://media.example.test/' + i + '.jpg',
+        thumbnailUrl: '',
+      })),
+    });
+    await provider.send(
+      account,
+      'ZZ.synthetic',
+      '宇通38座',
+      'vehicle-test',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      payload,
+    );
+    expect(transport).toHaveBeenCalledTimes(1);
+    const sent = transport.mock.calls[0][0];
+    expect(sent.messageType).toBe('interactive');
+    expect(payload.type).toBe('carousel');
+    expect(
+      payload.action.cards.map(({ type, action }) => ({ type, action })),
+    ).toEqual(
+      Array.from({ length: 5 }, (_, i) => ({
+        type: 'cta_url',
+        action: {
+          buttons: [
+            {
+              type: 'quick_reply',
+              quick_reply: { id: 'vehicle_' + i, title: 'This one' },
+            },
+          ],
+        },
+      })),
+    );
+    expect(sent.content).toEqual(JSON.stringify(payload));
+    expect(payload.action.cards.map((card) => card.body.text)).toEqual([
+      '宇通38座',
+      'Seats',
+      '宇通38座',
+      '宇通38座',
+      '宇通38座',
+    ]);
   });
   it('sends a reaction against the provider message ID, not as an emoji text message', async () => {
     const transport = jest

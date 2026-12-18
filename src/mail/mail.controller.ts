@@ -31,17 +31,21 @@ import { Permissions } from '../auth/decorators/permissions.decorator';
 import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import { AssignChatDto, CreateChatInquiryDto } from '../whatsapp/whatsapp.dto';
 import {
+  AttachVehiclePdfDto,
+  ComposeMailDto,
   DeleteLocalMailDto,
   BlockSenderDto,
   MailBlacklistQuery,
   MailCustomerNotesDto,
   MailListQuery,
+  MailBodyQuery,
   MailVersionDto,
   SaveMailDraftDto,
   SetMailArchiveDto,
   UpdateMailRuntimeDto,
   ReadMailDto,
 } from './mail.dto';
+import { mailDetailMessages } from './mail-detail';
 import { MailService } from './mail.service';
 import { MailReplies } from './mail.replies';
 import { MailRuntime } from './mail-runtime.service';
@@ -129,12 +133,25 @@ export class MailController {
     return this.mail.linkBusiness(id, input, u);
   }
   @Get('threads/:id')
+  @Header('Cache-Control', 'private, no-store')
   @Permissions('mail:thread:list')
-  detail(
+  async detail(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.mail.detail(id, user);
+    const detail = await this.mail.detail(id, user);
+    return { ...detail, messages: mailDetailMessages(detail.messages) };
+  }
+  @Get('threads/:id/messages/:source/body')
+  @Header('Cache-Control', 'private, no-store')
+  @Permissions('mail:thread:list')
+  messageBody(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('source', ParseUUIDPipe) source: string,
+    @Query() query: MailBodyQuery,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.mail.messageBody(id, source, query, user);
   }
   @Put('threads/:id/archive')
   @Permissions('mail:thread:update')
@@ -207,6 +224,14 @@ export class MailController {
   ) {
     return this.mail.createInquiry(id, source, input, user);
   }
+  @Post('drafts')
+  @Permissions('mail:thread:list', 'mail:message:send')
+  compose(
+    @Body() input: ComposeMailDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.replies.compose(input, user);
+  }
   @Post('threads/:id/messages/:source/reply')
   @Permissions('mail:message:send')
   open(
@@ -235,6 +260,16 @@ export class MailController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.replies.discard(id, draft, input, user);
+  }
+  @Post('threads/:id/drafts/:draft/vehicle-pdf')
+  @Permissions('mail:message:send', 'website:config:list')
+  attachVehicle(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('draft', ParseUUIDPipe) draft: string,
+    @Body() input: AttachVehiclePdfDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.replies.attachVehicle(id, draft, input, user);
   }
   @Post('threads/:id/drafts/:draft/attachments')
   @Permissions('mail:message:send')

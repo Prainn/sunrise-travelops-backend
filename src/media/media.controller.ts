@@ -24,6 +24,12 @@ import { MAX_IMAGE_BYTES, MAX_MANAGEMENT_IMAGE_BYTES } from './media.images';
 export const imageUploadOptions = {
   limits: { fileSize: MAX_IMAGE_BYTES, files: 1, fields: 0 },
 };
+export const managementImageUploadOptions = {
+  limits: {
+    ...imageUploadOptions.limits,
+    fileSize: MAX_MANAGEMENT_IMAGE_BYTES,
+  },
+};
 export function imageFile(file: Express.Multer.File | undefined) {
   if (!file) chatFail('VALIDATION_ERROR', '请选择图片', 400);
   return file;
@@ -48,14 +54,7 @@ export class MediaController {
   }
   @Post()
   @Permissions('sys:oss:create')
-  @UseInterceptors(
-    FileInterceptor('file', {
-      limits: {
-        ...imageUploadOptions.limits,
-        fileSize: MAX_MANAGEMENT_IMAGE_BYTES,
-      },
-    }),
-  )
+  @UseInterceptors(FileInterceptor('file', managementImageUploadOptions))
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {

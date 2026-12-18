@@ -2,7 +2,11 @@
 import assert from 'node:assert/strict';
 import { IsolationHarness, Page } from './business-isolation.harness';
 import { WhatsappEvents } from '../src/whatsapp/whatsapp.events';
-import { ChatMessage, Conversation } from '../src/whatsapp/whatsapp.types';
+import {
+  ChatMessage,
+  ConversationListItem,
+} from '../src/whatsapp/whatsapp.types';
+import type { MessagePresentation } from '../src/whatsapp/whatsapp.presentation';
 
 const h = new IsolationHarness({
   WHATSAPP_CHAT_ENABLED: 'true',
@@ -45,14 +49,14 @@ async function main() {
     Message: 'Original preview',
   });
   await receive('reply', { Context: { id: 'original' } });
-  const conversations = await h.call<Page<Conversation>>(
+  const conversations = await h.call<Page<ConversationListItem>>(
     actor,
     'GET',
     '/whatsapp/conversations',
   );
   const id = conversations.list[0].id;
   const read = (query = '') =>
-    h.call<Page<ChatMessage>>(
+    h.call<Page<ChatMessage & { presentation: MessagePresentation }>>(
       actor,
       'GET',
       `/whatsapp/conversations/${id}/messages${query}`,
@@ -91,6 +95,32 @@ async function main() {
   );
   await receive('reply', { Context: { id: 'original' } });
   assert.equal((await read()).total, 2);
+  await receive('button-click', {
+    Type: 'REPLY',
+    Message: JSON.stringify({ payload: 'vehicle_example', text: 'This one' }),
+    Context: { id: 'original' },
+  });
+  const click = (await read('?pageSize=1')).list[0];
+  assert.equal(click.kind, 'reply');
+  assert.equal(click.text, 'This one');
+  assert.equal(click.presentation.text, 'This one');
+  assert.equal(quoted(click)?.text, 'Original preview');
+  const inbox = await h.call<Page<ConversationListItem>>(
+    actor,
+    'GET',
+    '/whatsapp/conversations',
+  );
+  assert.equal(
+    inbox.list.find((row) => row.id === id)?.lastMessageText,
+    'This one',
+  );
+  await receive('quote-click', { Context: { id: 'button-click' } });
+  assert.equal(quoted((await read('?pageSize=1')).list[0])?.text, 'This one');
+  await receive('missing-label', {
+    Type: 'REPLY',
+    Message: { payload: 'vehicle_example' },
+  });
+  assert.equal((await read('?pageSize=1')).list[0].presentation.text, '');
   await receive('media-reply', {
     Type: 'IMAGE',
     Message: { id: 'media' },

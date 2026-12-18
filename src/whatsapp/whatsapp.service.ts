@@ -1,4 +1,15 @@
 import {
+  lockedVehicle,
+  requireGallery,
+  VehicleGallery,
+} from '../media/vehicle-gallery';
+import { SendVehicleDto } from './whatsapp.dto';
+import {
+  selectedVehiclePhoto,
+  vehicleSnapshot,
+  vehicleCarousel,
+} from './whatsapp.vehicle';
+import {
   BusinessCandidateQuery,
   LinkBusinessDto,
   businessCandidates,
@@ -58,6 +69,7 @@ import {
   CONVERSATION_COLUMNS,
   CONVERSATION_FROM,
   MESSAGE_COLUMNS,
+  messageTextSql,
 } from './whatsapp.types';
 import {
   assertWindow,
@@ -85,6 +97,7 @@ type ReactionLookup = {
   occurredAt: Date;
 };
 type EnqueueOptions = {
+  vehicle?: VehicleGallery;
   retryOf?: string;
   reaction?: { targetMessageId: string; emoji: string };
   mediaAssetId?: string;
@@ -431,7 +444,7 @@ export class WhatsappService {
             WHEN 'reaction' THEN coalesce(attachment->>'emoji','◌')
             WHEN 'edit' THEN attachment#>>'{edit,message,text,body}'
             WHEN 'document' THEN coalesce(attachment#>>'{document,fileName}',text)
-            ELSE text
+            ELSE ${messageTextSql('m')}
           END AS text,
           CASE
             WHEN kind='image' THEN 'image'
@@ -439,7 +452,7 @@ export class WhatsappService {
               THEN attachment#>>'{document,mimeType}' ELSE attachment->>'mimeType'
             END)='application/pdf' THEN 'pdf'
           END AS media_type
-        FROM whatsapp_messages WHERE conversation_id=c.id
+        FROM whatsapp_messages m WHERE conversation_id=c.id
         ORDER BY occurred_at DESC,seq DESC LIMIT 1
       ) lm ON true
       WHERE ${sql} ORDER BY lm.occurred_at DESC NULLS LAST,c.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -533,6 +546,11 @@ export class WhatsappService {
     conversationId: string,
     list: ChatMessage[],
   ) {
+    // Customer callbacks cannot supply their own quote or thumbnail.
+    for (const message of list) {
+      if (message.direction === 'inbound' && message.kind === 'reply')
+        delete message.attachment?.replyTo;
+    }
     const missing = list.filter(
       (message) => !message.attachment?.replyTo && !interaction(message),
     );
@@ -544,12 +562,16 @@ export class WhatsappService {
         messageId: string;
         contextMessageId: string;
         target: ChatMessage | null;
+        vehicle: VehicleGallery | null;
       }[]
     >(
       `SELECT m.id AS "messageId",ctx.id AS "contextMessageId",
         CASE WHEN target.id IS NOT NULL THEN jsonb_build_object(
-          'id',target.id,'text',left(target.text,280),'kind',target.kind,
-          'direction',target.direction,'source',target.source) ELSE NULL END AS target
+          'id',target.id,'text',left(${messageTextSql('target')},280),'kind',target.kind,
+          'direction',target.direction,'source',target.source) ELSE NULL END AS target,
+        CASE WHEN m.kind='reply' AND m.direction='inbound'
+          AND target.kind='carousel' AND target.source='system' AND target.direction='outbound'
+          THEN target.attachment->'vehicle' END AS vehicle
        FROM whatsapp_messages m
        LEFT JOIN LATERAL (
          SELECT e.payload#>>'{Context,id}' AS id FROM whatsapp_events e
@@ -569,11 +591,20 @@ export class WhatsappService {
     for (const message of missing) {
       const reply = byId.get(message.id);
       if (!reply) continue;
+      const vehiclePhoto = selectedVehiclePhoto(
+        reply.vehicle,
+        message.attachment?.payload,
+      );
       message.attachment = {
         ...message.attachment,
         contextMessageId: reply.contextMessageId,
         ...(reply.target
-          ? { replyToMessageId: reply.target.id, replyTo: reply.target }
+          ? {
+              replyToMessageId: reply.target.id,
+              replyTo: vehiclePhoto
+                ? { ...reply.target, vehiclePhoto }
+                : reply.target,
+            }
           : {}),
       };
     }
@@ -1065,6 +1096,50 @@ export class WhatsappService {
       return { messages };
     });
   }
+  async enqueueVehicle(
+    id: string,
+    input: SendVehicleDto,
+    user: AuthenticatedUser,
+  ) {
+    chatPermission(user, 'whatsapp:message:send');
+    chatPermission(user, 'website:config:list');
+    return this.db.transaction(async (manager) => {
+      const c = await this.conversation(id, user, manager, true);
+      const [existing] = await manager.query<ChatMessage[]>(
+        `SELECT ${MESSAGE_COLUMNS} FROM whatsapp_messages m WHERE conversation_id=$1 AND client_request_id=$2`,
+        [id, input.clientRequestId],
+      );
+      if (existing) {
+        const original = vehicleSnapshot(existing);
+        if (
+          !original ||
+          existing.retryOf ||
+          existing.actorIdentityId !== user.identityId ||
+          original.id !== input.vehicleId.toLowerCase() ||
+          original.version !== input.version
+        )
+          chatFail('CONFLICT', '请求编号已被其他消息使用', 409);
+        return existing;
+      }
+      requireGallery(this.media.config);
+      const row = await lockedVehicle(
+        manager,
+        this.media.config,
+        input.vehicleId,
+        input.version,
+      );
+      if (row.status !== 'enabled' || row.photos.length < 2)
+        chatFail('CONFLICT', '请选择至少有两张图片的启用车型', 409);
+      const { name, version, photos } = row;
+      return this.enqueueMessage(
+        manager,
+        c,
+        { clientRequestId: input.clientRequestId, text: name },
+        user,
+        { vehicle: { id: row.id, name, version, photos } },
+      );
+    });
+  }
   async enqueueImageBatch(
     id: string,
     input: SendImageBatchDto,
@@ -1122,6 +1197,7 @@ export class WhatsappService {
     user: AuthenticatedUser,
     {
       retryOf,
+      vehicle,
       reaction,
       mediaAssetId,
       documentId,
@@ -1130,13 +1206,15 @@ export class WhatsappService {
     }: EnqueueOptions,
   ) {
     const id = c.id;
-    const kind = reaction
-      ? 'reaction'
-      : mediaAssetId
-        ? 'image'
-        : documentId
-          ? 'document'
-          : 'text';
+    const kind = vehicle
+      ? 'carousel'
+      : reaction
+        ? 'reaction'
+        : mediaAssetId
+          ? 'image'
+          : documentId
+            ? 'document'
+            : 'text';
     const [existing] = await manager.query<ChatMessage[]>(
       `SELECT ${MESSAGE_COLUMNS} FROM whatsapp_messages m WHERE conversation_id=$1 AND client_request_id=$2`,
       [id, input.clientRequestId],
@@ -1194,6 +1272,11 @@ export class WhatsappService {
         chatFail('CONFLICT', '该消息已经重试，请查看新的发送记录', 409);
     }
     let attachment: Record<string, unknown> | null = null;
+    if (vehicle)
+      attachment = {
+        vehicle,
+        vehicleAssetIds: vehicle.photos.map((p) => p.assetId),
+      };
     if (documentId)
       attachment = {
         documentId,
@@ -1362,6 +1445,22 @@ export class WhatsappService {
       [messageId, id],
     );
     if (!old) chatFail('NOT_FOUND', '消息不存在', 404);
+    if (old.kind === 'carousel') {
+      chatPermission(user, 'whatsapp:message:send');
+      chatPermission(user, 'website:config:list');
+      const vehicle = vehicleSnapshot(old);
+      if (!vehicle) chatFail('CONFLICT', '车型快照不可用', 409);
+      return this.db.transaction(async (manager) => {
+        const c = await this.conversation(id, user, manager, true);
+        return this.enqueueMessage(
+          manager,
+          c,
+          { clientRequestId, text: old.text },
+          user,
+          { vehicle, retryOf: messageId },
+        );
+      });
+    }
     return this.enqueue(
       id,
       {
@@ -1552,32 +1651,36 @@ export class WhatsappService {
         /* The supplier has not been called; retry is safe. */
       }
     }
+    const vehicle = vehicleSnapshot(job.m);
     const result: SendResult =
-      job.m.kind === 'document' && !document
-        ? { status: 'failed', errorCode: 'DOCUMENT_LINK_UNAVAILABLE' }
-        : await this.provider.send(
-            job.a,
-            job.c.bsuid || job.c.phone || '',
-            job.m.text,
-            job.m.id,
-            job.m.kind === 'reaction'
-              ? {
-                  messageId:
-                    typeof job.m.attachment?.messageId === 'string'
-                      ? job.m.attachment.messageId
-                      : '',
-                  emoji: job.m.text,
-                }
-              : undefined,
-            typeof job.m.attachment?.contextMessageId === 'string'
-              ? job.m.attachment.contextMessageId
-              : undefined,
-            job.m.kind === 'image' &&
-              typeof job.m.attachment?.mediaLink === 'string'
-              ? { link: job.m.attachment.mediaLink, caption: job.m.text }
-              : undefined,
-            document,
-          );
+      job.m.kind === 'carousel' && !vehicle
+        ? { status: 'failed', errorCode: 'VEHICLE_GALLERY_INVALID' }
+        : job.m.kind === 'document' && !document
+          ? { status: 'failed', errorCode: 'DOCUMENT_LINK_UNAVAILABLE' }
+          : await this.provider.send(
+              job.a,
+              job.c.bsuid || job.c.phone || '',
+              job.m.text,
+              job.m.id,
+              job.m.kind === 'reaction'
+                ? {
+                    messageId:
+                      typeof job.m.attachment?.messageId === 'string'
+                        ? job.m.attachment.messageId
+                        : '',
+                    emoji: job.m.text,
+                  }
+                : undefined,
+              typeof job.m.attachment?.contextMessageId === 'string'
+                ? job.m.attachment.contextMessageId
+                : undefined,
+              job.m.kind === 'image' &&
+                typeof job.m.attachment?.mediaLink === 'string'
+                ? { link: job.m.attachment.mediaLink, caption: job.m.text }
+                : undefined,
+              document,
+              ...(vehicle ? ([vehicleCarousel(vehicle)] as const) : []),
+            );
     await this.db.transaction(async (manager) => {
       await manager.query(
         'SELECT pg_advisory_xact_lock(hashtextextended($1,0))',

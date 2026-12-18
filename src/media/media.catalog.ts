@@ -82,5 +82,6 @@ export const MEDIA_CATALOG = `
     LEFT JOIN oss_attachment_remarks n ON n.environment=$1 AND n.source='mail' AND n.attachment_id=a.id
     WHERE $2::boolean AND t.has_inbound AND m.state IN ('received','sent')
       AND a.removed_at IS NULL
-      AND a.object_key='private/' || $1 || '/email/' || t.id || '/' || a.id || '.bin'
+      AND (a.object_key='private/' || $1 || '/email/' || t.id || '/' || a.id || '.bin'
+           OR EXISTS (SELECT 1 FROM mail_vehicle_pdfs p WHERE p.id=a.vehicle_pdf_id AND p.environment=$1))
   )`;

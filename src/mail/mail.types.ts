@@ -70,6 +70,7 @@ export interface MailQuotedTurn {
 }
 export interface MailReadingMessage extends MailMessage {
   signatureCard?: ReturnType<typeof import('./mail-signature').signatureCard>;
+  hasOriginal?: boolean;
   authoredBody: string | null;
   quotedHistory: MailQuotedTurn[];
 }

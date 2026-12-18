@@ -8,17 +8,32 @@ import { BusinessException } from '../common/exceptions/business.exception';
 import { outboundPaused } from '../common/integration-runtime';
 import { MediaConfig } from '../media/media.config';
 import { MediaStorage } from '../media/media.storage';
-import { validateOutboundPdf } from '../media/media.document-format';
+import {
+  decodeUploadFilename,
+  validateOutboundPdf,
+} from '../media/media.document-format';
 import { prepareImage } from '../media/media.images';
 import { AliMailError, AliMailProvider } from './alimail.provider';
 import {
   insertMailQuotes,
   splitMailBody,
 } from '../migrations/support/mail-quoted-body-v1';
-import { MailVersionDto, SaveMailDraftDto } from './mail.dto';
+import { lockedVehicle, requireGallery } from '../media/vehicle-gallery';
+import { vehiclePdfVersion, renderVehiclePdf } from './vehicle-pdf';
+import {
+  AttachVehiclePdfDto,
+  ComposeMailDto,
+  MailVersionDto,
+  SaveMailDraftDto,
+} from './mail.dto';
 import { MailRuntime } from './mail-runtime.service';
 import { MailService, mailVersion, messageColumns } from './mail.service';
-import { MailMessage, mailFail, outboundAttachmentType } from './mail.types';
+import {
+  MailMessage,
+  mailFail,
+  outboundAttachmentType,
+  requireMail,
+} from './mail.types';
 import { mailObjectKey, safeMailFileName } from './mail.sync';
 
 @Injectable()
@@ -117,6 +132,59 @@ export class MailReplies {
       return this.reply(m, thread, draft.id, user);
     });
   }
+  async compose(input: ComposeMailDto, user: AuthenticatedUser) {
+    requireMail(user, 'mail:message:send');
+    const { mailboxes, canSwitch } = await this.mail.mailboxAccess(user);
+    if (!mailboxes.length) mailFail('CONFLICT', '邮箱接入尚未启用', 409);
+    if (
+      !(canSwitch ? mailboxes : mailboxes.slice(0, 1)).includes(input.mailbox)
+    )
+      mailFail('AUTH_FORBIDDEN', '无权使用该发件邮箱', 403);
+    return this.db.transaction(async (m) => {
+      const [thread] = await m.query<{ id: string }[]>(
+        `INSERT INTO mail_threads(mailbox,subject,customer_email,owner_id,last_at,has_inbound)
+         VALUES($1,$2,$3,$4,now(),false) RETURNING id`,
+        [
+          input.mailbox,
+          input.subject,
+          input.to[0]?.toLowerCase() ?? '',
+          canSwitch ? null : user.id,
+        ],
+      );
+      const [draft] = await m.query<{ id: string }[]>(
+        `INSERT INTO mail_messages(thread_id,direction,state,subject,sender,actor_id,is_read)
+         VALUES($1,'outbound','draft',$2,$3,$4,true) RETURNING id`,
+        [thread.id, input.subject, { email: input.mailbox }, user.id],
+      );
+      await this.writeContent(m, draft.id, input);
+      return this.reply(m, thread.id, draft.id, user);
+    });
+  }
+  private async writeContent(
+    m: EntityManager,
+    id: string,
+    input: Omit<SaveMailDraftDto, 'version'>,
+  ) {
+    if (input.replyContent)
+      validateReplyContent(input.body, input.replyContent);
+    const { authoredBody, quotes } = splitMailBody(input.body);
+    const addresses = (items: string[]) =>
+      JSON.stringify(items.map((email) => ({ email })));
+    await m.query(
+      `UPDATE mail_messages SET state='draft',body=$2,subject=$3,recipients=$4,cc=$5,authored_body=$6,reply_content=$7,version=version+1,updated_at=now() WHERE id=$1`,
+      [
+        id,
+        input.body,
+        input.subject,
+        addresses(input.to),
+        addresses(input.cc),
+        authoredBody,
+        input.replyContent ? JSON.stringify(input.replyContent) : null,
+      ],
+    );
+    await m.query('DELETE FROM mail_message_quotes WHERE message_id=$1', [id]);
+    await insertMailQuotes(m, id, quotes);
+  }
   async save(
     thread: string,
     id: string,
@@ -126,27 +194,13 @@ export class MailReplies {
     return this.db.transaction(async (m) => {
       const draft = await this.reply(m, thread, id, user, true);
       this.editable(draft, input.version);
-      if (input.replyContent)
-        validateReplyContent(input.body, input.replyContent);
-      const { authoredBody, quotes } = splitMailBody(input.body);
-      const addresses = (items: string[]) =>
-        JSON.stringify(items.map((email) => ({ email })));
-      await m.query(
-        `UPDATE mail_messages SET state='draft',body=$2,subject=$3,recipients=$4,cc=$5,authored_body=$6,reply_content=$7,version=version+1,updated_at=now() WHERE id=$1`,
-        [
-          id,
-          input.body,
-          input.subject,
-          addresses(input.to),
-          addresses(input.cc),
-          authoredBody,
-          input.replyContent ? JSON.stringify(input.replyContent) : null,
-        ],
-      );
-      await m.query('DELETE FROM mail_message_quotes WHERE message_id=$1', [
-        id,
-      ]);
-      await insertMailQuotes(m, id, quotes);
+      await this.writeContent(m, id, input);
+      if (!draft.originalId) {
+        await m.query(
+          'UPDATE mail_threads SET subject=$2,customer_email=$3,last_at=now() WHERE id=$1 AND NOT has_inbound',
+          [thread, input.subject, input.to[0]?.toLowerCase() ?? ''],
+        );
+      }
       return this.reply(m, thread, id, user);
     });
   }
@@ -165,8 +219,109 @@ export class MailReplies {
         [id],
       );
       await m.query('DELETE FROM mail_messages WHERE id=$1', [id]);
+      if (!draft.originalId) {
+        // A rejected dispatch may already have registered a Message-ID.
+        await m.query(
+          'DELETE FROM mail_thread_keys WHERE thread_id=$1 AND internet_id=$2',
+          [thread, draft.internetId],
+        );
+        await m.query(
+          `DELETE FROM mail_threads t WHERE id=$1 AND NOT has_inbound AND inquiry_id IS NULL
+           AND NOT EXISTS(SELECT 1 FROM mail_messages WHERE thread_id=t.id)
+           AND NOT EXISTS(SELECT 1 FROM mail_thread_keys WHERE thread_id=t.id)`,
+          [thread],
+        );
+      }
       return { id };
     });
+  }
+  async attachVehicle(
+    thread: string,
+    id: string,
+    input: AttachVehiclePdfDto,
+    user: AuthenticatedUser,
+  ) {
+    requireMail(user, 'website:config:list');
+    requireGallery(this.media);
+    this.editable(
+      await this.reply(this.db.manager, thread, id, user),
+      input.version,
+    );
+    const environment = this.media.environment;
+    const pdfId = randomUUID();
+    let uploadedKey: string | undefined;
+    try {
+      return await this.db.transaction(async (m) => {
+        // Serialize creation for a vehicle, including across API replicas.
+        // Do not lock the thread during image downloads.
+        const vehicle = await lockedVehicle(
+          m,
+          this.media,
+          input.vehicleId,
+          input.vehicleVersion,
+        );
+        if (vehicle.status !== 'enabled' || !vehicle.photos.length)
+          mailFail('CONFLICT', '车型已停用或没有可用照片，请重新选择', 409);
+        const version = vehiclePdfVersion(vehicle);
+        const [cached] = await m.query<{ id: string }[]>(
+          'SELECT id FROM mail_vehicle_pdfs WHERE environment=$1 AND vehicle_id=$2 AND content_version=$3',
+          [environment, vehicle.id, version],
+        );
+        if (!cached) {
+          const bytes = await renderVehiclePdf(vehicle).catch(
+            (error: unknown) => {
+              if (error instanceof BusinessException) throw error;
+              mailFail('CONFLICT', '生成车型 PDF 失败，请稍后重试', 409);
+            },
+          );
+          const name =
+            safeMailFileName(
+              vehicle.name.replace(/[\\/:*?"<>|\p{Cc}]/gu, '-'),
+            ) + '.pdf';
+          uploadedKey = mailObjectKey(environment, vehicle.id, pdfId);
+          await this.storage.putMail(uploadedKey, bytes, bytes.length);
+          await m.query(
+            `INSERT INTO mail_vehicle_pdfs(id,environment,vehicle_id,content_version,file_name,size_bytes,object_key)
+             VALUES($1,$2,$3,$4,$5,$6,$7)`,
+            [
+              pdfId,
+              environment,
+              vehicle.id,
+              version,
+              name,
+              bytes.length,
+              uploadedKey,
+            ],
+          );
+        }
+        const draft = await this.reply(m, thread, id, user, true);
+        this.editable(draft, input.version);
+        // The per-message reference never owns the shared OSS key.
+        const added = await m.query<{ id: string }[]>(
+          `INSERT INTO mail_attachments(message_id,file_name,size_bytes,vehicle_pdf_id)
+           SELECT $1,file_name,size_bytes,id FROM mail_vehicle_pdfs WHERE id=$2
+           ON CONFLICT (message_id,vehicle_pdf_id) WHERE vehicle_pdf_id IS NOT NULL AND removed_at IS NULL
+           DO NOTHING RETURNING id`,
+          [id, cached?.id ?? pdfId],
+        );
+        if (!added.length) return draft;
+        await m.query(
+          'UPDATE mail_messages SET version=version+1,updated_at=now() WHERE id=$1',
+          [id],
+        );
+        return this.reply(m, thread, id, user);
+      });
+    } catch (error) {
+      if (uploadedKey) {
+        const [saved] = await this.db.query<{ id: string }[]>(
+          'SELECT id FROM mail_vehicle_pdfs WHERE id=$1',
+          [pdfId],
+        );
+        if (!saved)
+          await this.storage.remove([uploadedKey]).catch(() => undefined);
+      }
+      throw error;
+    }
   }
   async attach(
     thread: string,
@@ -195,16 +350,7 @@ export class MailReplies {
           throw error;
         },
       );
-      let decoded = file.originalname;
-      if (Array.from(decoded).every((c) => c.charCodeAt(0) <= 255)) {
-        try {
-          decoded = new TextDecoder('utf-8', { fatal: true }).decode(
-            Buffer.from(decoded, 'latin1'),
-          );
-        } catch {
-          /* Already Latin-1. */
-        }
-      }
+      const decoded = decodeUploadFilename(file.originalname);
       name = safeMailFileName(
         decoded.replace(/\.[^./\\]+$/, '') + '.' + image.ext,
       );
@@ -274,29 +420,29 @@ export class MailReplies {
         !draft.recipients.length ||
         (!draft.body.trim() && !draft.attachments.length)
       )
-        mailFail('VALIDATION_ERROR', '请补全收件人及回复内容', 400);
+        mailFail('VALIDATION_ERROR', '请补全收件人及邮件内容', 400);
       if (
         draft.attachments.some((file) => !outboundAttachmentType(file.fileName))
       )
         mailFail('VALIDATION_ERROR', '请先移除非 PDF 或图片的附件再发送', 400);
-      const original = await this.replySource(
-        m,
-        thread,
-        draft.originalId!,
-        true,
-      );
+      const original = draft.originalId
+        ? await this.replySource(m, thread, draft.originalId, true)
+        : null;
       const [{ name, mailbox }] = await m.query<
         { name: string; mailbox: string }[]
       >(
         'SELECT trim(u.english_name) AS name,t.mailbox FROM users u JOIN mail_threads t ON t.id=$2 WHERE u.id=$1',
         [user.id, thread],
       );
-      if (!name) mailFail('VALIDATION_ERROR', '请先维护回复计调的英文名', 400);
+      if (!name)
+        mailFail('VALIDATION_ERROR', '请先在账号资料中填写英文名', 400);
       const signature = mailSignature(name);
-      const references = [
-        ...original.refs.filter((ref) => ref !== original.internetId),
-        original.internetId,
-      ];
+      const references = original
+        ? [
+            ...original.refs.filter((ref) => ref !== original.internetId),
+            original.internetId,
+          ]
+        : [];
       await m.query(
         `UPDATE mail_messages SET state='preparing',version=version+1,signature=$2,internet_id=NULL,refs=$3,remote_draft_id=NULL,updated_at=now() WHERE id=$1`,
         [id, signature, references],
@@ -305,7 +451,7 @@ export class MailReplies {
         mailbox,
         draft,
         name,
-        parent: original.internetId,
+        parent: original?.internetId ?? null,
         references,
       };
     });
@@ -327,9 +473,12 @@ export class MailReplies {
       });
       for (const file of job.draft.attachments) {
         const [row] = await this.db.query<{ key: string }[]>(
-          'SELECT object_key AS key FROM mail_attachments WHERE id=$1 AND message_id=$2 AND removed_at IS NULL',
-          [file.id, id],
+          `SELECT coalesce(a.object_key,p.object_key) AS key FROM mail_attachments a
+           LEFT JOIN mail_vehicle_pdfs p ON p.id=a.vehicle_pdf_id AND p.environment=$3
+           WHERE a.id=$1 AND a.message_id=$2 AND a.removed_at IS NULL`,
+          [file.id, id, this.media.environment],
         );
+        if (!row?.key) throw new Error('MAIL_OSS_KEY_MISSING');
         const { url } = await this.storage.signDocument(
           row.key,
           'send',

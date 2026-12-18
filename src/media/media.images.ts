@@ -25,17 +25,27 @@ export async function downloadProviderMedia(value: unknown): Promise<Buffer> {
     redirect: 'error',
     signal: AbortSignal.timeout(30000),
   });
-  if (!response.ok)
+  return readImageBytes(response);
+}
+export async function readImageBytes(
+  response: Response,
+  maxBytes = MAX_IMAGE_BYTES,
+): Promise<Buffer> {
+  if (!response.ok) {
+    await response.body?.cancel();
     throw new Error(
       response.status === 403
         ? 'MEDIA_SOURCE_EXPIRED'
         : 'MEDIA_DOWNLOAD_FAILED',
     );
+  }
   if (
-    Number(response.headers.get('content-length') ?? 0) > MAX_IMAGE_BYTES ||
+    Number(response.headers.get('content-length') ?? 0) > maxBytes ||
     !response.body
-  )
+  ) {
+    await response.body?.cancel();
     throw new Error('MEDIA_TOO_LARGE');
+  }
   const reader = response.body.getReader();
   const chunks: Buffer[] = [];
   let size = 0;
@@ -44,7 +54,7 @@ export async function downloadProviderMedia(value: unknown): Promise<Buffer> {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > MAX_IMAGE_BYTES) throw new Error('MEDIA_TOO_LARGE');
+      if (size > maxBytes) throw new Error('MEDIA_TOO_LARGE');
       chunks.push(Buffer.from(value));
     }
     return Buffer.concat(chunks);
@@ -55,9 +65,11 @@ export async function downloadProviderMedia(value: unknown): Promise<Buffer> {
 export async function prepareImage(
   bytes: Buffer,
   kind: 'image' | 'sticker',
-  management = false,
+  source: 'message' | 'management' | 'vehicle' = 'message',
 ) {
-  const maxBytes = management ? MAX_MANAGEMENT_IMAGE_BYTES : MAX_IMAGE_BYTES;
+  const vehicle = source === 'vehicle';
+  const maxBytes =
+    source === 'message' ? MAX_IMAGE_BYTES : MAX_MANAGEMENT_IMAGE_BYTES;
   if (!bytes.length || bytes.length > maxBytes)
     throw new Error('MEDIA_TOO_LARGE');
   const image = sharp(bytes, { limitInputPixels: 40000000, failOn: 'error' });
@@ -73,6 +85,7 @@ export async function prepareImage(
   const type = types[meta.format ?? ''];
   if (
     !type ||
+    (vehicle && meta.format !== 'jpeg' && meta.format !== 'png') ||
     !meta.width ||
     !meta.height ||
     meta.width > 12000 ||
@@ -95,8 +108,32 @@ export async function prepareImage(
     .catch(() => {
       throw new Error('MEDIA_TYPE_INVALID');
     });
+  if (vehicle) {
+    const resized = image.clone().rotate().resize({
+      width: 2000,
+      height: 2000,
+      fit: 'inside',
+      withoutEnlargement: true,
+    });
+    const original = await (
+      meta.format === 'png'
+        ? resized.png({ compressionLevel: 9 })
+        : resized.jpeg({ quality: 90 })
+    ).toBuffer({ resolveWithObject: true });
+    if (original.data.length > maxBytes) throw new Error('MEDIA_TOO_LARGE');
+    return {
+      original: original.data,
+      thumbnail,
+      send: null,
+      ...type,
+      width: original.info.width,
+      height: original.info.height,
+    };
+  }
   const send =
-    kind === 'image' && !management && !['jpeg', 'png'].includes(meta.format)
+    kind === 'image' &&
+    source === 'message' &&
+    !['jpeg', 'png'].includes(meta.format)
       ? await image
           .clone()
           .rotate()
