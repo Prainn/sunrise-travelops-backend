@@ -8,14 +8,24 @@ import { BusinessException } from '../common/exceptions/business.exception';
 import { outboundPaused } from '../common/integration-runtime';
 import { MediaConfig } from '../media/media.config';
 import { MediaStorage } from '../media/media.storage';
-import { validateOutboundPdf } from '../media/media.document-format';
+import {
+  decodeUploadFilename,
+  validateOutboundPdf,
+} from '../media/media.document-format';
 import { prepareImage } from '../media/media.images';
 import { AliMailError, AliMailProvider } from './alimail.provider';
 import {
   insertMailQuotes,
   splitMailBody,
 } from '../migrations/support/mail-quoted-body-v1';
-import { ComposeMailDto, MailVersionDto, SaveMailDraftDto } from './mail.dto';
+import { lockedVehicle, requireGallery } from '../media/vehicle-gallery';
+import { vehiclePdfVersion, renderVehiclePdf } from './vehicle-pdf';
+import {
+  AttachVehiclePdfDto,
+  ComposeMailDto,
+  MailVersionDto,
+  SaveMailDraftDto,
+} from './mail.dto';
 import { MailRuntime } from './mail-runtime.service';
 import { MailService, mailVersion, messageColumns } from './mail.service';
 import {
@@ -225,6 +235,94 @@ export class MailReplies {
       return { id };
     });
   }
+  async attachVehicle(
+    thread: string,
+    id: string,
+    input: AttachVehiclePdfDto,
+    user: AuthenticatedUser,
+  ) {
+    requireMail(user, 'website:config:list');
+    requireGallery(this.media);
+    this.editable(
+      await this.reply(this.db.manager, thread, id, user),
+      input.version,
+    );
+    const environment = this.media.environment;
+    const pdfId = randomUUID();
+    let uploadedKey: string | undefined;
+    try {
+      return await this.db.transaction(async (m) => {
+        // Serialize creation for a vehicle, including across API replicas.
+        // Do not lock the thread during image downloads.
+        const vehicle = await lockedVehicle(
+          m,
+          this.media,
+          input.vehicleId,
+          input.vehicleVersion,
+        );
+        if (vehicle.status !== 'enabled' || !vehicle.photos.length)
+          mailFail('CONFLICT', '车型已停用或没有可用照片，请重新选择', 409);
+        const version = vehiclePdfVersion(vehicle);
+        const [cached] = await m.query<{ id: string }[]>(
+          'SELECT id FROM mail_vehicle_pdfs WHERE environment=$1 AND vehicle_id=$2 AND content_version=$3',
+          [environment, vehicle.id, version],
+        );
+        if (!cached) {
+          const bytes = await renderVehiclePdf(vehicle).catch(
+            (error: unknown) => {
+              if (error instanceof BusinessException) throw error;
+              mailFail('CONFLICT', '生成车型 PDF 失败，请稍后重试', 409);
+            },
+          );
+          const name =
+            safeMailFileName(
+              vehicle.name.replace(/[\\/:*?"<>|\p{Cc}]/gu, '-'),
+            ) + '.pdf';
+          uploadedKey = mailObjectKey(environment, vehicle.id, pdfId);
+          await this.storage.putMail(uploadedKey, bytes, bytes.length);
+          await m.query(
+            `INSERT INTO mail_vehicle_pdfs(id,environment,vehicle_id,content_version,file_name,size_bytes,object_key)
+             VALUES($1,$2,$3,$4,$5,$6,$7)`,
+            [
+              pdfId,
+              environment,
+              vehicle.id,
+              version,
+              name,
+              bytes.length,
+              uploadedKey,
+            ],
+          );
+        }
+        const draft = await this.reply(m, thread, id, user, true);
+        this.editable(draft, input.version);
+        // The per-message reference never owns the shared OSS key.
+        const added = await m.query<{ id: string }[]>(
+          `INSERT INTO mail_attachments(message_id,file_name,size_bytes,vehicle_pdf_id)
+           SELECT $1,file_name,size_bytes,id FROM mail_vehicle_pdfs WHERE id=$2
+           ON CONFLICT (message_id,vehicle_pdf_id) WHERE vehicle_pdf_id IS NOT NULL AND removed_at IS NULL
+           DO NOTHING RETURNING id`,
+          [id, cached?.id ?? pdfId],
+        );
+        if (!added.length) return draft;
+        await m.query(
+          'UPDATE mail_messages SET version=version+1,updated_at=now() WHERE id=$1',
+          [id],
+        );
+        return this.reply(m, thread, id, user);
+      });
+    } catch (error) {
+      if (uploadedKey) {
+        const [saved] = await this.db.query<{ id: string }[]>(
+          'SELECT id FROM mail_vehicle_pdfs WHERE id=$1',
+          [pdfId],
+        );
+        if (!saved)
+          await this.storage.remove([uploadedKey]).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
   async attach(
     thread: string,
     id: string,
@@ -252,16 +350,7 @@ export class MailReplies {
           throw error;
         },
       );
-      let decoded = file.originalname;
-      if (Array.from(decoded).every((c) => c.charCodeAt(0) <= 255)) {
-        try {
-          decoded = new TextDecoder('utf-8', { fatal: true }).decode(
-            Buffer.from(decoded, 'latin1'),
-          );
-        } catch {
-          /* Already Latin-1. */
-        }
-      }
+      const decoded = decodeUploadFilename(file.originalname);
       name = safeMailFileName(
         decoded.replace(/\.[^./\\]+$/, '') + '.' + image.ext,
       );
@@ -384,9 +473,12 @@ export class MailReplies {
       });
       for (const file of job.draft.attachments) {
         const [row] = await this.db.query<{ key: string }[]>(
-          'SELECT object_key AS key FROM mail_attachments WHERE id=$1 AND message_id=$2 AND removed_at IS NULL',
-          [file.id, id],
+          `SELECT coalesce(a.object_key,p.object_key) AS key FROM mail_attachments a
+           LEFT JOIN mail_vehicle_pdfs p ON p.id=a.vehicle_pdf_id AND p.environment=$3
+           WHERE a.id=$1 AND a.message_id=$2 AND a.removed_at IS NULL`,
+          [file.id, id, this.media.environment],
         );
+        if (!row?.key) throw new Error('MAIL_OSS_KEY_MISSING');
         const { url } = await this.storage.signDocument(
           row.key,
           'send',

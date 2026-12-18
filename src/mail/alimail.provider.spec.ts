@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { AliMailProvider } from './alimail.provider';
-import { replyBody, signatureImageCid } from './mail-signature';
+import { replyBody, signatureCard } from './mail-signature';
 import { MAILBOX } from './mail.types';
 
 describe('AliMail mailbox contract', () => {
@@ -82,7 +82,7 @@ describe('AliMail mailbox contract', () => {
                   name: 'lynxtour-signature.png',
                   size: 10,
                   isInline: true,
-                  contentId: signatureImageCid('signature'),
+                  contentId: 'lynxtour-signature@lynxtour.cn',
                 },
               ],
             });
@@ -175,11 +175,12 @@ describe('AliMail mailbox contract', () => {
       ],
     });
     expect(remote.internetId).toBe('reply-1@lynxtour.cn');
+    expect(uploads).toHaveLength(0);
+    expect(payloads).toHaveLength(1);
     const bytes = Buffer.from('pdf bytes');
     await provider.upload('groups@example.test', remote.id, 'quote.pdf', bytes);
     await provider.send('groups@example.test', remote.id);
-    expect(uploads).toHaveLength(5);
-    expect(uploads.at(-1)).toEqual(bytes);
+    expect(uploads).toEqual([bytes]);
     expect(payloads[0]).toMatchObject({
       message: {
         from: { email: 'groups@example.test' },
@@ -210,7 +211,7 @@ describe('AliMail mailbox contract', () => {
       '<span style="color:#223344;background-color:#ffff00"><s><u><em><strong>Two &lt; three</strong></em></u></s></span></td></tr></table>',
     );
     expect(
-      message.body.bodyHtml.match(/<table role="presentation"/g),
+      message.body.bodyHtml.match(/class="lynxtour-signature-logo"/g),
     ).toHaveLength(1);
     expect(message.body.bodyHtml).not.toContain('Best regards');
     expect(message.body.bodyHtml).toContain(
@@ -226,35 +227,28 @@ describe('AliMail mailbox contract', () => {
     ])
       expect(message.body.bodyHtml).toContain('href="' + href + '"');
     expect(replyBody('Hi', 'A&B', 'reply-1').bodyHtml).toContain('A&amp;B');
-    for (const [index, image] of [
-      'signature',
-      'whatsapp',
-      'email',
-      'website',
-    ].entries()) {
-      expect(message.body.bodyHtml).toContain(
-        'src="cid:' + signatureImageCid(image) + '"',
+    const card = signatureCard('Taylor');
+    const images = [card.logoUrl, ...card.contacts.map((c) => c.iconUrl)];
+    expect(new Set(images).size).toBe(4);
+    expect(message.body.bodyHtml).not.toContain('cid:');
+    expect(message.body.bodyHtml.match(/<img /g)).toHaveLength(4);
+    for (const url of images) {
+      expect(url).toMatch(
+        /^https:\/\/media\.sunrisevacation\.cn\/prod\/upload\/[a-f0-9-]{36}\/original\.png$/,
       );
-      expect(uploads[index].subarray(0, 8).toString('hex')).toBe(
-        '89504e470d0a1a0a',
-      );
-      expect(payloads[index + 1]).toEqual({
-        attachment: {
-          name: 'lynxtour-' + image + '.png',
-          contentType: 'image/png',
-          isInline: true,
-          contentId: signatureImageCid(image),
-        },
-      });
+      expect(message.body.bodyHtml).toContain(`src="${url}"`);
     }
-    expect(payloads[5]).toEqual({
+    expect(
+      message.body.bodyHtml.match(/<td valign="middle" width="14"/g),
+    ).toHaveLength(3);
+    expect(payloads[1]).toEqual({
       attachment: {
         name: 'quote.pdf',
         contentType: 'application/pdf',
         isInline: false,
       },
     });
-    expect(payloads[6]).toEqual({ saveToSentItems: true });
+    expect(payloads[2]).toEqual({ saveToSentItems: true });
     for (const [url] of http.mock.calls) {
       const pathname = requestUrl(url).pathname;
       if (pathname.startsWith('/v2/users/'))

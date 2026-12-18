@@ -12,6 +12,23 @@ export function vehicleSnapshot(message: ChatMessage) {
   )
     return vehicle;
 }
+function vehicleButtonId(assetId: string) {
+  return 'vehicle_' + assetId;
+}
+
+export function selectedVehiclePhoto(
+  vehicle: VehicleGallery | null,
+  payload: unknown,
+) {
+  if (!Array.isArray(vehicle?.photos) || typeof payload !== 'string') return;
+  const index = vehicle.photos.findIndex(
+    (photo) => vehicleButtonId(photo.assetId) === payload,
+  );
+  if (index < 0) return;
+  const { description, thumbnailUrl } = vehicle.photos[index];
+  return { position: index + 1, description: description.trim(), thumbnailUrl };
+}
+
 export function vehicleCarousel(vehicle: VehicleGallery) {
   return {
     type: 'carousel',
@@ -29,7 +46,7 @@ export function vehicleCarousel(vehicle: VehicleGallery) {
             {
               type: 'quick_reply',
               quick_reply: {
-                id: 'vehicle_' + p.assetId,
+                id: vehicleButtonId(p.assetId),
                 title: 'This one',
               },
             },

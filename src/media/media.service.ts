@@ -22,7 +22,7 @@ import {
 } from './media.images';
 import { MediaQuery, UpdateMediaDto } from './media.dto';
 import { MEDIA_CATALOG, MediaCatalogRow } from './media.catalog';
-import { DOC_MIME } from './media.document-format';
+import { decodeUploadFilename, DOC_MIME } from './media.document-format';
 
 export interface MediaResource extends MediaCatalogRow {
   kind: 'image' | 'sticker';
@@ -386,7 +386,8 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
         [
           randomUUID(),
           this.config.environment,
-          name.slice(0, 200) || 'image',
+          Array.from(decodeUploadFilename(name)).slice(0, 200).join('') ||
+            'image',
           management ? 'management' : 'upload',
           user.id,
           conversationId ?? null,

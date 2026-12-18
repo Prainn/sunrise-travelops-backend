@@ -1,4 +1,8 @@
 /** Isolated database + synthetic media; no cloud writes or customer sends. */
+import { MailVehiclePdfs1796256056000 } from '../src/migrations/1796256056000-MailVehiclePdfs';
+import { MAILBOX, MailMessage } from '../src/mail/mail.types';
+import { MailSync } from '../src/mail/mail.sync';
+import { AliMailProvider } from '../src/mail/alimail.provider';
 import { IndependentWebsiteVehicles1796256055000 } from '../src/migrations/1796256055000-IndependentWebsiteVehicles';
 import type { VehicleGallery } from '../src/media/vehicle-gallery';
 import { WebsiteVehiclePhotos1796256054000 } from '../src/migrations/1796256054000-WebsiteVehiclePhotos';
@@ -88,12 +92,15 @@ async function main() {
   });
   // Rebuild the media table from legacy messages, then reapply its size migration.
   const runner = h.db.createQueryRunner();
+  const pdfMigration = new MailVehiclePdfs1796256056000();
+  await pdfMigration.down(runner);
   await new IndependentWebsiteVehicles1796256055000().down(runner);
   await new WebsiteVehiclePhotos1796256054000().down(runner);
   await new AddOssMedia1796256004000().down(runner);
   await runner.release();
   await h.db.query('DELETE FROM migrations WHERE name=ANY($1::text[])', [
     [
+      'MailVehiclePdfs1796256056000',
       'IndependentWebsiteVehicles1796256055000',
       'WebsiteVehiclePhotos1796256054000',
       'AddOssMedia1796256004000',
@@ -124,7 +131,7 @@ async function main() {
     "INSERT INTO resource_transports(id,code,name,seats,service_level,unit) VALUES($1,next_business_code('VEH'),'宇通38座',38,'standard','vehicleDay')",
     [ordinaryId],
   );
-  assert.equal((await h.db.runMigrations()).length, 4);
+  assert.equal((await h.db.runMigrations()).length, 5);
   assert.equal((await h.db.runMigrations()).length, 0);
   const cid = (
     await h.call<Page<Conversation>>(actor, 'GET', '/whatsapp/conversations')
@@ -784,6 +791,7 @@ async function main() {
   const legacyRunner = h.db.createQueryRunner();
   try {
     const migration = new IndependentWebsiteVehicles1796256055000();
+    await pdfMigration.down(legacyRunner);
     await migration.down(legacyRunner);
     await legacyRunner.query(`INSERT INTO resource_transports(code,name,seats,service_level,unit)
       VALUES(next_business_code('VEH'),'No gallery',7,'standard','vehicleDay')`);
@@ -794,6 +802,7 @@ async function main() {
     );
     await legacyRunner.startTransaction();
     await migration.up(legacyRunner);
+    await pdfMigration.up(legacyRunner);
     await legacyRunner.commitTransaction();
   } finally {
     if (legacyRunner.isTransactionActive)
@@ -891,7 +900,7 @@ async function main() {
         ? vehicleFile(
             await sharp(bytes).jpeg().toBuffer(),
             'image/jpeg',
-            'photo.jpeg',
+            '微信图片_20261218133634.jpg',
           )
         : vehicleFile(i === 2 ? atLimit : bytes, 'image/png', 'photo.png');
     const photo = await h.call<{ assetId: string }>(
@@ -901,6 +910,13 @@ async function main() {
       form,
       201,
     );
+    if (i === 1)
+      assert.deepEqual(
+        await h.db.query('SELECT name FROM oss_resources WHERE id=$1', [
+          photo.assetId,
+        ]),
+        [{ name: '微信图片_20261218133634.jpg' }],
+      );
     photos.unshift({
       assetId: photo.assetId,
       description: i === 1 ? ' Seats ' : '  ',
@@ -970,11 +986,9 @@ async function main() {
     ).list[0].version,
     savedGallery.version,
   );
-  const photoPath = (assetId: string) =>
-    vehiclePath + '/photos/' + assetId + '?version=' + savedGallery.version;
-  for (const [index, ext, mime] of [
-    [0, 'png', 'image/png'],
-    [1, 'jpg', 'image/jpeg'],
+  for (const [index, ext] of [
+    [0, 'png'],
+    [1, 'jpg'],
   ] as const) {
     const { assetId, originalUrl } = savedGallery.photos[index];
     const key = 'dev/upload/' + assetId + '/original.' + ext;
@@ -986,19 +1000,160 @@ async function main() {
       (await sharp(stored).metadata()).format,
       ext === 'png' ? 'png' : 'jpeg',
     );
-    globalThis.fetch = (input, init) =>
-      typeof input === 'string' && input === originalUrl
-        ? Promise.resolve(new Response(new Uint8Array(stored)))
-        : originalFetch(input, init);
-    try {
-      const result: Response = await fetch(h.url + photoPath(assetId), {
-        headers: { authorization: 'Bearer ' + actor.token },
-      });
-      assert.equal(result.headers.get('content-type'), mime);
-      assert.deepEqual(Buffer.from(await result.arrayBuffer()), stored);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+  }
+  // Both entry points share a private file, but each draft owns its attachment.
+  const email = h.get(AliMailProvider);
+  Object.defineProperty(email, 'enabled', { get: () => true });
+  await h.db.query(
+    'UPDATE mail_runtime_settings SET inbound_enabled=false,sent_sync_enabled=false,outbound_enabled=true',
+  );
+  await h.db.query("UPDATE users SET english_name='Test' WHERE id=$1", [
+    mailRoot.id,
+  ]);
+  await h.db.query(
+    `UPDATE mail_messages SET internet_id='test@example.test',sender='{"email":"client@example.test"}' WHERE id=$1`,
+    [messageId],
+  );
+  const compose = await h.call<MailMessage>(
+    mailRoot,
+    'POST',
+    '/mail/drafts',
+    { mailbox: MAILBOX, to: [], cc: [], subject: '', body: '' },
+    201,
+  );
+  const reply = await h.call<MailMessage>(
+    mailRoot,
+    'POST',
+    `/mail/threads/${threadId}/messages/${messageId}/reply`,
+    undefined,
+    201,
+  );
+  const draftPath = (d: MailMessage) =>
+    `/mail/threads/${d.threadId}/drafts/${d.id}`;
+  const attach = (d: MailMessage, g: VehicleGallery, status = 201) =>
+    h.call<MailMessage>(
+      mailRoot,
+      'POST',
+      draftPath(d) + '/vehicle-pdf',
+      { version: d.version, vehicleId: g.id, vehicleVersion: g.version },
+      status,
+      status === 201 ? 'SUCCESS' : 'CONFLICT',
+    );
+  const pdfKeys: string[] = [];
+  let reads = 0;
+  storage.putMail = (key, data, size) => {
+    assert(Buffer.isBuffer(data));
+    assert.equal(data.length, size);
+    assert.equal(data.subarray(0, 5).toString(), '%PDF-');
+    assert(data.includes('/Count 3 '));
+    pdfKeys.push(key);
+    written.set(key, data);
+    return Promise.resolve({ etag: 'synthetic' });
+  };
+  globalThis.fetch = (url, init) => {
+    if (
+      typeof url !== 'string' ||
+      (!url.startsWith('https://media.example.test/') &&
+        !url.startsWith(origin + '/'))
+    )
+      return originalFetch(url, init);
+    const key = new URL(url).pathname.slice(1);
+    if (key.startsWith('dev/upload/')) reads++;
+    const data = written.get(key);
+    assert(data);
+    return Promise.resolve(new Response(new Uint8Array(data)));
+  };
+  try {
+    await h.call(
+      root,
+      'POST',
+      draftPath(compose) + '/vehicle-pdf',
+      {
+        version: compose.version,
+        vehicleId,
+        vehicleVersion: savedGallery.version,
+      },
+      403,
+      'AUTH_FORBIDDEN',
+    );
+    await attach(compose, disabled, 409);
+    await attach(compose, vehicle, 409);
+    assert.equal(reads, 0);
+    const [a, b] = await Promise.all([
+      attach(compose, savedGallery),
+      attach(reply, savedGallery),
+    ]);
+    assert.equal(reads, 3);
+    assert.equal(pdfKeys.length, 1);
+    assert.equal(a.attachments[0].fileName, '宇通38座.pdf');
+    assert(a.attachments[0].available);
+    assert.notEqual(a.attachments[0].id, b.attachments[0].id);
+    assert.equal((await attach(a, savedGallery)).version, a.version);
+    await attach(compose, savedGallery, 409);
+    const removed = await h.call<MailMessage>(
+      mailRoot,
+      'DELETE',
+      draftPath(a) + '/attachments/' + a.attachments[0].id,
+    );
+    await h.get(MailSync).poll();
+    assert(written.has(pdfKeys[0]));
+    assert.deepEqual(
+      await h.db.query('SELECT id FROM mail_attachments WHERE id=$1', [
+        a.attachments[0].id,
+      ]),
+      [],
+    );
+
+    const downloadPath = `/mail/threads/${threadId}/attachments/${b.attachments[0].id}/download`;
+    const first = await h.call<{ url: string }>(mailRoot, 'GET', downloadPath);
+    assert(first.url.includes(pdfKeys[0]));
+    let sent: Buffer | undefined;
+    email.createReply = () =>
+      Promise.resolve({ id: 'mock', internetId: 'reply@example.test' });
+    email.upload = (_mailbox, _id, _name, data) => {
+      sent = data;
+      return Promise.resolve();
+    };
+    email.send = () => Promise.resolve();
+    const delivered = await h.call<MailMessage>(
+      mailRoot,
+      'POST',
+      draftPath(b) + '/send',
+      { version: b.version },
+      201,
+    );
+    assert.equal(delivered.state, 'sent');
+    assert.deepEqual(sent, written.get(pdfKeys[0]));
+    const listed = await h.call<Resource>(
+      mailRoot,
+      'GET',
+      catalog + '/' + b.attachments[0].id,
+    );
+    assert.equal(listed.mailThreadId, threadId);
+    assert.equal(listed.name, '宇通38座.pdf');
+    const internal = await h.call<VehicleGallery>(root, 'PUT', vehiclePath, {
+      ...input,
+      version: savedGallery.version,
+      remark: 'internal only',
+    });
+    const same = await attach(removed, internal);
+    assert.equal(reads, 3);
+    const changed = await h.call<VehicleGallery>(root, 'PUT', vehiclePath, {
+      ...input,
+      version: internal.version,
+      photos: [...photos].reverse(),
+    });
+    await attach(same, changed);
+    assert.equal(pdfKeys.length, 2);
+    assert.equal(reads, 6);
+    assert.notEqual(pdfKeys[0], pdfKeys[1]);
+    assert.deepEqual(await h.call(mailRoot, 'GET', downloadPath), first);
+    await h.call(root, 'PUT', vehiclePath, {
+      ...input,
+      version: changed.version,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
   }
   const vehicleMessage = chat + '/vehicle-messages';
   const sendVehicle = {
@@ -1033,14 +1188,6 @@ async function main() {
     'POST',
     vehicleMessage,
     { ...sendVehicle, clientRequestId: randomUUID() },
-    409,
-    'CONFLICT',
-  );
-  await h.call(
-    actor,
-    'GET',
-    photoPath(photos[0].assetId),
-    undefined,
     409,
     'CONFLICT',
   );
@@ -1084,6 +1231,50 @@ async function main() {
     201,
   );
   assert.deepEqual(resent.attachment, queued.attachment);
+  // The gallery is already empty. Resolve the clicked photo from the sent snapshot, off-page.
+  provider.send = () =>
+    Promise.resolve({ status: 'accepted', providerId: 'saved-carousel' });
+  assert.equal(await service.dispatchOne(), true);
+  const clickPhoto = async (payload: string) => {
+    await events.receive(
+      {
+        MessageId: randomUUID(),
+        From: 'ZZ.synthetic',
+        FromUserId: 'ZZ.synthetic',
+        To: '0000000000',
+        Type: 'REPLY',
+        Message: JSON.stringify({ text: 'This one', payload }),
+        Context: { id: 'saved-carousel' },
+        Timestamp: Date.now(),
+      },
+      'inbound',
+    );
+    assert.equal(await events.processOne(), true);
+    const { list } = await h.call<Page<ChatMessage>>(
+      actor,
+      'GET',
+      `${chat}/messages?pageSize=1`,
+    );
+    assert.equal(list[0].text, 'This one');
+    const quote = list[0].attachment?.replyTo as Record<string, unknown>;
+    assert.equal(quote.id, resent.id);
+    assert.equal(quote.text, '宇通38座');
+    return quote.vehiclePhoto;
+  };
+  for (const index of [1, 0]) {
+    const photo = savedGallery.photos[index];
+    assert.deepEqual(
+      await clickPhoto(
+        carousel.action.cards[index].action.buttons[0].quick_reply.id,
+      ),
+      {
+        position: index + 1,
+        description: photo.description,
+        thumbnailUrl: photo.thumbnailUrl,
+      },
+    );
+  }
+  assert.equal(await clickPhoto('vehicle_' + randomUUID()), undefined);
   console.log(
     `PASS media: old-data upgrade/repeat, archive/thumbnail, CRUD/CAS/references, scope/env, multipart validation, image idempotency/retry/provider, batch atomicity/order, quote thumbnail, expired draft recovery, private mail catalog, remarks, download and preview; ${h.requests} requests`,
   );

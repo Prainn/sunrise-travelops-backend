@@ -52,6 +52,10 @@ export class ReadMailDto {
 export class MailVersionDto {
   @IsInt() @Min(1) version: number;
 }
+export class AttachVehiclePdfDto extends MailVersionDto {
+  @IsUUID() vehicleId: string;
+  @Matches(/^[0-9a-f]{64}$/) vehicleVersion: string;
+}
 export class SetMailArchiveDto extends MailVersionDto {
   @IsBoolean() archived: boolean;
 }

@@ -4,7 +4,11 @@ import {
   VehicleGallery,
 } from '../media/vehicle-gallery';
 import { SendVehicleDto } from './whatsapp.dto';
-import { vehicleSnapshot, vehicleCarousel } from './whatsapp.vehicle';
+import {
+  selectedVehiclePhoto,
+  vehicleSnapshot,
+  vehicleCarousel,
+} from './whatsapp.vehicle';
 import {
   BusinessCandidateQuery,
   LinkBusinessDto,
@@ -542,6 +546,11 @@ export class WhatsappService {
     conversationId: string,
     list: ChatMessage[],
   ) {
+    // Customer callbacks cannot supply their own quote or thumbnail.
+    for (const message of list) {
+      if (message.direction === 'inbound' && message.kind === 'reply')
+        delete message.attachment?.replyTo;
+    }
     const missing = list.filter(
       (message) => !message.attachment?.replyTo && !interaction(message),
     );
@@ -553,12 +562,16 @@ export class WhatsappService {
         messageId: string;
         contextMessageId: string;
         target: ChatMessage | null;
+        vehicle: VehicleGallery | null;
       }[]
     >(
       `SELECT m.id AS "messageId",ctx.id AS "contextMessageId",
         CASE WHEN target.id IS NOT NULL THEN jsonb_build_object(
           'id',target.id,'text',left(${messageTextSql('target')},280),'kind',target.kind,
-          'direction',target.direction,'source',target.source) ELSE NULL END AS target
+          'direction',target.direction,'source',target.source) ELSE NULL END AS target,
+        CASE WHEN m.kind='reply' AND m.direction='inbound'
+          AND target.kind='carousel' AND target.source='system' AND target.direction='outbound'
+          THEN target.attachment->'vehicle' END AS vehicle
        FROM whatsapp_messages m
        LEFT JOIN LATERAL (
          SELECT e.payload#>>'{Context,id}' AS id FROM whatsapp_events e
@@ -578,11 +591,20 @@ export class WhatsappService {
     for (const message of missing) {
       const reply = byId.get(message.id);
       if (!reply) continue;
+      const vehiclePhoto = selectedVehiclePhoto(
+        reply.vehicle,
+        message.attachment?.payload,
+      );
       message.attachment = {
         ...message.attachment,
         contextMessageId: reply.contextMessageId,
         ...(reply.target
-          ? { replyToMessageId: reply.target.id, replyTo: reply.target }
+          ? {
+              replyToMessageId: reply.target.id,
+              replyTo: vehiclePhoto
+                ? { ...reply.target, vehiclePhoto }
+                : reply.target,
+            }
           : {}),
       };
     }

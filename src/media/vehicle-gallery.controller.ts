@@ -1,16 +1,13 @@
 import { CreateTransportDto } from '../resources/transports/dto/transport.dto';
-import { MAX_MANAGEMENT_IMAGE_BYTES, readImageBytes } from './media.images';
 import {
   Body,
   Controller,
   Get,
-  Header,
   Param,
   ParseUUIDPipe,
   Post,
   Put,
   Query,
-  StreamableFile,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -20,7 +17,6 @@ import {
   ApiTags,
   ApiConsumes,
   ApiBody,
-  ApiProduces,
   OmitType,
 } from '@nestjs/swagger';
 import {
@@ -66,9 +62,6 @@ class VehiclePhotoDto {
   @MaxLength(160)
   @Matches(/^[^\n]*(?:\n[^\n]*){0,2}$/)
   description = '';
-}
-class GalleryVersionDto {
-  @Matches(/^[0-9a-f]{64}$/) version: string;
 }
 class CreateGalleryDto extends OmitType(CreateTransportDto, ['code'] as const) {
   @IsArray()
@@ -268,39 +261,5 @@ export class VehicleGalleryController {
       );
       return (await vehicleRows(m, this.media.config, [row]))[0];
     });
-  }
-
-  // Read via the authenticated API so PDF generation doesn't depend on CDN CORS.
-  @Get(':id/photos/:assetId')
-  @Permissions('website:config:list')
-  @Header('Cache-Control', 'private, no-store')
-  @ApiProduces('image/jpeg', 'image/png')
-  async photo(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Param('assetId', ParseUUIDPipe) assetId: string,
-    @Query() query: GalleryVersionDto,
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
-    this.check(user);
-    const gallery = await this.db.transaction((m) =>
-      lockedVehicle(m, this.media.config, id, query.version),
-    );
-    const photo = gallery.photos.find(
-      (p) => p.assetId === assetId.toLowerCase(),
-    );
-    if (gallery.status !== 'enabled' || !photo)
-      chatFail('NOT_FOUND', '车型图片不存在', 404);
-    try {
-      const response = await fetch(photo.originalUrl, {
-        redirect: 'error',
-        signal: AbortSignal.timeout(15000),
-      });
-      const bytes = await readImageBytes(response, MAX_MANAGEMENT_IMAGE_BYTES);
-      return new StreamableFile(bytes, {
-        type: photo.originalUrl.endsWith('.png') ? 'image/png' : 'image/jpeg',
-      });
-    } catch {
-      chatFail('CONFLICT', '读取车型图片失败，请重试', 409);
-    }
   }
 }

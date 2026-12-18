@@ -64,7 +64,7 @@ const messageFields = `m.id,m.thread_id AS "threadId",m.direction,m.state,m.subj
  m.occurred_at AS "occurredAt",
  CASE WHEN m.state IN ('draft','failed') THEN m.reply_content END AS "replyContent",
  m.actor_id AS "actorId",m.original_id AS "originalId",m.signature,m.version,m.is_read AS "isRead",m.internet_id AS "internetId",m.refs,
- coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'fileName',a.file_name,'sizeBytes',a.size_bytes,'available',a.object_key IS NOT NULL) ORDER BY a.file_name,a.id)
+ coalesce((SELECT jsonb_agg(jsonb_build_object('id',a.id,'fileName',a.file_name,'sizeBytes',a.size_bytes,'available',a.object_key IS NOT NULL OR a.vehicle_pdf_id IS NOT NULL) ORDER BY a.file_name,a.id)
  FROM mail_attachments a WHERE a.message_id=m.id AND a.removed_at IS NULL),'[]') AS attachments`;
 export const messageColumns = `${messageFields}, ${readableBody} AS body`;
 
@@ -609,22 +609,35 @@ export class MailService {
   ) {
     await this.thread(id, user);
     const [row] = await this.db.query<
-      { key: string | null; name: string; size: number }[]
+      { key: string | null; name: string; size: number; shared: boolean }[]
     >(
-      `SELECT a.object_key AS key,a.file_name AS name,a.size_bytes::float8 AS size
+      `SELECT coalesce(a.object_key,p.object_key) AS key,p.id IS NOT NULL AS shared,a.file_name AS name,a.size_bytes::float8 AS size
        FROM mail_attachments a JOIN mail_messages m ON m.id=a.message_id
+       LEFT JOIN mail_vehicle_pdfs p ON p.id=a.vehicle_pdf_id AND p.environment=$5
        WHERE m.thread_id=$1 AND m.deleted_at IS NULL AND a.id=$2 AND a.removed_at IS NULL
          AND (m.state IN ('received','sent') OR ($4 AND m.actor_id=$3))`,
-      [id, file, user.id, allowOwnDraft],
+      [
+        id,
+        file,
+        user.id,
+        allowOwnDraft,
+        this.media.configuredEnvironment ?? null,
+      ],
     );
     if (!row) mailFail('NOT_FOUND', '附件不存在或不可访问', 404);
     if (!row.key) mailFail('CONFLICT', '附件正在归档，请稍后再试', 409);
     return { ...row, key: row.key };
   }
   async reviewAttachment(id: string, file: string, user: AuthenticatedUser) {
-    const { key, name, size } = await this.attachment(id, file, user, false);
+    const { key, name, size, shared } = await this.attachment(
+      id,
+      file,
+      user,
+      false,
+    );
     if (
-      key !== `private/${this.media.environment}/email/${id}/${file}.bin` ||
+      (!shared &&
+        key !== `private/${this.media.environment}/email/${id}/${file}.bin`) ||
       size > 20 * 1024 * 1024
     )
       mailFail('CONFLICT', '附件暂不可读取', 409);

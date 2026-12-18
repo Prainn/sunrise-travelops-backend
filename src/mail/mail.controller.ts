@@ -31,6 +31,7 @@ import { Permissions } from '../auth/decorators/permissions.decorator';
 import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import { AssignChatDto, CreateChatInquiryDto } from '../whatsapp/whatsapp.dto';
 import {
+  AttachVehiclePdfDto,
   ComposeMailDto,
   DeleteLocalMailDto,
   BlockSenderDto,
@@ -259,6 +260,16 @@ export class MailController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.replies.discard(id, draft, input, user);
+  }
+  @Post('threads/:id/drafts/:draft/vehicle-pdf')
+  @Permissions('mail:message:send', 'website:config:list')
+  attachVehicle(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('draft', ParseUUIDPipe) draft: string,
+    @Body() input: AttachVehiclePdfDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.replies.attachVehicle(id, draft, input, user);
   }
   @Post('threads/:id/drafts/:draft/attachments')
   @Permissions('mail:message:send')
