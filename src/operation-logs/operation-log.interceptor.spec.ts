@@ -93,6 +93,33 @@ describe('OperationLogInterceptor', () => {
     logs.append.mockClear();
   });
 
+  it('records both thread IDs when a reply becomes a new email', async () => {
+    const source = '57ae0dca-6e62-4665-af92-30fb7e172ac2';
+    const target = '58767d2a-e63b-40ae-b8fc-52c9a509bd06';
+    await firstValueFrom(
+      interceptor.intercept(
+        context('MailController', 'send', {
+          user: actor,
+          params: { id: source },
+          body: { asNew: true },
+        }),
+        {
+          handle: () =>
+            of({
+              id: 'ad2e1b6d-c778-4e30-ab78-32e5aaab4455',
+              state: 'sent',
+              threadId: target,
+            }),
+        },
+      ),
+    );
+    expect(entries[0].action).toBe('转为新邮件并发送');
+    expect(JSON.parse(entries[0].detail)).toMatchObject({
+      recordId: source,
+      newThreadId: target,
+    });
+  });
+
   it('skips every unmarked route, including requests carrying a logged-in user', async () => {
     for (const [controller, handler] of operationRoutes()) {
       await firstValueFrom(

@@ -3,8 +3,69 @@ import { DataSource } from 'typeorm';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { BusinessException } from '../common/exceptions/business.exception';
 import * as images from '../media/media.images';
+import { AliMailProvider } from './alimail.provider';
+import { MailRuntime } from './mail-runtime.service';
 import { MailReplies } from './mail.replies';
 import { MailService } from './mail.service';
+
+describe('mail subject validation on send', () => {
+  it.each([
+    { originalId: null, subject: '' },
+    { originalId: null, subject: ' \t　' },
+    { originalId: 'original', subject: '' },
+    { originalId: 'original', subject: 'Re: ' },
+    { originalId: 'original', subject: ' RE: re :  ' },
+  ])(
+    'rejects $subject before preparing a draft ($originalId)',
+    async (draft) => {
+      const query = jest.fn().mockResolvedValueOnce([
+        {
+          ...draft,
+          state: 'draft',
+          version: 1,
+          recipients: [{ email: 'guest@example.com' }],
+          body: 'Hello',
+          attachments: [],
+        },
+      ]);
+      const module = await Test.createTestingModule({
+        providers: [
+          MailReplies,
+          {
+            provide: DataSource,
+            useValue: {
+              transaction: (
+                run: (manager: { query: typeof query }) => unknown,
+              ) => run({ query }),
+            },
+          },
+          {
+            provide: MailService,
+            useValue: { thread: jest.fn(), writable: jest.fn() },
+          },
+          { provide: AliMailProvider, useValue: { enabled: true } },
+          {
+            provide: MailRuntime,
+            useValue: {
+              state: jest.fn().mockResolvedValue({ outboundEnabled: true }),
+            },
+          },
+        ],
+      })
+        .useMocker(() => ({}))
+        .compile();
+      await expect(
+        module.get(MailReplies).send('thread', 'draft', { version: 1 }, {
+          id: 'author',
+        } as AuthenticatedUser),
+      ).rejects.toMatchObject({
+        status: 400,
+        response: { code: 'VALIDATION_ERROR', message: '请填写邮件主题' },
+      });
+      expect(query).toHaveBeenCalledTimes(1);
+    },
+  );
+});
 
 describe('mail draft attachment validation', () => {
   let replies: MailReplies;

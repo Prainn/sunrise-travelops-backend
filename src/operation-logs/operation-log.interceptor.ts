@@ -544,6 +544,14 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
         status: item.state === 'preparing' ? 'queued' : item.state,
       });
       result = outcome.result;
+      if (
+        body.asNew === true &&
+        safeId(item.threadId) &&
+        item.threadId !== params.id
+      ) {
+        action.label = '转为新邮件并发送';
+        details.newThreadId = safeId(item.threadId);
+      }
       Object.assign(details, outcome.detail);
     }
     if (controller === 'WhatsappController' && params.messageId)
