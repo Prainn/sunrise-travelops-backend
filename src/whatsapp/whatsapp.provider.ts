@@ -163,7 +163,7 @@ export class WhatsappProvider {
           channelType: 'whatsapp',
           type: 'message',
           messageType: carousel
-            ? 'carousel'
+            ? 'interactive'
             : reaction
               ? 'reaction'
               : image

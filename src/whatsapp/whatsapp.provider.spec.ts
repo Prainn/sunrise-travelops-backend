@@ -141,7 +141,7 @@ describe('WhatsApp official SDK adapter', () => {
       id: 'v',
       name: '宇通38座',
       version: 'v1',
-      photos: ['', 'Seats'].map((description, i) => ({
+      photos: ['', 'Seats', '', '', ''].map((description, i) => ({
         assetId: String(i),
         description,
         originalUrl: 'https://media.example.test/' + i + '.jpg',
@@ -161,7 +161,13 @@ describe('WhatsApp official SDK adapter', () => {
     );
     expect(transport).toHaveBeenCalledTimes(1);
     const sent = transport.mock.calls[0][0];
-    expect(sent.messageType).toBe('carousel');
+    expect(sent.messageType).toBe('interactive');
+    expect(payload.type).toBe('carousel');
+    expect(payload.action.cards.map((card) => card.action.buttons)).toEqual(
+      Array.from({ length: 5 }, (_, i) => [
+        { type: 'reply', reply: { id: 'vehicle_' + i, title: 'This one' } },
+      ]),
+    );
     expect(sent.content).toEqual(JSON.stringify(payload));
     expect(payload.action.cards[0]).not.toHaveProperty('body');
     expect(payload.action.cards[1].body).toEqual({ text: 'Seats' });

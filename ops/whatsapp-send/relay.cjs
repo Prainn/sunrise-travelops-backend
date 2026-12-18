@@ -56,7 +56,7 @@ function validateSend(value, mediaOrigin, environment) {
       expected.action.cards.push({
         card_index:index, type:'button', header:{type:'image',image:{link}},
         ...(description ? {body:{text:description}} : {}),
-        action:{buttons:[{type:'reply',reply:{id:'vehicle_'+id,title:"I'm interested"}}]},
+        action:{buttons:[{type:'reply',reply:{id:'vehicle_'+id,title:'This one'}}]},
       });
     }
     return require('node:util').isDeepStrictEqual(value.carousel,expected);
@@ -155,7 +155,7 @@ async function main() {
   }));
   const server = createRelay(async ({ recipient, text, taskId, reaction, contextMessageId, image, document, carousel }) => {
     const result = await client.sendChatappMessageWithOptions(new CamsModule.SendChatappMessageRequest({
-      channelType: 'whatsapp', type: 'message', messageType: carousel ? 'carousel' : reaction ? 'reaction' : image ? 'image' : document ? 'document' : 'text',
+      channelType: 'whatsapp', type: 'message', messageType: carousel ? 'interactive' : reaction ? 'reaction' : image ? 'image' : document ? 'document' : 'text',
       custSpaceId: config.spaceId, from: config.phone, to: recipient,
       content: JSON.stringify(reaction ?? image ?? document ?? carousel ?? { text }), taskId, contextMessageId,
     }), new RuntimeOptions({ autoretry: false, maxAttempts: 1, connectTimeout: 5000, readTimeout: 10000 }));

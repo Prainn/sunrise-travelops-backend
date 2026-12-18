@@ -115,7 +115,7 @@ test('vehicle carousel restricts photos, descriptions and buttons', () => {
   const cards=[randomUUID(),randomUUID()].map((id,index)=>({
     card_index:index,type:'button',header:{type:'image',image:{link:origin+'/dev/upload/'+id+'/original.jpg'}},
     ...(index?{body:{text:'Seats'}}:{}),
-    action:{buttons:[{type:'reply',reply:{id:'vehicle_'+id,title:"I'm interested"}}]},
+    action:{buttons:[{type:'reply',reply:{id:'vehicle_'+id,title:'This one'}}]},
   }));
   const message={recipient:'ZZ.synthetic',text:'宇通38座',taskId:randomUUID(),carousel:{type:'carousel',body:{text:'宇通38座'},action:{cards}}};
   assert(validateSend(message,origin,'dev'));
@@ -130,6 +130,9 @@ test('vehicle carousel restricts photos, descriptions and buttons', () => {
   assert(!validateSend(message,origin,'prod'));
   assert(!validateSend(message,'https://example.com','dev'));
   assert(!validateSend({...message,document:{}},origin,'dev'));
-  cards[0].action.buttons[0].reply.title='different';
+  cards[0].action.buttons[0].reply.title='2/2';
+  assert(!validateSend(message,origin,'dev'));
+  cards[0].action.buttons[0].reply.title='This one';
+  cards[0].action.buttons[0].type='cta_url';
   assert(!validateSend(message,origin,'dev'));
 });

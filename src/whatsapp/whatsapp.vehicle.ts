@@ -26,7 +26,10 @@ export function vehicleCarousel(vehicle: VehicleGallery) {
           buttons: [
             {
               type: 'reply',
-              reply: { id: 'vehicle_' + p.assetId, title: "I'm interested" },
+              reply: {
+                id: 'vehicle_' + p.assetId,
+                title: 'This one',
+              },
             },
           ],
         },
