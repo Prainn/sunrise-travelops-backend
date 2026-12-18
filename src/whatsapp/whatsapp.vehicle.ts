@@ -19,14 +19,15 @@ export function vehicleCarousel(vehicle: VehicleGallery) {
     action: {
       cards: vehicle.photos.map((p, index) => ({
         card_index: index,
-        type: 'button',
+        // Meta 的媒体轮播快捷回复示例也使用 cta_url 卡片，action 仅含按钮。
+        type: 'cta_url',
         header: { type: 'image', image: { link: p.originalUrl } },
         ...(p.description ? { body: { text: p.description } } : {}),
         action: {
           buttons: [
             {
-              type: 'reply',
-              reply: {
+              type: 'quick_reply',
+              quick_reply: {
                 id: 'vehicle_' + p.assetId,
                 title: 'This one',
               },

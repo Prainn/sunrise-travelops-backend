@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { createRelay, validateSend, validateLookup, lookupMessageId } = require('./relay.cjs');
+const { carouselDiagnostic, createRelay, validateSend, validateLookup, lookupMessageId } = require('./relay.cjs');
 
 test('document send accepts only short environment-local file URLs', () => {
   const id = randomUUID();
@@ -113,9 +113,9 @@ test('image sends require configured origin/environment and matching caption', (
 test('vehicle carousel restricts photos, descriptions and buttons', () => {
   const origin='https://media.example.test';
   const cards=[randomUUID(),randomUUID()].map((id,index)=>({
-    card_index:index,type:'button',header:{type:'image',image:{link:origin+'/dev/upload/'+id+'/original.jpg'}},
+    card_index:index,type:'cta_url',header:{type:'image',image:{link:origin+'/dev/upload/'+id+'/original.jpg'}},
     ...(index?{body:{text:'Seats'}}:{}),
-    action:{buttons:[{type:'reply',reply:{id:'vehicle_'+id,title:'This one'}}]},
+    action:{buttons:[{type:'quick_reply',quick_reply:{id:'vehicle_'+id,title:'This one'}}]},
   }));
   const message={recipient:'ZZ.synthetic',text:'宇通38座',taskId:randomUUID(),carousel:{type:'carousel',body:{text:'宇通38座'},action:{cards}}};
   assert(validateSend(message,origin,'dev'));
@@ -130,9 +130,24 @@ test('vehicle carousel restricts photos, descriptions and buttons', () => {
   assert(!validateSend(message,origin,'prod'));
   assert(!validateSend(message,'https://example.com','dev'));
   assert(!validateSend({...message,document:{}},origin,'dev'));
-  cards[0].action.buttons[0].reply.title='2/2';
+  cards[0].action.buttons[0].quick_reply.title='2/2';
   assert(!validateSend(message,origin,'dev'));
-  cards[0].action.buttons[0].reply.title='This one';
-  cards[0].action.buttons[0].type='cta_url';
+  cards[0].action.buttons[0].quick_reply.title='This one';
+  cards[0].type='button';
   assert(!validateSend(message,origin,'dev'));
+  cards[0].type='cta_url';
+  cards[0].action.parameters={url:'https://example.test'};
+  assert(!validateSend(message,origin,'dev'));
+  delete cards[0].action.parameters;
+  cards[0].action.buttons[0].type='reply';
+  assert(!validateSend(message,origin,'dev'));
+});
+
+test('carousel diagnostics keep a validated request ID and fixed hints without private content', () => {
+  const requestId=randomUUID();
+  const error={code:'InvalidParameter.ParamError',message:'unsupported carousel button +123456789 https://private.test/secret'};
+  const expected={event:'whatsapp_carousel_rejected',requestId,code:error.code,hints:['unsupported','carousel','button']};
+  assert.deepEqual(carouselDiagnostic({...error,requestId}),expected);
+  assert.deepEqual(carouselDiagnostic({...error,data:{RequestId:requestId}}),expected);
+  assert.equal(carouselDiagnostic({requestId:'not-a-trace-id'}).requestId,null);
 });

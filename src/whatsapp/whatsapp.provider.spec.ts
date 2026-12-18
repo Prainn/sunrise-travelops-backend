@@ -163,10 +163,20 @@ describe('WhatsApp official SDK adapter', () => {
     const sent = transport.mock.calls[0][0];
     expect(sent.messageType).toBe('interactive');
     expect(payload.type).toBe('carousel');
-    expect(payload.action.cards.map((card) => card.action.buttons)).toEqual(
-      Array.from({ length: 5 }, (_, i) => [
-        { type: 'reply', reply: { id: 'vehicle_' + i, title: 'This one' } },
-      ]),
+    expect(
+      payload.action.cards.map(({ type, action }) => ({ type, action })),
+    ).toEqual(
+      Array.from({ length: 5 }, (_, i) => ({
+        type: 'cta_url',
+        action: {
+          buttons: [
+            {
+              type: 'quick_reply',
+              quick_reply: { id: 'vehicle_' + i, title: 'This one' },
+            },
+          ],
+        },
+      })),
     );
     expect(sent.content).toEqual(JSON.stringify(payload));
     expect(payload.action.cards[0]).not.toHaveProperty('body');

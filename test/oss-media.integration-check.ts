@@ -1063,7 +1063,9 @@ async function main() {
   assert.ok(carousel);
   assert.equal(carousel.action.cards.length, 3);
   assert.deepEqual(
-    carousel.action.cards.map((card) => card.action.buttons[0].reply.title),
+    carousel.action.cards.map(
+      (card) => card.action.buttons[0].quick_reply.title,
+    ),
     ['This one', 'This one', 'This one'],
   );
   assert.deepEqual(

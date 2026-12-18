@@ -54,9 +54,9 @@ function validateSend(value, mediaOrigin, environment) {
       const base = mediaOrigin + '/' + environment + '/upload/' + id + '/original.';
       if (!/^[a-f0-9-]{36}$/.test(id) || (link !== base + 'jpg' && link !== base + 'png')) return false;
       expected.action.cards.push({
-        card_index:index, type:'button', header:{type:'image',image:{link}},
+        card_index:index, type:'cta_url', header:{type:'image',image:{link}},
         ...(description ? {body:{text:description}} : {}),
-        action:{buttons:[{type:'reply',reply:{id:'vehicle_'+id,title:'This one'}}]},
+        action:{buttons:[{type:'quick_reply',quick_reply:{id:'vehicle_'+id,title:'This one'}}]},
       });
     }
     return require('node:util').isDeepStrictEqual(value.carousel,expected);
@@ -145,6 +145,20 @@ function createRelay(send, health, lookup, mediaOrigin, environment) {
   });
 }
 
+// Only emit known field names, error categories and the supplier trace ID.
+function carouselDiagnostic(error) {
+  const id = error?.requestId ?? error?.data?.RequestId;
+  const message = [error?.message, error?.data?.Message, error?.data?.message]
+    .filter(value => typeof value === 'string').join(' ').slice(0, 4096);
+  const hints = message.match(/\b(?:interactive|carousel|card_index|cards?|quick_reply|buttons?|reply|cta_url|header|body|title|type|image|link|url|action|content|invalid|unknown|missing|required|unsupported|duplicate|unique|empty|format|parameter|field|length|not supported|1310\d\d|13[12]\d{3}|100)\b|不支持|不允许|不能为空|缺少|重复|格式错误/gi);
+  return {
+    event: 'whatsapp_carousel_rejected',
+    requestId: typeof id === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) ? id : null,
+    code: validationCode(error) ?? 'OTHER',
+    hints: [...new Set((hints ?? []).map(s => s.toLowerCase()))].slice(0, 24),
+  };
+}
+
 async function main() {
   const config = JSON.parse(fs.readFileSync(process.env.SEND_RELAY_CONFIG || '/etc/sunrise-whatsapp-send/config.json', 'utf8'));
   if (config.environment !== 'dev' || !config.spaceId || !/^\d{5,20}$/.test(config.phone) ||
@@ -158,9 +172,14 @@ async function main() {
       channelType: 'whatsapp', type: 'message', messageType: carousel ? 'interactive' : reaction ? 'reaction' : image ? 'image' : document ? 'document' : 'text',
       custSpaceId: config.spaceId, from: config.phone, to: recipient,
       content: JSON.stringify(reaction ?? image ?? document ?? carousel ?? { text }), taskId, contextMessageId,
-    }), new RuntimeOptions({ autoretry: false, maxAttempts: 1, connectTimeout: 5000, readTimeout: 10000 }));
+    }), new RuntimeOptions({ autoretry: false, maxAttempts: 1, connectTimeout: 5000, readTimeout: 10000 })).catch(error => {
+      if (carousel) console.warn(JSON.stringify(carouselDiagnostic(error)));
+      throw error;
+    });
     if (result.body?.code === 'OK' && result.body.messageId)
       return { status: 'accepted', providerId: result.body.messageId };
+    if (carousel && result.body?.code && result.body.code !== 'OK')
+      console.warn(JSON.stringify(carouselDiagnostic(result.body)));
     if (result.body?.code && result.body.code !== 'OK')
       return { status: 'failed', errorCode: validationCode(result.body) ?? 'PROVIDER_REJECTED' };
     return { status: 'unknown', errorCode: 'PROVIDER_RESULT_UNKNOWN' };
@@ -175,4 +194,4 @@ async function main() {
   server.listen(socket, () => fs.chmodSync(socket, 0o660));
   process.on('SIGTERM', () => server.close(() => process.exit(0)));
 }
-module.exports = { validateSend, validateLookup, lookupMessageId, createRelay, main };
+module.exports = { carouselDiagnostic, validateSend, validateLookup, lookupMessageId, createRelay, main };
