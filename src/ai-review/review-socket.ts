@@ -1,6 +1,7 @@
 import {
   HttpException,
   Injectable,
+  Logger,
   OnApplicationBootstrap,
   OnModuleDestroy,
 } from '@nestjs/common';
@@ -9,15 +10,26 @@ import { HttpAdapterHost } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { isUUID } from 'class-validator';
 import type { IncomingMessage, Server } from 'node:http';
+import { isIP } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { JwtPayload } from '../auth/auth.types';
 import { JwtStrategy } from '../auth/jwt.strategy';
-import { parseCorsOrigins } from '../config/environment';
+import { parseCorsOrigins, parseTrustProxy } from '../config/environment';
 import type { ReviewView } from './review.dto';
 import { ReviewService } from './review.service';
 
 const path = '/api/website/ai-review-progress';
+// Bound the close handshake as well as the wait for the first subscription.
+const socketOptions = {
+  noServer: true,
+  maxPayload: 32768,
+  perMessageDeflate: false,
+  closeTimeout: 1000,
+};
+const maxPendingPerIp = 12;
+const maxPending = 64;
+const maxClients = 256;
 interface Subscription {
   type: 'subscribe';
   reviewId: string;
@@ -38,11 +50,13 @@ function parseSubscription(text: string): Subscription | null {
 }
 @Injectable()
 export class ReviewSocket implements OnApplicationBootstrap, OnModuleDestroy {
-  private readonly sockets = new WebSocketServer({
-    noServer: true,
-    maxPayload: 32768,
-    perMessageDeflate: false,
-  });
+  private readonly sockets = new WebSocketServer(socketOptions);
+  private readonly logger = new Logger(ReviewSocket.name);
+  private readonly pendingByIp = new Map<string, number>();
+  private pending = 0;
+  private rejected = 0;
+  private timeouts = 0;
+  private trustProxy = false;
   private server?: Server;
   private origins: string[] = [];
   private heartbeat?: NodeJS.Timeout;
@@ -57,12 +71,24 @@ export class ReviewSocket implements OnApplicationBootstrap, OnModuleDestroy {
   ) {}
 
   onApplicationBootstrap() {
+    this.trustProxy =
+      parseTrustProxy(this.config.get<string>('TRUST_PROXY')) === 1;
     this.origins = parseCorsOrigins(
       this.config.get<string>('CORS_ORIGIN') ?? '',
     );
     this.server = this.adapter.httpAdapter.getHttpServer() as Server;
     this.server.on('upgrade', this.upgrade);
     this.heartbeat = setInterval(() => {
+      if (this.rejected || this.timeouts) {
+        this.logger.warn({
+          event: 'ai_review_socket_pressure',
+          rejected: this.rejected,
+          timeouts: this.timeouts,
+          pending: this.pending,
+          clients: this.sockets.clients.size,
+        });
+        this.rejected = this.timeouts = 0;
+      }
       for (const ws of this.sockets.clients) {
         if (this.pendingPong.has(ws)) ws.terminate();
         else if (ws.readyState === WebSocket.OPEN) {
@@ -79,28 +105,61 @@ export class ReviewSocket implements OnApplicationBootstrap, OnModuleDestroy {
     socket: Duplex,
     head: Buffer,
   ) => {
+    const reject = (status: string) => {
+      socket.on('error', () => socket.destroy());
+      socket.end(
+        `HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+        () => socket.destroy(),
+      );
+    };
     if (
       req.url !== path ||
-      (req.headers.origin && !this.origins.includes(req.headers.origin))
+      !req.headers.origin ||
+      !this.origins.includes(req.headers.origin)
+    )
+      return reject('403 Forbidden');
+
+    // Upgrade bypasses Express. Only the single trusted proxy overwrites XFF.
+    const forwarded = req.headers['x-forwarded-for'];
+    const ip =
+      this.trustProxy && typeof forwarded === 'string' && isIP(forwarded)
+        ? forwarded
+        : (req.socket.remoteAddress ?? 'unknown');
+    if (
+      this.pending >= maxPending ||
+      this.sockets.clients.size >= maxClients ||
+      (this.pendingByIp.get(ip) ?? 0) >= maxPendingPerIp
     ) {
-      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-      return;
+      this.rejected++;
+      return reject('429 Too Many Requests');
     }
-    this.sockets.handleUpgrade(req, socket, head, (ws) => this.open(ws));
+    this.sockets.handleUpgrade(req, socket, head, (ws) => this.open(ws, ip));
   };
 
-  private open(ws: WebSocket) {
+  private open(ws: WebSocket, ip: string) {
+    this.pending++;
+    this.pendingByIp.set(ip, (this.pendingByIp.get(ip) ?? 0) + 1);
+    let pending = true;
+    const releasePending = () => {
+      if (!pending) return;
+      pending = false;
+      this.pending--;
+      const remaining = (this.pendingByIp.get(ip) ?? 1) - 1;
+      if (remaining) this.pendingByIp.set(ip, remaining);
+      else this.pendingByIp.delete(ip);
+      clearTimeout(handshake);
+    };
     let unsubscribe: (() => void) | undefined;
     let expiry: NodeJS.Timeout | undefined;
     let stale: NodeJS.Timeout | undefined;
-    const handshake = setTimeout(
-      () => ws.close(4401, 'Authentication required'),
-      8000,
-    );
+    const handshake = setTimeout(() => {
+      this.timeouts++;
+      ws.close(4401, 'Authentication required');
+    }, 8000);
     ws.on('pong', () => this.pendingPong.delete(ws));
     ws.on('error', () => ws.terminate());
     ws.once('close', () => {
-      clearTimeout(handshake);
+      releasePending();
       clearTimeout(expiry);
       clearTimeout(stale);
       unsubscribe?.();
@@ -162,7 +221,7 @@ export class ReviewSocket implements OnApplicationBootstrap, OnModuleDestroy {
               const r = await this.reviews.progress(reviewId, user, view);
               if (ws.readyState !== WebSocket.OPEN || Date.now() >= expiresAt)
                 return;
-              clearTimeout(handshake);
+              releasePending();
               clearTimeout(stale);
               ws.send(
                 JSON.stringify({

@@ -63,6 +63,7 @@
     "pinyin-pro": "3.29.5",
     "reflect-metadata": "^0.2.0",
     "rxjs": "^7.8.0",
+    "saxes": "5.0.1",
     "sharp": "^0.35.5",
     "typeorm": "^0.3.0",
     "word-extractor": "^1.0.4",

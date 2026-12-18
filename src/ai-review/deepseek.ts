@@ -66,6 +66,27 @@ export function reviewUsage(
     ),
   };
 }
+type Usage = ReturnType<typeof reviewUsage>;
+
+export function languageUsage(generation: Usage, review: Usage) {
+  if (!generation || !review) return generation ?? review;
+  const sameRates = generation.rateBasis === review.rateBasis;
+  const sum = (a: number | null, b: number | null) =>
+    a === null || b === null ? null : a + b;
+  const cost = sum(generation.estimatedCost, review.estimatedCost);
+  return {
+    ...generation,
+    input: generation.input + review.input,
+    output: generation.output + review.output,
+    total: generation.total + review.total,
+    cacheHit: sum(generation.cacheHit, review.cacheHit),
+    cacheMiss: sum(generation.cacheMiss, review.cacheMiss),
+    estimatedCost: cost === null ? null : Number(cost.toFixed(9)),
+    rateBasis: sameRates ? generation.rateBasis : '生成与复核按各自时段估算',
+    unitRatesPerMillion: sameRates ? generation.unitRatesPerMillion : [],
+  };
+}
+
 export class ReviewFailure extends Error {}
 @Injectable()
 export class DeepSeek {
@@ -74,7 +95,12 @@ export class DeepSeek {
     model: Model,
     system: string,
     input: string,
-    probe: boolean | 'language' | 'suggestion' | 'translation' = false,
+    probe:
+      | boolean
+      | 'language'
+      | 'language-review'
+      | 'suggestion'
+      | 'translation' = false,
   ) {
     const at = new Date();
     let response: Response;
@@ -85,7 +111,7 @@ export class DeepSeek {
         signal: AbortSignal.timeout(
           probe === 'suggestion'
             ? 8000
-            : probe === 'translation'
+            : probe === 'translation' || probe === 'language-review'
               ? 45000
               : probe === 'language'
                 ? 120_000
@@ -108,11 +134,13 @@ export class DeepSeek {
                 thinking: { type: 'disabled' },
                 response_format: { type: 'json_object' },
                 max_tokens:
-                  probe === 'suggestion'
-                    ? 4096
-                    : probe === 'translation'
-                      ? 8192
-                      : 32768,
+                  probe === 'language-review'
+                    ? 1024
+                    : probe === 'suggestion'
+                      ? 4096
+                      : probe === 'translation'
+                        ? 8192
+                        : 32768,
               }
             : probe
               ? { thinking: { type: 'disabled' }, max_tokens: 8 }

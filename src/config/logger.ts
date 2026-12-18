@@ -185,7 +185,9 @@ function httpLogObject(
     durationMs,
     context: source?.context ?? 'HTTP',
     ...(source?.handler ? { handler: source.handler } : {}),
-    ...requestLogDetails(source),
+    ...(/^\/v1\/whatsapp\/register\/?$/i.test(path)
+      ? {}
+      : requestLogDetails(source)),
   };
 }
 
