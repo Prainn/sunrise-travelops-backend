@@ -193,6 +193,8 @@ function actionFor(
     };
     return actions[handler] ?? null;
   }
+  if (controller === 'VehicleGalleryController' && handler === 'remove')
+    return { category: 'website-config', label: '删除独立站车型' };
   if (controller === 'WebsiteController') {
     const actions: Record<string, Action> = {
       create: { category: 'inquiry', label: '新增独立站询盘', resultId: true },

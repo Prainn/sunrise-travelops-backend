@@ -1,10 +1,4 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import {
-  replyBody,
-  SIGNATURE_IMAGES,
-  signatureImageCid,
-} from './mail-signature';
+import { replyBody } from './mail-signature';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -16,6 +10,13 @@ import {
   readableText,
 } from './mail.types';
 
+// 历史邮件曾用 CID 内嵌四张签名图片，读取时继续排除这些图片。
+const INLINE_SIGNATURE_IDS = new Set([
+  'lynxtour-signature@lynxtour.cn',
+  'lynxtour-whatsapp@lynxtour.cn',
+  'lynxtour-email@lynxtour.cn',
+  'lynxtour-website@lynxtour.cn',
+]);
 const ORIGIN = 'https://alimail-cn.aliyuncs.com';
 const mailboxPath = (mailbox: string) =>
   '/v2/users/' + encodeURIComponent(mailbox);
@@ -59,7 +60,7 @@ export interface OutgoingMail {
   replyContent?: import('./mail-format').ReplyTextRun[] | null;
   mailbox: string;
   id: string;
-  parent: string;
+  parent: string | null;
   references: string[];
   subject: string;
   name: string;
@@ -253,9 +254,8 @@ export class AliMailProvider {
         (file) =>
           !(
             file.isInline &&
-            SIGNATURE_IMAGES.some(
-              (image) => file.contentId === signatureImageCid(image),
-            )
+            file.contentId &&
+            INLINE_SIGNATURE_IDS.has(file.contentId)
           ),
       ),
     };
@@ -268,9 +268,14 @@ export class AliMailProvider {
       input.replyContent,
     );
     const internetId = input.id + '@lynxtour.cn';
-    const references = [...new Set([...input.references, input.parent])]
-      .map((x) => '<' + x + '>')
-      .join(' ');
+    const replyHeaders = input.parent
+      ? {
+          'In-Reply-To': '<' + input.parent + '>',
+          References: [...new Set([...input.references, input.parent])]
+            .map((x) => '<' + x + '>')
+            .join(' '),
+        }
+      : {};
     const data = await this.json<{ message: { id: string } }>(
       mailboxPath(input.mailbox) + '/messages',
       'POST',
@@ -284,8 +289,7 @@ export class AliMailProvider {
           internetMessageHeaders: {
             // AliMail adds the angle brackets when serializing this header to MIME.
             'Message-ID': internetId,
-            'In-Reply-To': '<' + input.parent + '>',
-            References: references,
+            ...replyHeaders,
             'X-TravelOps-Reply': input.id,
           },
         },
@@ -307,26 +311,9 @@ export class AliMailProvider {
       );
       throw new Error('ALI_MAIL_DRAFT_MESSAGE_ID_MISMATCH');
     }
-    for (const image of SIGNATURE_IMAGES) {
-      const fileName = 'lynxtour-' + image + '.png';
-      const bytes = await readFile(join(__dirname, 'assets', fileName));
-      await this.upload(
-        input.mailbox,
-        id,
-        fileName,
-        bytes,
-        signatureImageCid(image),
-      );
-    }
     return { id, internetId };
   }
-  async upload(
-    mailbox: string,
-    id: string,
-    name: string,
-    bytes: Buffer,
-    contentId?: string,
-  ) {
+  async upload(mailbox: string, id: string, name: string, bytes: Buffer) {
     const contentType = outboundAttachmentType(name);
     if (!contentType)
       mailFail('VALIDATION_ERROR', '仅支持发送 PDF 和图片附件', 400);
@@ -337,8 +324,7 @@ export class AliMailProvider {
         attachment: {
           name,
           contentType,
-          isInline: !!contentId,
-          ...(contentId ? { contentId } : {}),
+          isInline: false,
         },
       },
     );

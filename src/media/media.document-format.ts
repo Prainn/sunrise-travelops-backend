@@ -102,20 +102,23 @@ export function inboundFileName(
   return Array.from(name).slice(0, 120).join('') || 'document.' + extension;
 }
 
+// Multer reads raw UTF-8 multipart filenames as Latin-1. Leave decoded
+// Unicode and non-UTF-8 Latin-1 names untouched.
+export function decodeUploadFilename(name: string) {
+  if (Array.from(name).some((char) => char.charCodeAt(0) > 255)) return name;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(
+      Buffer.from(name, 'latin1'),
+    );
+  } catch {
+    return name;
+  }
+}
+
 export async function validateOutboundPdf(bytes: Buffer, originalName: string) {
   if (bytes.length > MAX_DOCUMENT_BYTES)
     chatFail('VALIDATION_ERROR', '单个文件不能超过 20 MB', 413);
-  let name = originalName;
-  // Multipart clients often send UTF-8 names which Multer exposes as Latin-1.
-  if (Array.from(name).every((char) => char.charCodeAt(0) <= 255)) {
-    try {
-      name = new TextDecoder('utf-8', { fatal: true }).decode(
-        Buffer.from(name, 'latin1'),
-      );
-    } catch {
-      /* The input already represents a legitimate Latin-1 name. */
-    }
-  }
+  let name = decodeUploadFilename(originalName);
   name = (name.split(/[\\/]/).at(-1) ?? '').replace(/[\p{C}]/gu, '').trim();
   if (!/\.pdf$/i.test(name) || !(await matchesDocument(bytes, 'pdf')))
     chatFail('VALIDATION_ERROR', '仅支持有效的 PDF 文件', 400);

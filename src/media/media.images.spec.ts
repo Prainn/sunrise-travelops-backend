@@ -35,6 +35,30 @@ describe('media image boundaries', () => {
     expect(sticker.thumbnail).toBeNull();
     expect(sticker.send).toBeNull();
   });
+  it('keeps transparency and the PNG format when resizing a vehicle photo', async () => {
+    const bytes = await sharp({
+      create: {
+        width: 2400,
+        height: 1200,
+        channels: 4,
+        background: '#ff000080',
+      },
+    })
+      .png()
+      .toBuffer();
+    const p = await prepareImage(bytes, 'image', 'vehicle');
+    expect(p).toMatchObject({
+      mime: 'image/png',
+      ext: 'png',
+      send: null,
+      width: 2000,
+      height: 1000,
+    });
+    expect(await sharp(p.original).metadata()).toMatchObject({
+      format: 'png',
+      hasAlpha: true,
+    });
+  });
   it('rejects oversized, corrupt and active-content files', async () => {
     await expect(
       prepareImage(Buffer.alloc(MAX_IMAGE_BYTES + 1), 'image'),

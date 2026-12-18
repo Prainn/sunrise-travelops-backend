@@ -13,12 +13,8 @@ import {
   RemoteMail,
   OutgoingMail,
 } from '../src/mail/alimail.provider';
-import {
-  MAILBOX,
-  MailMessage,
-  MailReadingMessage,
-  MailThread,
-} from '../src/mail/mail.types';
+import { MAILBOX, MailMessage, MailThread } from '../src/mail/mail.types';
+import type { mailDetailMessages } from '../src/mail/mail-detail';
 import type { CustomerNotes } from '../src/whatsapp/whatsapp.types';
 import { MediaStorage } from '../src/media/media.storage';
 
@@ -52,8 +48,11 @@ async function main() {
     { mail: true },
   );
   const countryId = randomUUID();
+  const firstText =
+    'Body first ' + 'Long itinerary. '.repeat(200) + 'Final stop';
   const firstBody =
-    'Body first\nOn 5 Nov 2026, at 15:06, Office <office@example.test> wrote:\nEarlier turn';
+    firstText +
+    '\nOn 5 Nov 2026, at 15:06, Office <office@example.test> wrote:\nEarlier turn';
   try {
     await h.start({
       from: 1796256024000,
@@ -153,11 +152,12 @@ async function main() {
     let sendCalls = 0,
       unknown = false;
     const mailboxOptions = (actor: typeof mgr) =>
-      h.call<{ mailboxes: string[]; canSwitch: boolean }>(
-        actor,
-        'GET',
-        '/mail/mailboxes',
-      );
+      h.call<{
+        mailboxes: string[];
+        canSwitch: boolean;
+        signature: { name: string } | null;
+        sendBlockedReason: string | null;
+      }>(actor, 'GET', '/mail/mailboxes');
     const integration = () =>
       h.call<MailIntegrationState>(admin, 'GET', '/mail/integration');
     const updateRuntime = (
@@ -207,10 +207,10 @@ async function main() {
       enabled: { get: () => true },
       startAt: { get: () => '2026-11-26T00:00:00Z' },
     });
-    assert.deepEqual(await mailboxOptions(mgr), {
-      mailboxes: [MAILBOX],
-      canSwitch: true,
-    });
+    assert.deepEqual((await mailboxOptions(mgr)).mailboxes, [MAILBOX]);
+    assert.equal((await mailboxOptions(mgr)).canSwitch, true);
+    assert.equal((await mailboxOptions(alice)).signature?.name, 'Alice');
+    assert.equal((await mailboxOptions(alice)).sendBlockedReason, null);
     assert.equal((await mailboxOptions(alice)).canSwitch, false);
     await h.call(
       other,
@@ -331,7 +331,7 @@ async function main() {
     const detail = (actor = mgr) =>
       h.call<
         MailThread & {
-          messages: MailReadingMessage[];
+          messages: ReturnType<typeof mailDetailMessages>;
           canAssign: boolean;
           assignmentBlockedReason: string | null;
           canUpdateCustomer: boolean;
@@ -341,9 +341,40 @@ async function main() {
       >(actor, 'GET', path);
     const original = (await detail()).messages;
     assert.equal(original.length, 2);
-    const source = original.find((msg) => msg.body === b.body)!;
-    const firstMessage = original.find((msg) => msg.body === firstBody)!;
-    assert.equal(firstMessage.authoredBody, 'Body first');
+    const source = original.find((msg) => msg.body === 'Body second')!;
+    const firstMessage = original.find((msg) => msg.bodyDeferred)!;
+    assert.equal(firstMessage.hasOriginal, true);
+    assert.equal(firstMessage.body, firstText.slice(0, 160).trimEnd() + '…');
+    assert(!JSON.stringify(original).includes('Final stop'));
+    assert.equal(JSON.stringify(original).includes('On 5 Nov 2026'), false);
+    const bodyPath = (id: string, part: string) =>
+      path + '/messages/' + id + '/body?part=' + part;
+    const readBody = (id: string, part: string) =>
+      h.call<Pick<MailMessage, 'body' | 'replyContent'>>(
+        mgr,
+        'GET',
+        bodyPath(id, part),
+      );
+    assert.equal((await readBody(firstMessage.id, 'current')).body, firstText);
+    assert.equal((await readBody(firstMessage.id, 'original')).body, firstBody);
+    assert.equal(
+      (await readBody(firstMessage.id, 'quote&quotePosition=1')).body,
+      'Earlier turn',
+    );
+    for (const part of [
+      'quote',
+      'quote&quotePosition=0',
+      'original&quotePosition=1',
+      'invalid',
+    ])
+      await h.call(
+        mgr,
+        'GET',
+        bodyPath(source.id, part),
+        undefined,
+        400,
+        'VALIDATION_ERROR',
+      );
     assert.deepEqual(
       firstMessage.quotedHistory.map((q) => [
         q.sourceMessageId,
@@ -353,7 +384,7 @@ async function main() {
       ]),
       [[firstMessage.id, 1, '2026-11-05 15:06', 'Earlier turn']],
     );
-    assert.equal(source.authoredBody, 'Body second');
+    assert.equal(source.hasOriginal, true);
     assert.deepEqual(source.quotedHistory, []);
     const quoteCount = await h.db.query<{ count: number }[]>(
       'SELECT count(*)::int AS count FROM mail_message_quotes WHERE message_id=ANY($1::uuid[])',
@@ -530,7 +561,7 @@ async function main() {
     type Notes = CustomerNotes & { customerName: string; version: number };
     const initial = await h.call<Notes>(alice, 'GET', notesUrl);
     assert.equal(initial.customerName, 'Customer');
-    assert.equal(initial.requirements, a.subject + '\n\nBody first');
+    assert.equal(initial.requirements, a.subject + '\n\n' + firstText);
     assert.equal(initial.updatedAt, null);
     assert.equal(
       (await h.call<Notes>(alice, 'GET', firstNotesUrl)).contactInfo,
@@ -569,6 +600,22 @@ async function main() {
       { id: string; threadId: string }[]
     >(
       `SELECT id,thread_id AS "threadId" FROM mail_messages WHERE provider_id='third'`,
+    );
+    await h.call(
+      mgr,
+      'GET',
+      bodyPath(foreignSource.id, 'original'),
+      undefined,
+      404,
+      'NOT_FOUND',
+    );
+    await h.call(
+      bob,
+      'GET',
+      bodyPath(source.id, 'current'),
+      undefined,
+      404,
+      'NOT_FOUND',
     );
     const quotedNotes = await h.call<Notes>(
       mgr,
@@ -616,10 +663,7 @@ async function main() {
     assert.equal(ownerMatch.list[0].id, thread.id);
     assert.equal((await byOwner(bob)).total, 0);
     assert.equal((await byOwner(mgr, '&archiveStatus=archived')).total, 0);
-    assert.equal(
-      (await detail()).messages.find((m) => m.id === source.id)?.body,
-      b.body,
-    );
+    assert.equal((await readBody(source.id, 'original')).body, b.body);
     const open = () =>
       h.call<MailMessage>(
         alice,
@@ -630,6 +674,14 @@ async function main() {
       );
     // Discard exercises the same draft ID, actor, version and file cleanup as the reply dialog.
     const disposable = await open();
+    await h.call(
+      mgr,
+      'GET',
+      bodyPath(disposable.id, 'current'),
+      undefined,
+      404,
+      'NOT_FOUND',
+    );
     const discardPath = path + '/drafts/' + disposable.id;
     const replyTo = (messageId: string) =>
       path + '/messages/' + messageId + '/reply';
@@ -845,7 +897,11 @@ async function main() {
     );
     assert.equal(sendCalls, 1);
     const delivered = (await detail()).messages.find((m) => m.id === draft.id)!;
-    assert.equal(delivered.authoredBody, 'Quote ready');
+    assert.equal(delivered.body, 'Quote ready');
+    assert.deepEqual(await readBody(delivered.id, 'current'), {
+      body: delivered.body,
+      replyContent: delivered.replyContent,
+    });
     assert.deepEqual(delivered.replyContent, [
       replyContent[0],
       { insert: '\n' },
@@ -862,7 +918,12 @@ async function main() {
     assert.deepEqual(drafts[0].replyContent, replyContent);
     assert.equal(drafts[0].name, 'Alice');
     assert.equal(drafts[0].parent, b.internetId);
-    assert.deepEqual(delivered.refs, [a.internetId, b.internetId]);
+    assert.equal(delivered.refs, undefined);
+    const [stored] = await h.db.query<{ refs: string[] }[]>(
+      'SELECT refs FROM mail_messages WHERE id=$1',
+      [delivered.id],
+    );
+    assert.deepEqual(stored.refs, [a.internetId, b.internetId]);
     // A customer can reply with only our Message-ID before Sent Items sync runs.
     const directReply = remote('direct-reply', [delivered.internetId!]);
     await h.db.transaction((m) => sync.ingest(m, directReply, true));
@@ -1252,6 +1313,116 @@ async function main() {
       400,
       'VALIDATION_ERROR',
     );
+
+    // Composing starts a separate, author-only draft even for an existing subject.
+    const compose = {
+      mailbox: MAILBOX,
+      to: ['client@example.test'],
+      cc: ['cc@example.test'],
+      subject: 'Same subject',
+      body: 'Hello',
+      replyContent: [
+        { insert: 'Hello', attributes: { bold: true } },
+        { insert: '\n' },
+      ],
+    };
+    await h.call(other, 'POST', '/mail/drafts', compose, 403, 'AUTH_FORBIDDEN');
+    await h.call(
+      alice,
+      'POST',
+      '/mail/drafts',
+      { ...compose, mailbox: secondMailbox },
+      403,
+      'AUTH_FORBIDDEN',
+    );
+    await h.call(
+      alice,
+      'POST',
+      '/mail/drafts',
+      { ...compose, to: ['invalid'] },
+      400,
+      'VALIDATION_ERROR',
+    );
+    const blankDraft = await h.call<MailMessage>(
+      mgr,
+      'POST',
+      '/mail/drafts',
+      { ...compose, mailbox: secondMailbox, to: [], subject: '' },
+      201,
+    );
+    assert.equal(blankDraft.sender.email, secondMailbox);
+    const blankDraftPath = '/mail/threads/' + blankDraft.threadId;
+    await h.call(
+      mgr,
+      'DELETE',
+      blankDraftPath + '/drafts/' + blankDraft.id,
+      { version: blankDraft.version },
+      200,
+    );
+    await h.call(mgr, 'GET', blankDraftPath, undefined, 404, 'NOT_FOUND');
+    const fresh = await h.call<MailMessage>(
+      alice,
+      'POST',
+      '/mail/drafts',
+      compose,
+      201,
+    );
+    assert.notEqual(fresh.threadId, thread.id);
+    assert.equal(fresh.originalId, null);
+    assert.deepEqual(fresh.replyContent, compose.replyContent);
+    const freshThread = '/mail/threads/' + fresh.threadId;
+    const freshDraft = freshThread + '/drafts/' + fresh.id;
+    const getFresh = () =>
+      h.call<MailThread & { messages: MailMessage[] }>(
+        alice,
+        'GET',
+        freshThread,
+      );
+    assert.equal((await getFresh()).ownerId, alice.id);
+    await h.call(mgr, 'GET', freshThread, undefined, 404, 'NOT_FOUND');
+    await h.call(bob, 'GET', freshThread, undefined, 404, 'NOT_FOUND');
+    const edited = await h.call<MailMessage>(alice, 'PUT', freshDraft, {
+      version: fresh.version,
+      to: ['next@example.test'],
+      cc: compose.cc,
+      subject: 'New trip',
+      body: 'Hi',
+    });
+    assert.equal((await getFresh()).customerEmail, 'next@example.test');
+    assert.equal((await getFresh()).subject, 'New trip');
+    const beforeCompose = Number(sendCalls);
+    const sendFresh = () =>
+      h.call<MailMessage>(
+        alice,
+        'POST',
+        freshDraft + '/send',
+        { version: edited.version },
+        201,
+      );
+    unknown = true;
+    assert.equal((await sendFresh()).state, 'unknown');
+    assert.equal((await sendFresh()).state, 'unknown');
+    assert.equal(sendCalls, beforeCompose + 1);
+    assert.equal(drafts.at(-1)?.parent, null);
+    assert.deepEqual(drafts.at(-1)?.references, []);
+    assert.deepEqual(drafts.at(-1)?.cc, [{ email: compose.cc[0] }]);
+    unknown = false;
+    const copy = {
+      ...remote('new-sent'),
+      sender: { email: MAILBOX },
+      marker: fresh.id,
+    };
+    await h.db.transaction((m) => sync.ingest(m, copy, false));
+    assert.equal((await getFresh()).messages.length, 1);
+    assert.equal((await sendFresh()).state, 'sent');
+    assert.equal(sendCalls, beforeCompose + 1);
+    await h.db.transaction((m) =>
+      sync.ingest(m, remote('new-inbound', [copy.internetId!]), true),
+    );
+    const answered = await getFresh();
+    assert.equal(answered.messages.length, 2);
+    assert.equal(answered.ownerId, alice.id);
+    await h.call(bob, 'GET', freshThread, undefined, 404, 'NOT_FOUND');
 
     // The mail switches are environment-only and share WhatsApp's administrator boundary.
     const { runtime } = await integration();

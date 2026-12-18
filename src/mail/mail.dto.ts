@@ -15,6 +15,7 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  Max,
   Min,
   Matches,
 } from 'class-validator';
@@ -35,11 +36,25 @@ export class MailListQuery extends PaginationQueryDto {
     'all' | 'unassigned' | 'mine';
   @IsOptional() @IsString() @MaxLength(200) declare keyword?: string;
 }
+export class MailBodyQuery {
+  @IsIn(['current', 'original', 'quote']) part:
+    'current' | 'original' | 'quote';
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  quotePosition?: number;
+}
 export class ReadMailDto {
   @IsArray() @IsUUID('4', { each: true }) messageIds: string[];
 }
 export class MailVersionDto {
   @IsInt() @Min(1) version: number;
+}
+export class AttachVehiclePdfDto extends MailVersionDto {
+  @IsUUID() vehicleId: string;
+  @Matches(/^[0-9a-f]{64}$/) vehicleVersion: string;
 }
 export class SetMailArchiveDto extends MailVersionDto {
   @IsBoolean() archived: boolean;
@@ -58,6 +73,12 @@ export class SaveMailDraftDto extends MailVersionDto {
   @ValidateNested({ each: true })
   @Type(() => ReplyTextRun)
   replyContent?: ReplyTextRun[] | null;
+}
+
+export class ComposeMailDto extends OmitType(SaveMailDraftDto, [
+  'version',
+] as const) {
+  @IsEmail() @MaxLength(254) mailbox: string;
 }
 
 export class MailCustomerNotesDto extends OmitType(CustomerNotesDto, [

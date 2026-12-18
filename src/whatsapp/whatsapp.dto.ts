@@ -129,6 +129,11 @@ export class SendImageBatchDto {
 
   @IsOptional() @IsUUID() replyToMessageId?: string;
 }
+export class SendVehicleDto {
+  @IsUUID() clientRequestId: string;
+  @IsUUID() vehicleId: string;
+  @Matches(/^[0-9a-f]{64}$/) version: string;
+}
 export class SendDocumentDto {
   @IsUUID() clientRequestId: string;
   @IsUUID() documentId: string;
