@@ -76,9 +76,15 @@ export interface CustomerNotes {
 export const CUSTOMER_NOTES_COLUMNS = `country_item_id AS "countryItemId",planned_days AS "plannedDays",
  start_date::text AS "startDate",pax,contact_info AS "contactInfo",destinations,requirements,
  internal_remark AS "internalRemark",updated_at AS "updatedAt"`;
+// REPLY stores the visible button label alongside its opaque payload, including on past clicks.
+export function messageTextSql(alias: 'm' | 'target') {
+  return `CASE WHEN ${alias}.kind='reply' AND ${alias}.direction='inbound'
+    AND ${alias}.text='' AND jsonb_typeof(${alias}.attachment->'text')='string'
+    THEN ${alias}.attachment->>'text' ELSE ${alias}.text END`;
+}
 export const MESSAGE_COLUMNS = `m.id,m.seq::text,m.account_id AS "accountId",m.conversation_id AS "conversationId",
  m.provider_id AS "providerId",m.task_id AS "taskId",m.client_request_id AS "clientRequestId",m.retry_of AS "retryOf",
- m.direction,m.source,m.kind,m.text,m.attachment,m.status,m.actor_id AS "actorId",m.actor_identity_id AS "actorIdentityId",m.occurred_at AS "occurredAt",
+ m.direction,m.source,m.kind,${messageTextSql('m')} AS text,m.attachment,m.status,m.actor_id AS "actorId",m.actor_identity_id AS "actorIdentityId",m.occurred_at AS "occurredAt",
  m.created_at AS "createdAt",m.updated_at AS "updatedAt",m.error_code AS "errorCode"`;
 export const CONVERSATION_COLUMNS = `c.id,c.account_id AS "accountId",c.contact_id AS "contactId",c.owner_id AS "ownerId",
  u.nickname AS "ownerName",c.inquiry_id AS "inquiryId",c.state,c.version,c.assignment_locked_at AS "assignmentLockedAt",

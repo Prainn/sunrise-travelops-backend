@@ -65,6 +65,7 @@ import {
   CONVERSATION_COLUMNS,
   CONVERSATION_FROM,
   MESSAGE_COLUMNS,
+  messageTextSql,
 } from './whatsapp.types';
 import {
   assertWindow,
@@ -439,7 +440,7 @@ export class WhatsappService {
             WHEN 'reaction' THEN coalesce(attachment->>'emoji','◌')
             WHEN 'edit' THEN attachment#>>'{edit,message,text,body}'
             WHEN 'document' THEN coalesce(attachment#>>'{document,fileName}',text)
-            ELSE text
+            ELSE ${messageTextSql('m')}
           END AS text,
           CASE
             WHEN kind='image' THEN 'image'
@@ -447,7 +448,7 @@ export class WhatsappService {
               THEN attachment#>>'{document,mimeType}' ELSE attachment->>'mimeType'
             END)='application/pdf' THEN 'pdf'
           END AS media_type
-        FROM whatsapp_messages WHERE conversation_id=c.id
+        FROM whatsapp_messages m WHERE conversation_id=c.id
         ORDER BY occurred_at DESC,seq DESC LIMIT 1
       ) lm ON true
       WHERE ${sql} ORDER BY lm.occurred_at DESC NULLS LAST,c.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -556,7 +557,7 @@ export class WhatsappService {
     >(
       `SELECT m.id AS "messageId",ctx.id AS "contextMessageId",
         CASE WHEN target.id IS NOT NULL THEN jsonb_build_object(
-          'id',target.id,'text',left(target.text,280),'kind',target.kind,
+          'id',target.id,'text',left(${messageTextSql('target')},280),'kind',target.kind,
           'direction',target.direction,'source',target.source) ELSE NULL END AS target
        FROM whatsapp_messages m
        LEFT JOIN LATERAL (
