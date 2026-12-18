@@ -9,6 +9,7 @@ import { outboundPaused } from '../common/integration-runtime';
 import { MediaConfig } from '../media/media.config';
 import { MediaStorage } from '../media/media.storage';
 import {
+  MAX_DOCUMENT_BYTES,
   decodeUploadFilename,
   validateOutboundPdf,
 } from '../media/media.document-format';
@@ -25,16 +26,32 @@ import {
   ComposeMailDto,
   MailVersionDto,
   SaveMailDraftDto,
+  SendMailDto,
 } from './mail.dto';
 import { MailRuntime } from './mail-runtime.service';
 import { MailService, mailVersion, messageColumns } from './mail.service';
 import {
+  MailAddress,
   MailMessage,
   mailFail,
   outboundAttachmentType,
   requireMail,
 } from './mail.types';
 import { mailObjectKey, safeMailFileName } from './mail.sync';
+
+function replyRecipients(
+  original: Pick<
+    MailMessage,
+    'direction' | 'recipients' | 'replyTo' | 'sender'
+  >,
+  mailbox: string,
+): MailAddress[] {
+  if (original.direction === 'inbound')
+    return original.replyTo.length ? original.replyTo : [original.sender];
+  return original.recipients.filter(
+    ({ email }) => email.toLowerCase() !== mailbox.toLowerCase(),
+  );
+}
 
 @Injectable()
 export class MailReplies {
@@ -109,12 +126,7 @@ export class MailReplies {
         [source, user.id],
       );
       if (existing) return this.reply(m, thread, existing.id, user);
-      let to = original.replyTo.length ? original.replyTo : [original.sender];
-      if (original.direction === 'outbound') {
-        to = original.recipients.filter(
-          ({ email }) => email.toLowerCase() !== t.mailbox.toLowerCase(),
-        );
-      }
+      const to = replyRecipients(original, t.mailbox);
       const [draft] = await m.query<{ id: string }[]>(
         `INSERT INTO mail_messages(thread_id,original_id,direction,state,subject,sender,recipients,actor_id,is_read)
        VALUES($1,$2,'outbound','draft',$3,$4,$5,$6,true) RETURNING id`,
@@ -132,24 +144,21 @@ export class MailReplies {
       return this.reply(m, thread, draft.id, user);
     });
   }
-  async compose(input: ComposeMailDto, user: AuthenticatedUser) {
+  private async composeOwner(mailbox: string, user: AuthenticatedUser) {
     requireMail(user, 'mail:message:send');
     const { mailboxes, canSwitch } = await this.mail.mailboxAccess(user);
     if (!mailboxes.length) mailFail('CONFLICT', '邮箱接入尚未启用', 409);
-    if (
-      !(canSwitch ? mailboxes : mailboxes.slice(0, 1)).includes(input.mailbox)
-    )
+    if (!(canSwitch ? mailboxes : mailboxes.slice(0, 1)).includes(mailbox))
       mailFail('AUTH_FORBIDDEN', '无权使用该发件邮箱', 403);
+    return canSwitch ? null : user.id;
+  }
+  async compose(input: ComposeMailDto, user: AuthenticatedUser) {
+    const owner = await this.composeOwner(input.mailbox, user);
     return this.db.transaction(async (m) => {
       const [thread] = await m.query<{ id: string }[]>(
         `INSERT INTO mail_threads(mailbox,subject,customer_email,owner_id,last_at,has_inbound)
          VALUES($1,$2,$3,$4,now(),false) RETURNING id`,
-        [
-          input.mailbox,
-          input.subject,
-          input.to[0]?.toLowerCase() ?? '',
-          canSwitch ? null : user.id,
-        ],
+        [input.mailbox, input.subject, input.to[0]?.toLowerCase() ?? '', owner],
       );
       const [draft] = await m.query<{ id: string }[]>(
         `INSERT INTO mail_messages(thread_id,direction,state,subject,sender,actor_id,is_read)
@@ -402,13 +411,92 @@ export class MailReplies {
       return this.reply(m, thread, id, user);
     });
   }
+  private async separateReply(
+    m: EntityManager,
+    draft: MailMessage,
+    mailbox: string,
+    user: AuthenticatedUser,
+    copied: string[],
+  ) {
+    const owner = await this.composeOwner(mailbox, user);
+    const next = randomUUID();
+    await m.query(
+      `INSERT INTO mail_threads(id,mailbox,subject,customer_email,owner_id,last_at,has_inbound)
+       VALUES($1,$2,$3,$4,$5,now(),false)`,
+      [
+        next,
+        mailbox,
+        draft.subject,
+        draft.recipients[0].email.toLowerCase(),
+        owner,
+      ],
+    );
+    // Ordinary files are bound to a thread path. Shared vehicle PDFs keep their reference.
+    const files = await m.query<
+      { id: string; key: string; name: string; size: number }[]
+    >(
+      `SELECT id,object_key AS key,file_name AS name,size_bytes::integer AS size
+       FROM mail_attachments WHERE message_id=$1 AND removed_at IS NULL AND vehicle_pdf_id IS NULL FOR UPDATE`,
+      [draft.id],
+    );
+    for (const file of files) {
+      const env = this.media.environment;
+      if (
+        file.key !== mailObjectKey(env, draft.threadId, file.id) ||
+        file.size > MAX_DOCUMENT_BYTES
+      )
+        mailFail('CONFLICT', '附件暂不可读取', 409);
+      const key = mailObjectKey(env, next, file.id);
+      try {
+        const { url } = await this.storage.signDocument(
+          file.key,
+          'download',
+          file.name,
+        );
+        const source = await this.storage.openPrivateObject(
+          file.key,
+          url,
+          file.size,
+        );
+        copied.push(key);
+        await this.storage.putMail(
+          key,
+          Buffer.from(await new Response(source).arrayBuffer()),
+          file.size,
+        );
+      } catch {
+        mailFail('CONFLICT', '附件转存失败，未发送邮件，请稍后重试', 409);
+      }
+      // The existing cleanup worker only sees the previous object after commit.
+      await m.query(
+        `INSERT INTO mail_attachments(file_name,size_bytes,object_key,removed_at)
+         SELECT file_name,size_bytes,object_key,now() FROM mail_attachments WHERE id=$1`,
+        [file.id],
+      );
+      await m.query('UPDATE mail_attachments SET object_key=$2 WHERE id=$1', [
+        file.id,
+        key,
+      ]);
+    }
+    // An explicitly rejected attempt may already have registered its Message-ID.
+    await m.query(
+      'UPDATE mail_thread_keys SET thread_id=$1 WHERE thread_id=$2 AND internet_id=$3',
+      [next, draft.threadId, draft.internetId],
+    );
+    await m.query(
+      'UPDATE mail_messages SET thread_id=$2,original_id=NULL WHERE id=$1',
+      [draft.id, next],
+    );
+    return next;
+  }
   async send(
     thread: string,
     id: string,
-    input: MailVersionDto,
+    input: SendMailDto,
     user: AuthenticatedUser,
   ) {
-    const job = await this.db.transaction(async (m) => {
+    const copied: string[] = [];
+    const preparing = this.db.transaction(async (m) => {
       const { outboundEnabled } = await this.runtime.state(m, true);
       const draft = await this.reply(m, thread, id, user, true);
       if (['preparing', 'sending', 'sent', 'unknown'].includes(draft.state))
@@ -416,6 +504,8 @@ export class MailReplies {
       this.editable(draft, input.version);
       if (!this.provider.enabled) mailFail('CONFLICT', '邮箱接入尚未启用', 409);
       if (!outboundEnabled) outboundPaused();
+      if (!draft.subject.trim().replace(/^(?:re\s*:\s*)+/i, ''))
+        mailFail('VALIDATION_ERROR', '请填写邮件主题', 400);
       if (
         !draft.recipients.length ||
         (!draft.body.trim() && !draft.attachments.length)
@@ -425,7 +515,7 @@ export class MailReplies {
         draft.attachments.some((file) => !outboundAttachmentType(file.fileName))
       )
         mailFail('VALIDATION_ERROR', '请先移除非 PDF 或图片的附件再发送', 400);
-      const original = draft.originalId
+      let original = draft.originalId
         ? await this.replySource(m, thread, draft.originalId, true)
         : null;
       const [{ name, mailbox }] = await m.query<
@@ -436,6 +526,31 @@ export class MailReplies {
       );
       if (!name)
         mailFail('VALIDATION_ERROR', '请先在账号资料中填写英文名', 400);
+      const previous = new Set(
+        original
+          ? replyRecipients(original, mailbox).map(({ email }) =>
+              email.trim().toLowerCase(),
+            )
+          : [],
+      );
+      const replaced =
+        !!original &&
+        !draft.recipients.some(({ email }) =>
+          previous.has(email.trim().toLowerCase()),
+        );
+      if (replaced && !input.asNew)
+        throw new BusinessException({
+          code: 'CONFLICT',
+          status: 409,
+          message: '收件人已全部更换，请转为新邮件发送',
+          details: { reason: 'MAIL_RECIPIENTS_CHANGED' },
+        });
+      if (input.asNew && !replaced)
+        mailFail('CONFLICT', '当前草稿无需转为新邮件，请刷新后重试', 409);
+      const target = replaced
+        ? await this.separateReply(m, draft, mailbox, user, copied)
+        : thread;
+      if (replaced) original = null;
       const signature = mailSignature(name);
       const references = original
         ? [
@@ -449,11 +564,23 @@ export class MailReplies {
       );
       return {
         mailbox,
+        target,
         draft,
         name,
         parent: original?.internetId ?? null,
         references,
       };
+    });
+    const job = await preparing.catch(async (error: unknown) => {
+      // A lost commit response must never cause deletion of a live attachment.
+      if (copied.length) {
+        const [saved] = await this.db.query<{ id: string }[]>(
+          'SELECT id FROM mail_attachments WHERE object_key=ANY($1::text[]) LIMIT 1',
+          [copied],
+        );
+        if (!saved) await this.storage.remove(copied).catch(() => undefined);
+      }
+      throw error;
     });
     if (!job) return this.reply(this.db.manager, thread, id, user);
     const revision = job.draft.version + 1;
@@ -516,7 +643,7 @@ export class MailReplies {
         );
         await m.query(
           'UPDATE mail_threads SET last_at=greatest(last_at,now()) WHERE id=$1',
-          [thread],
+          [job.target],
         );
       });
     } catch (error) {
@@ -531,6 +658,6 @@ export class MailReplies {
         [id, state, revision],
       );
     }
-    return this.reply(this.db.manager, thread, id, user);
+    return this.reply(this.db.manager, job.target, id, user);
   }
 }

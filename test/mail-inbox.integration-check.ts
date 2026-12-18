@@ -1284,6 +1284,7 @@ async function main() {
       '/mail/threads/' + secondThread + '/drafts/' + secondDraft.id;
     const ready = await h.call<MailMessage>(alice, 'PUT', secondDraftPath, {
       ...draftInput,
+      to: ['CLIENT@example.test', 'also@example.test'],
       version: secondDraft.version,
     });
     unknown = false;
@@ -1423,6 +1424,137 @@ async function main() {
     assert.equal(answered.messages.length, 2);
     assert.equal(answered.ownerId, alice.id);
     await h.call(bob, 'GET', freshThread, undefined, 404, 'NOT_FOUND');
+
+    // Reopening a reply must compare against the original To, not the last saved To.
+    const openChanged = () =>
+      h.call<MailMessage>(
+        alice,
+        'POST',
+        freshThread + '/messages/' + fresh.id + '/reply',
+        undefined,
+        201,
+      );
+    const changed = await openChanged();
+    const changedPath = freshThread + '/drafts/' + changed.id;
+    const changedBody = await h.call<MailMessage>(alice, 'PUT', changedPath, {
+      version: changed.version,
+      to: ['another@example.test'],
+      cc: ['next@example.test'],
+      body: compose.body,
+      replyContent: compose.replyContent,
+      subject: 'Private booking',
+    });
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(pdf)]), 'booking.pdf');
+    const withPdf = await h.call<MailMessage>(
+      alice,
+      'POST',
+      changedPath + '/attachments',
+      form,
+      201,
+    );
+    const priorCalls = Number(sendCalls);
+    const priorDrafts = drafts.length;
+    const sendPath = changedPath + '/send';
+    await h.call(
+      alice,
+      'POST',
+      sendPath,
+      { version: withPdf.version },
+      409,
+      'CONFLICT',
+    );
+    assert.deepEqual((await openChanged()).recipients, changedBody.recipients);
+    await h.call(
+      alice,
+      'POST',
+      sendPath,
+      { version: changedBody.version, asNew: true },
+      409,
+      'CONFLICT',
+    );
+    await h.call(
+      bob,
+      'POST',
+      sendPath,
+      { version: withPdf.version, asNew: true },
+      404,
+      'NOT_FOUND',
+    );
+    assert.equal(drafts.length, priorDrafts);
+    assert.equal(sendCalls, priorCalls);
+    const oldKey =
+      'private/dev/email/' +
+      fresh.threadId +
+      '/' +
+      withPdf.attachments[0].id +
+      '.bin';
+    const beforeRead = storage.openPrivateObject.bind(storage);
+    storage.openPrivateObject = async (key, url, size) => {
+      assert.equal(key, oldKey);
+      assert.equal(size, pdf.length);
+      return (await fetch(url)).body!;
+    };
+    const deliverNew = { version: withPdf.version, asNew: true };
+    const putMail = storage.putMail.bind(storage);
+    storage.putMail = async (...args) => {
+      await putMail(...args);
+      throw new Error('simulated copy failure');
+    };
+    const objectCount = objects.size;
+    await h.call(alice, 'POST', sendPath, deliverNew, 409, 'CONFLICT');
+    assert.equal((await openChanged()).id, changed.id);
+    assert.equal(objects.size, objectCount);
+    assert.equal(drafts.length, priorDrafts);
+    storage.putMail = putMail;
+    const separateMail = await h.call<MailMessage>(
+      alice,
+      'POST',
+      sendPath,
+      deliverNew,
+      201,
+    );
+    storage.openPrivateObject = beforeRead;
+    assert.notEqual(separateMail.threadId, fresh.threadId);
+    assert.equal(separateMail.originalId, null);
+    assert.equal(separateMail.state, 'sent');
+    assert.deepEqual(separateMail.refs, []);
+    assert.deepEqual(separateMail.attachments, withPdf.attachments);
+    assert.deepEqual(uploads.get('booking.pdf'), pdf);
+    assert.deepEqual(
+      objects.get(oldKey.replace(fresh.threadId, separateMail.threadId)),
+      pdf,
+    );
+    const outbound = drafts.at(-1)!;
+    assert.equal(outbound.parent, null);
+    assert.deepEqual(outbound.references, []);
+    assert.equal(outbound.subject, changedBody.subject);
+    assert.equal(outbound.body, compose.body);
+    assert.deepEqual(outbound.replyContent, compose.replyContent);
+    assert.deepEqual(outbound.to, changedBody.recipients);
+    assert.deepEqual(outbound.cc, changedBody.cc);
+    await h.call(alice, 'POST', sendPath, deliverNew, 404, 'NOT_FOUND');
+    assert.equal(sendCalls, priorCalls + 1);
+    await h.db.transaction((m) =>
+      sync.ingest(
+        m,
+        {
+          ...remote('separate-inbound', [separateMail.internetId!]),
+          sender: { email: 'another@example.test' },
+          replyTo: [],
+        },
+        true,
+      ),
+    );
+    const splitDetail = await h.call<MailThread & { messages: MailMessage[] }>(
+      alice,
+      'GET',
+      '/mail/threads/' + separateMail.threadId,
+    );
+    assert.equal(splitDetail.messages.length, 2);
+    assert.equal(splitDetail.ownerId, alice.id);
+    assert.equal(splitDetail.customerEmail, 'another@example.test');
+    assert.equal((await getFresh()).messages.length, 2);
 
     // The mail switches are environment-only and share WhatsApp's administrator boundary.
     const { runtime } = await integration();
