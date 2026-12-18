@@ -27,7 +27,10 @@ export async function downloadProviderMedia(value: unknown): Promise<Buffer> {
   });
   return readImageBytes(response);
 }
-export async function readImageBytes(response: Response): Promise<Buffer> {
+export async function readImageBytes(
+  response: Response,
+  maxBytes = MAX_IMAGE_BYTES,
+): Promise<Buffer> {
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(
@@ -37,7 +40,7 @@ export async function readImageBytes(response: Response): Promise<Buffer> {
     );
   }
   if (
-    Number(response.headers.get('content-length') ?? 0) > MAX_IMAGE_BYTES ||
+    Number(response.headers.get('content-length') ?? 0) > maxBytes ||
     !response.body
   ) {
     await response.body?.cancel();
@@ -51,7 +54,7 @@ export async function readImageBytes(response: Response): Promise<Buffer> {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > MAX_IMAGE_BYTES) throw new Error('MEDIA_TOO_LARGE');
+      if (size > maxBytes) throw new Error('MEDIA_TOO_LARGE');
       chunks.push(Buffer.from(value));
     }
     return Buffer.concat(chunks);
@@ -62,10 +65,11 @@ export async function readImageBytes(response: Response): Promise<Buffer> {
 export async function prepareImage(
   bytes: Buffer,
   kind: 'image' | 'sticker',
-  management = false,
-  vehicle = false,
+  source: 'message' | 'management' | 'vehicle' = 'message',
 ) {
-  const maxBytes = management ? MAX_MANAGEMENT_IMAGE_BYTES : MAX_IMAGE_BYTES;
+  const vehicle = source === 'vehicle';
+  const maxBytes =
+    source === 'message' ? MAX_IMAGE_BYTES : MAX_MANAGEMENT_IMAGE_BYTES;
   if (!bytes.length || bytes.length > maxBytes)
     throw new Error('MEDIA_TOO_LARGE');
   const image = sharp(bytes, { limitInputPixels: 40000000, failOn: 'error' });
@@ -116,8 +120,7 @@ export async function prepareImage(
         ? resized.png({ compressionLevel: 9 })
         : resized.jpeg({ quality: 90 })
     ).toBuffer({ resolveWithObject: true });
-    if (original.data.length > MAX_IMAGE_BYTES)
-      throw new Error('MEDIA_TOO_LARGE');
+    if (original.data.length > maxBytes) throw new Error('MEDIA_TOO_LARGE');
     return {
       original: original.data,
       thumbnail,
@@ -128,7 +131,9 @@ export async function prepareImage(
     };
   }
   const send =
-    kind === 'image' && !management && !['jpeg', 'png'].includes(meta.format)
+    kind === 'image' &&
+    source === 'message' &&
+    !['jpeg', 'png'].includes(meta.format)
       ? await image
           .clone()
           .rotate()

@@ -874,6 +874,16 @@ async function main() {
       'VALIDATION_ERROR',
     );
   }
+  const atLimit = Buffer.alloc(MAX_MANAGEMENT_IMAGE_BYTES);
+  largePng.copy(atLimit);
+  await h.call(
+    root,
+    'POST',
+    gallery + '/photos',
+    vehicleFile(Buffer.alloc(atLimit.length + 1), 'image/png', 'over.png'),
+    413,
+    'PAYLOAD_TOO_LARGE',
+  );
   const photos = [];
   for (let i = 0; i < 3; i++) {
     const form =
@@ -883,7 +893,7 @@ async function main() {
             'image/jpeg',
             'photo.jpeg',
           )
-        : vehicleFile(bytes, 'image/png', 'photo.png');
+        : vehicleFile(i === 2 ? atLimit : bytes, 'image/png', 'photo.png');
     const photo = await h.call<{ assetId: string }>(
       root,
       'POST',
@@ -971,6 +981,7 @@ async function main() {
     assert.equal(originalUrl, 'https://media.example.test/' + key);
     const stored = written.get(key);
     assert.ok(stored);
+    if (index === 0) assert(stored.length > MAX_IMAGE_BYTES);
     assert.equal(
       (await sharp(stored).metadata()).format,
       ext === 'png' ? 'png' : 'jpeg',

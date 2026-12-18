@@ -1,5 +1,5 @@
 import { CreateTransportDto } from '../resources/transports/dto/transport.dto';
-import { readImageBytes } from './media.images';
+import { MAX_MANAGEMENT_IMAGE_BYTES, readImageBytes } from './media.images';
 import {
   Body,
   Controller,
@@ -43,7 +43,7 @@ import { Permissions } from '../auth/decorators/permissions.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { chatFail } from '../whatsapp/whatsapp.policy';
-import { imageFile, imageUploadOptions } from './media.controller';
+import { imageFile, managementImageUploadOptions } from './media.controller';
 import { MediaService } from './media.service';
 import {
   lockedVehicle,
@@ -151,13 +151,19 @@ export class VehicleGalleryController {
 
   @Post('photos')
   @Permissions('website:config:update')
-  @UseInterceptors(FileInterceptor('file', imageUploadOptions))
+  @UseInterceptors(FileInterceptor('file', managementImageUploadOptions))
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
       type: 'object',
       required: ['file'],
-      properties: { file: { type: 'string', format: 'binary' } },
+      properties: {
+        file: {
+          type: 'string',
+          format: 'binary',
+          description: 'JPEG 或 PNG，最大 10 MiB',
+        },
+      },
     },
   })
   async upload(
@@ -289,7 +295,7 @@ export class VehicleGalleryController {
         redirect: 'error',
         signal: AbortSignal.timeout(15000),
       });
-      const bytes = await readImageBytes(response);
+      const bytes = await readImageBytes(response, MAX_MANAGEMENT_IMAGE_BYTES);
       return new StreamableFile(bytes, {
         type: photo.originalUrl.endsWith('.png') ? 'image/png' : 'image/jpeg',
       });

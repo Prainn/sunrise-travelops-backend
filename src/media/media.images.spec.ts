@@ -46,7 +46,7 @@ describe('media image boundaries', () => {
     })
       .png()
       .toBuffer();
-    const p = await prepareImage(bytes, 'image', false, true);
+    const p = await prepareImage(bytes, 'image', 'vehicle');
     expect(p).toMatchObject({
       mime: 'image/png',
       ext: 'png',

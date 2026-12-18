@@ -379,8 +379,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
       const prepared = await prepareImage(
         bytes,
         'image',
-        management && !vehicle,
-        vehicle,
+        vehicle ? 'vehicle' : management ? 'management' : 'message',
       );
       const [row] = await this.db.query<MediaResource[]>(
         `INSERT INTO oss_resources(id,environment,name,kind,source,actor_id,conversation_id,state) VALUES($1,$2,$3,'image',$4,$5,$6,'processing') RETURNING *`,
@@ -405,7 +404,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
         chatFail(
           'VALIDATION_ERROR',
           error.message === 'MEDIA_TOO_LARGE'
-            ? management && !vehicle
+            ? management
               ? `单张图片不能超过 ${MAX_MANAGEMENT_IMAGE_BYTES / (1024 * 1024)} MiB`
               : '单张图片不能超过5MB'
             : vehicle
