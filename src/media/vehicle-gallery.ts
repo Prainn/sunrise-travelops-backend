@@ -83,7 +83,7 @@ export async function lockedVehicle(
   version: string,
 ) {
   const rows = await manager.query<VehicleRow[]>(
-    `SELECT ${VEHICLE_COLUMNS} FROM website_vehicles WHERE id=$1 FOR UPDATE`,
+    `SELECT ${VEHICLE_COLUMNS} FROM website_vehicles WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`,
     [id],
   );
   if (!rows.length) chatFail('NOT_FOUND', '车型不存在', 404);

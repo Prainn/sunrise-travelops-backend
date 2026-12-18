@@ -1,4 +1,5 @@
 /** Isolated database + synthetic media; no cloud writes or customer sends. */
+import { SoftDeleteWebsiteVehicles1796256057000 } from '../src/migrations/1796256057000-SoftDeleteWebsiteVehicles';
 import { MailVehiclePdfs1796256056000 } from '../src/migrations/1796256056000-MailVehiclePdfs';
 import { MAILBOX, MailMessage } from '../src/mail/mail.types';
 import { MailSync } from '../src/mail/mail.sync';
@@ -40,7 +41,7 @@ const h = new IsolationHarness(
       'synthetic-media-source-token-not-production-0000',
     OSS_MEDIA_ENABLED: 'false',
   },
-  { mail: true },
+  { mail: true, operationAudit: true },
 );
 type Resource = {
   id: string;
@@ -93,6 +94,8 @@ async function main() {
   // Rebuild the media table from legacy messages, then reapply its size migration.
   const runner = h.db.createQueryRunner();
   const pdfMigration = new MailVehiclePdfs1796256056000();
+  const deletion = new SoftDeleteWebsiteVehicles1796256057000();
+  await deletion.down(runner);
   await pdfMigration.down(runner);
   await new IndependentWebsiteVehicles1796256055000().down(runner);
   await new WebsiteVehiclePhotos1796256054000().down(runner);
@@ -100,6 +103,7 @@ async function main() {
   await runner.release();
   await h.db.query('DELETE FROM migrations WHERE name=ANY($1::text[])', [
     [
+      'SoftDeleteWebsiteVehicles1796256057000',
       'MailVehiclePdfs1796256056000',
       'IndependentWebsiteVehicles1796256055000',
       'WebsiteVehiclePhotos1796256054000',
@@ -131,7 +135,7 @@ async function main() {
     "INSERT INTO resource_transports(id,code,name,seats,service_level,unit) VALUES($1,next_business_code('VEH'),'宇通38座',38,'standard','vehicleDay')",
     [ordinaryId],
   );
-  assert.equal((await h.db.runMigrations()).length, 5);
+  assert.equal((await h.db.runMigrations()).length, 6);
   assert.equal((await h.db.runMigrations()).length, 0);
   const cid = (
     await h.call<Page<Conversation>>(actor, 'GET', '/whatsapp/conversations')
@@ -791,6 +795,7 @@ async function main() {
   const legacyRunner = h.db.createQueryRunner();
   try {
     const migration = new IndependentWebsiteVehicles1796256055000();
+    await deletion.down(legacyRunner);
     await pdfMigration.down(legacyRunner);
     await migration.down(legacyRunner);
     await legacyRunner.query(`INSERT INTO resource_transports(code,name,seats,service_level,unit)
@@ -803,6 +808,7 @@ async function main() {
     await legacyRunner.startTransaction();
     await migration.up(legacyRunner);
     await pdfMigration.up(legacyRunner);
+    await deletion.up(legacyRunner);
     await legacyRunner.commitTransaction();
   } finally {
     if (legacyRunner.isTransactionActive)
@@ -1039,6 +1045,8 @@ async function main() {
       status,
       status === 201 ? 'SUCCESS' : 'CONFLICT',
     );
+  let latestDraft: MailMessage;
+  let savedPdfPath: string;
   const pdfKeys: string[] = [];
   let reads = 0;
   storage.putMail = (key, data, size) => {
@@ -1143,7 +1151,8 @@ async function main() {
       version: internal.version,
       photos: [...photos].reverse(),
     });
-    await attach(same, changed);
+    latestDraft = await attach(same, changed);
+    savedPdfPath = downloadPath;
     assert.equal(pdfKeys.length, 2);
     assert.equal(reads, 6);
     assert.notEqual(pdfKeys[0], pdfKeys[1]);
@@ -1172,12 +1181,17 @@ async function main() {
   assert.equal(queued.kind, 'carousel');
   assert.ok(!JSON.stringify(queued.attachment).includes('private edit'));
   assert.ok(!JSON.stringify(queued.attachment).includes('internal'));
-  await h.call(root, 'PUT', vehiclePath, {
-    ...basics,
-    status: 'disabled',
-    version: savedGallery.version,
-    photos: [],
-  });
+  const clearedGallery = await h.call<VehicleGallery>(
+    root,
+    'PUT',
+    vehiclePath,
+    {
+      ...basics,
+      status: 'disabled',
+      version: savedGallery.version,
+      photos: [],
+    },
+  );
   assert.equal(
     (await h.call<ChatMessage>(actor, 'POST', vehicleMessage, sendVehicle, 201))
       .id,
@@ -1190,6 +1204,78 @@ async function main() {
     { ...sendVehicle, clientRequestId: randomUUID() },
     409,
     'CONFLICT',
+  );
+  const restored = await h.call<VehicleGallery>(root, 'PUT', vehiclePath, {
+    ...input,
+    version: clearedGallery.version,
+  });
+  const removePath = vehiclePath + '?version=' + restored.version;
+  await h.call(actor, 'DELETE', removePath, undefined, 403, 'AUTH_FORBIDDEN');
+  await h.call(root, 'DELETE', vehiclePath, undefined, 400, 'VALIDATION_ERROR');
+  await h.call(
+    root,
+    'DELETE',
+    vehiclePath + '?version=' + vehicle.version,
+    undefined,
+    409,
+    'CONFLICT',
+  );
+  await h.call(root, 'DELETE', removePath, undefined, 204);
+  await h.call(
+    mailRoot,
+    'POST',
+    draftPath(latestDraft) + '/vehicle-pdf',
+    {
+      version: latestDraft.version,
+      vehicleId,
+      vehicleVersion: restored.version,
+    },
+    404,
+    'NOT_FOUND',
+  );
+  assert(
+    (await h.call<{ url: string }>(mailRoot, 'GET', savedPdfPath)).url.includes(
+      pdfKeys[0],
+    ),
+  );
+  await h.call(
+    root,
+    'DELETE',
+    gallery + '/' + disabled.id + '?version=' + disabled.version,
+    undefined,
+    204,
+  );
+  await h.call(root, 'DELETE', removePath, undefined, 404, 'NOT_FOUND');
+  assert.deepEqual(
+    await h.db.query(
+      "SELECT detail::jsonb->>'recordId' AS id FROM operation_logs WHERE category='website-config' AND action='删除独立站车型' AND success AND detail::jsonb->>'recordId'=$1",
+      [vehicleId],
+    ),
+    [{ id: vehicleId }],
+  );
+  await h.call(root, 'PUT', vehiclePath, input, 404, 'NOT_FOUND');
+  for (const suffix of ['', '?channel=mail', '?channel=whatsapp']) {
+    const page = await h.call<Page<VehicleGallery>>(
+      actor,
+      'GET',
+      gallery + suffix,
+    );
+    assert(!page.list.some((v) => v.id === vehicleId));
+  }
+  assert.deepEqual(
+    await h.db.query(
+      'SELECT v.updated_by,count(p.asset_id)::int AS photos FROM website_vehicles v JOIN website_vehicle_photos p ON p.vehicle_id=v.id WHERE v.id=$1 AND v.deleted_at IS NOT NULL GROUP BY v.updated_by',
+      [vehicleId],
+    ),
+    [{ updated_by: root.id, photos: 3 }],
+  );
+  await h.call(
+    actor,
+    'POST',
+    vehicleMessage,
+    { ...sendVehicle, clientRequestId: randomUUID() },
+    404,
+    'NOT_FOUND',
   );
   const detail = await h.call<Resource>(
     root,
@@ -1231,7 +1317,7 @@ async function main() {
     201,
   );
   assert.deepEqual(resent.attachment, queued.attachment);
-  // The gallery is already empty. Resolve the clicked photo from the sent snapshot, off-page.
+  // The vehicle is soft-deleted. Resolve the clicked photo from the sent snapshot, off-page.
   provider.send = () =>
     Promise.resolve({ status: 'accepted', providerId: 'saved-carousel' });
   assert.equal(await service.dispatchOne(), true);

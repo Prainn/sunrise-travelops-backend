@@ -33,6 +33,10 @@ export interface MediaResource extends MediaCatalogRow {
   version: number;
 }
 
+const ACTIVE_VEHICLE_PHOTOS = `SELECT photo.asset_id FROM website_vehicle_photos photo
+  JOIN website_vehicles vehicle ON vehicle.id=photo.vehicle_id
+  WHERE photo.position IS NOT NULL AND vehicle.deleted_at IS NULL`;
+
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -187,7 +191,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
               coalesce(p."references",(SELECT count(*)::int FROM whatsapp_messages m
                 WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id
                OR (m.kind='carousel' AND (m.attachment->'vehicleAssetIds') ? p.id::text))+
-               (SELECT count(*)::int FROM website_vehicle_photos v WHERE v.asset_id=p.id AND v.position IS NOT NULL)) AS "references"
+               (SELECT count(*)::int FROM (${ACTIVE_VEHICLE_PHOTOS}) v WHERE v.asset_id=p.id)) AS "references"
        FROM paged p ORDER BY p.created_at DESC,p.id DESC`,
       [...args, query.pageSize, (query.page - 1) * query.pageSize],
     );
@@ -215,7 +219,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
               coalesce(p."references",(SELECT count(*)::int FROM whatsapp_messages m
                 WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id
                OR (m.kind='carousel' AND (m.attachment->'vehicleAssetIds') ? p.id::text))+
-               (SELECT count(*)::int FROM website_vehicle_photos v WHERE v.asset_id=p.id AND v.position IS NOT NULL)) AS "references"
+               (SELECT count(*)::int FROM (${ACTIVE_VEHICLE_PHOTOS}) v WHERE v.asset_id=p.id)) AS "references"
        FROM resources p WHERE p.id=$4`,
       [...this.catalogParams(user), id],
     );
@@ -290,7 +294,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     const [v] = await m.query<{ n: number }[]>(
       `SELECT (SELECT count(*)::int FROM whatsapp_messages WHERE attachment->>'mediaAssetId'=$1 OR id=$2
         OR (kind='carousel' AND (attachment->'vehicleAssetIds') ? $1))+
-        (SELECT count(*)::int FROM website_vehicle_photos WHERE asset_id=$1::text::uuid AND position IS NOT NULL) AS n`,
+        (SELECT count(*)::int FROM (${ACTIVE_VEHICLE_PHOTOS}) v WHERE v.asset_id=$1::text::uuid) AS n`,
       [r.id, r.message_id],
     );
     return v.n;

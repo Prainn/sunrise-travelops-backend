@@ -2,6 +2,8 @@ import { CreateTransportDto } from '../resources/transports/dto/transport.dto';
 import {
   Body,
   Controller,
+  Delete,
+  HttpCode,
   Get,
   Param,
   ParseUUIDPipe,
@@ -18,6 +20,7 @@ import {
   ApiConsumes,
   ApiBody,
   OmitType,
+  IntersectionType,
 } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
@@ -73,9 +76,14 @@ class CreateGalleryDto extends OmitType(CreateTransportDto, ['code'] as const) {
   photos: VehiclePhotoDto[];
 }
 
-class SaveGalleryDto extends CreateGalleryDto {
+class VehicleVersionQuery {
   @Matches(/^[0-9a-f]{64}$/) version: string;
 }
+
+class SaveGalleryDto extends IntersectionType(
+  CreateGalleryDto,
+  VehicleVersionQuery,
+) {}
 
 @ApiTags('Website vehicle galleries')
 @ApiBearerAuth()
@@ -99,7 +107,7 @@ export class VehicleGalleryController {
   ) {
     this.check(user);
     const { page, pageSize, channel } = query;
-    const where = `FROM website_vehicles t WHERE (t.code ILIKE $1 OR t.name ILIKE $1)
+    const where = `FROM website_vehicles t WHERE t.deleted_at IS NULL AND (t.code ILIKE $1 OR t.name ILIKE $1)
       AND ($2::int=0 OR (t.status='enabled' AND (SELECT count(*) FROM website_vehicle_photos p
         JOIN oss_resources r ON r.id=p.asset_id WHERE p.vehicle_id=t.id AND p.position IS NOT NULL
         AND r.environment=$3 AND r.state='ready') >= $2))`;
@@ -201,6 +209,24 @@ export class VehicleGalleryController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.write(input, user, { id, version: input.version });
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @Permissions('website:config:update')
+  async remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: VehicleVersionQuery,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    this.check(user);
+    await this.db.transaction(async (m) => {
+      await lockedVehicle(m, this.media.config, id, query.version);
+      await m.query(
+        'UPDATE website_vehicles SET deleted_at=now(),updated_at=now(),updated_by=$2 WHERE id=$1',
+        [id, user.id],
+      );
+    });
   }
 
   private write(
