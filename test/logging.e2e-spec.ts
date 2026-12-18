@@ -333,7 +333,7 @@ describe('structured HTTP logging (e2e)', () => {
     );
   });
 
-  it('logs routes excluded from the global API prefix exactly once', async () => {
+  it('logs registration once without attribution or reference data', async () => {
     output.length = 0;
     await request(server)
       .post('/v1/whatsapp/register')
@@ -355,12 +355,11 @@ describe('structured HTTP logging (e2e)', () => {
       statusCode: 201,
       context: 'ExcludedLoggingController',
       handler: 'register',
-      body: {
-        whatsapp_reference: 'PRIVATE_REFERENCE',
-        website_inquiry_id: 'WEB-123',
-        utm_campaign: 'autumn-campaign',
-      },
       msg: 'HTTP request completed',
     });
+    expect(matching[0]).not.toHaveProperty('body');
+    expect(output.join('')).not.toMatch(
+      /PRIVATE_REFERENCE|WEB-123|autumn-campaign/,
+    );
   });
 });

@@ -15,7 +15,8 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiExcludeController } from '@nestjs/swagger';
-import { Request, Response } from 'express';
+import { Throttle } from '@nestjs/throttler';
+import type { Request, Response } from 'express';
 import { Public } from '../auth/decorators/public.decorator';
 import { WhatsappListQueryDto } from './whatsapp-list.dto';
 import { WhatsappRegisterDto } from './whatsapp-register.dto';
@@ -31,6 +32,7 @@ export class LynxController {
 
   @Public()
   @Post('whatsapp/register')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Header('Cache-Control', 'no-store')
   async register(
     @Body() body: WhatsappRegisterDto,

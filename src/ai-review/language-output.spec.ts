@@ -1,4 +1,9 @@
-import { languageOutput, languagePrompt } from './language-output';
+import {
+  checkNumberReview,
+  languageOutput,
+  languagePrompt,
+  NumberMismatch,
+} from './language-output';
 import type { LanguageTaskDto } from './language.dto';
 
 const task: LanguageTaskDto = {
@@ -91,8 +96,7 @@ describe('商务邮件润色', () => {
       email('Visit https://example.org', 'Visit https://other.org', 'Best'),
     ).toThrow('链接');
   });
-  it('不接受数字变化、虚构署名或通过结束语添加正文', () => {
-    expect(() => email('2 rooms', '3 rooms', 'Best')).toThrow('数字');
+  it('不接受虚构署名或通过结束语添加正文', () => {
     expect(() => email('Hello', 'Hello', 'Best', 'Alex')).toThrow('署名');
     expect(() => email('Hello', 'Hello', 'Best,\nAlex')).toThrow('结束语');
   });
@@ -106,54 +110,47 @@ describe('商务邮件润色', () => {
   });
 });
 
-describe.each(['translate', 'polish', 'email'] as const)(
-  '%s 数字核对',
-  (mode) => {
-    const run = (input: string, result: string) =>
-      languageOutput(
-        { ...task, mode, input },
-        JSON.stringify({
-          sourceLanguage: 'zh',
-          result,
-          ...(mode === 'email' ? { closing: 'Best', signature: '' } : {}),
-        }),
-      );
-    it('序号紧接日期、月份、英文数量和重复的日号', () => {
-      expect(
-        run(
-          '关于2段动车：\n1.一等座不足4张，购买二等座\n2.尽量安排2个靠窗座位\n3.12月29日提前30-60分钟\n22号导游，22号确认',
-          'For the two train journeys:\n1) Fewer than four first-class tickets remain. Book second class.\n2) Try for two window seats.\n3. On December 29, arrive 30–60 minutes early.\nGuide on the 22nd, confirm on the 22nd.',
-        ).result,
-      ).toContain('December 29');
-    });
-    it.each([
-      ['2026年12月29日，2人', 'On 29th December 2026, two guests'],
-      ['（1）两间客房，1,200.00元', 'Two rooms for 1200 yuan'],
-      ['3. 12月29日', 'On 12/29'],
-      ['2026年12月29日', 'On 12/29/2026'],
-      ['12月29日', 'On 29/12'],
-      ['200张票，13:30', 'Two hundred tickets at 1:30 PM'],
-      ['21张票，09:30', 'Twenty-one tickets at 9:30'],
-    ])('接受等值表达 %s', (input, result) =>
-      expect(run(input, result).result).toContain(result),
+describe('DeepSeek 数字复核', () => {
+  const pass = { consistent: true, missing: [], extra: [] };
+  const draft = 'As a photographer, you may pay less.';
+
+  it('仅明确通过时接受原稿', () => {
+    expect(checkNumberReview(draft, JSON.stringify(pass))).toBeUndefined();
+  });
+
+  it.each([
+    { missing: ['120'], extra: [] },
+    { missing: [], extra: ['120'] },
+    { missing: ['2人', '3晚'], extra: ['3人', '2晚'] },
+  ])('差异仅用于失败预览 %j', (difference) => {
+    const content = JSON.stringify({ consistent: false, ...difference });
+    expect(() => checkNumberReview(draft, content)).toThrow(
+      new NumberMismatch(draft, {
+        missing: difference.missing.join('、'),
+        extra: difference.extra.join('、'),
+      }),
     );
-    it.each([
-      ['3.12元', 'Price: 3.13 yuan'],
-      ['1,200元', 'USD 120'],
-      ['2人', 'Three guests'],
-      ['2人，2间房', 'Two rooms'],
-      ['2人', 'Two guests and 2 rooms'],
-      ['12月29日', 'On December 28'],
-      ['09:30', 'At 09:03'],
-      ['30-60分钟', '20–60 minutes'],
-      ['12月29日，28人', 'On December 28, 29 guests'],
-      ['2张', 'Two hundred tickets'],
-      ['2人住3晚', 'Three guests for two nights'],
-      ['12:30', 'At 12:30 am'],
-      ['2人', 'Two thousand people'],
-      ['100.50元', '100.05 yuan'],
-    ])('拦截实际差异 %s', (input, result) =>
-      expect(() => run(input, result)).toThrow('数字'),
+  });
+
+  it.each([
+    undefined,
+    'bad JSON',
+    '{}',
+    JSON.stringify({ ...pass, consistent: null }),
+    JSON.stringify({ ...pass, consistent: false }),
+    JSON.stringify({ ...pass, extra: ['3'] }),
+    JSON.stringify({ ...pass, result: 'replace the draft' }),
+    ...[
+      [3],
+      [' '],
+      ['\0'],
+      ['3'.repeat(37)],
+      Array<string>(6).fill('1'),
+      '3',
+    ].map((extra) => JSON.stringify({ ...pass, consistent: false, extra })),
+  ])('异常或矛盾的复核响应不能放行 %s', (content) => {
+    expect(() => checkNumberReview(draft, content)).toThrow(
+      '数字复核未返回明确结果',
     );
-  },
-);
+  });
+});
