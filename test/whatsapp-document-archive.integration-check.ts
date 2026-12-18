@@ -1,7 +1,7 @@
 /** Real callback, queue, PostgreSQL and JWT/HTTP. Only the two object stores are simulated. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { crc32 } from 'node:zlib';
+import { officeZip } from './office-zip.fixture';
 import { ConfigService } from '@nestjs/config';
 import { WhatsappDocumentArchive } from '../src/media/media.document-archive';
 import {
@@ -28,42 +28,6 @@ const h = new IsolationHarness({
   WHATSAPP_CHAT_HTTP_TOKEN: 'synthetic-documents-http-token-not-production',
   OSS_MEDIA_ENABLED: 'false',
 });
-
-// A stored ZIP with a large middle entry makes directory-only identification observable.
-function officeZip(path: string) {
-  const local: Buffer[] = [],
-    central: Buffer[] = [];
-  let offset = 0;
-  for (const [name, data] of [
-    ['[Content_Types].xml', Buffer.from('<Types/>')],
-    ['media/data', Buffer.alloc(150000)],
-    [path, Buffer.from('<document/>')],
-  ] as const) {
-    const nameBytes = Buffer.from(name);
-    const header = Buffer.alloc(30);
-    header.writeUInt32LE(0x04034b50);
-    header.writeUInt16LE(20, 4);
-    header.writeUInt32LE(crc32(data), 14);
-    header.writeUInt32LE(data.length, 18);
-    header.writeUInt32LE(data.length, 22);
-    header.writeUInt16LE(nameBytes.length, 26);
-    const entry = Buffer.alloc(46);
-    entry.writeUInt32LE(0x02014b50);
-    header.copy(entry, 6, 4, 30);
-    entry.writeUInt32LE(offset, 42);
-    local.push(header, nameBytes, data);
-    central.push(entry, nameBytes);
-    offset += header.length + nameBytes.length + data.length;
-  }
-  const directory = Buffer.concat(central);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50);
-  end.writeUInt16LE(3, 8);
-  end.writeUInt16LE(3, 10);
-  end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...local, directory, end]);
-}
 
 function compoundFixture(streamName: string) {
   const bytes = Buffer.alloc(2048);
@@ -524,6 +488,25 @@ async function main() {
       assert.equal(preview.headers.get('content-security-policy'), 'sandbox');
       assert.equal(preview.headers.get('cache-control'), 'private, no-store');
       assert.deepEqual(Buffer.from(await preview.arrayBuffer()), bytes);
+      if (kind === 'docx') {
+        const key = 'private/dev/whatsapp/' + id + '/' + m.id + '.docx';
+        const invalid = officeZip('word/document.xml', '<document >');
+        assert.equal(invalid.length, bytes.length);
+        privateFiles.set(key, invalid);
+        await h.call(
+          manager,
+          'GET',
+          docRoute(m, 'preview'),
+          undefined,
+          415,
+          'WHATSAPP_DOCUMENT_PREVIEW_UNSUPPORTED',
+        );
+        const original = await fetch(h.url + docRoute(m, 'download'), {
+          headers: { authorization: 'Bearer ' + manager.token },
+        });
+        assert.equal(original.status, 200);
+        privateFiles.set(key, bytes);
+      }
     }
   }
   const stored = await h.db.query<

@@ -13,7 +13,8 @@ import type {
   WebsitePreview,
 } from '../src/website/website.types';
 import type { UsageSummary } from '../src/ai-review/review-usage-summary';
-const h = new IsolationHarness({}, { aiReview: true });
+const origin = 'http://127.0.0.1';
+const h = new IsolationHarness({ CORS_ORIGIN: origin }, { aiReview: true });
 type Frame = {
   type: string;
   status: string;
@@ -25,6 +26,7 @@ function watch(reviewId: string, accessToken: string, view = 'itinerary') {
   const { port } = server.address() as AddressInfo;
   const ws = new WebSocket(
     'ws://127.0.0.1:' + port + '/api/website/ai-review-progress',
+    { origin },
   );
   const frames: Frame[] = [];
   let first!: () => void;

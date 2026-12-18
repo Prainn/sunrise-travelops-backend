@@ -8,7 +8,8 @@ import { MAX_DOCUMENT_BYTES } from '../src/media/media.document-format';
 import { inquiryPdf } from './fixtures/inquiry-document';
 import { DeepSeek } from '../src/ai-review/deepseek';
 
-const h = new IsolationHarness({}, { aiReview: true });
+const origin = 'http://127.0.0.1';
+const h = new IsolationHarness({ CORS_ORIGIN: origin }, { aiReview: true });
 const endpoint = '/website/document-reviews';
 function form(
   requirements: string,
@@ -27,6 +28,7 @@ function stream(id: string, token: string, view: string) {
   return new Promise<number>((done, reject) => {
     const socket = new WebSocket(
       h.url.replace('http:', 'ws:') + '/website/ai-review-progress',
+      { origin },
     );
     const timeout = setTimeout(() => socket.terminate(), 10000);
     socket.once('error', reject);

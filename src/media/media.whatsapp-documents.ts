@@ -14,9 +14,11 @@ import { chatFail } from '../whatsapp/whatsapp.policy';
 import { MediaConfig } from './media.config';
 import {
   DOC_MIME,
+  MAX_DOCUMENT_BYTES,
   documentKey,
   validateOutboundPdf,
 } from './media.document-format';
+import { canPreviewDocx } from './media.docx-preview';
 import { MediaStorage } from './media.storage';
 
 const DRAFT_MS = 24 * 60 * 60 * 1000;
@@ -239,6 +241,8 @@ export class WhatsappDocuments implements OnModuleInit, OnModuleDestroy {
         '该文件格式不支持预览，请下载后查看',
         415,
       );
+    if (row.size_bytes > MAX_DOCUMENT_BYTES)
+      chatFail('PAYLOAD_TOO_LARGE', '文件过大，无法在线预览', 413);
     const name = encodeURIComponent(row.file_name).replace(
       /['()*]/g,
       (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase(),
@@ -264,6 +268,15 @@ export class WhatsappDocuments implements OnModuleInit, OnModuleDestroy {
       await reader.cancel().catch(() => undefined);
       chatFail('CONFLICT', '文档暂时无法读取', 409);
     }
+    if (
+      row.extension === 'docx' &&
+      !(await canPreviewDocx(Buffer.concat(chunks)))
+    )
+      chatFail(
+        'WHATSAPP_DOCUMENT_PREVIEW_UNSUPPORTED',
+        '该文档过大、内容复杂或格式异常，无法在线预览',
+        415,
+      );
     return new StreamableFile(Readable.from(chunks, { objectMode: false }), {
       type: DOC_MIME[row.extension],
       length: row.size_bytes,

@@ -25,6 +25,7 @@ import {
   ApiTags,
   ApiOkResponse,
   ApiProduces,
+  ApiResponse,
 } from '@nestjs/swagger';
 import { DOC_MIME, MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import { AuthenticatedUser } from '../auth/auth.types';
@@ -97,6 +98,11 @@ export class WhatsappController {
   @Get('conversations/:id/messages/:messageId/document-preview')
   @Permissions('whatsapp:conversation:list')
   @ApiProduces(DOC_MIME.pdf, DOC_MIME.docx)
+  @ApiResponse({ status: 413, description: '原文件超过预览大小上限' })
+  @ApiResponse({
+    status: 415,
+    description: 'DOC 或未通过安全检查的 DOCX 不支持预览',
+  })
   @ApiOkResponse({ schema: { type: 'string', format: 'binary' } })
   @Header('Cache-Control', 'private, no-store')
   @Header('X-Content-Type-Options', 'nosniff')

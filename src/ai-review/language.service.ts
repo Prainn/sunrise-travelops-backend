@@ -8,14 +8,16 @@ import { isFullAdministrator } from '../auth/account-access';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { signatureCard } from '../mail/mail-signature';
 import { chatFail } from '../whatsapp/whatsapp.policy';
-import { DeepSeek, ReviewFailure } from './deepseek';
+import { DeepSeek, languageUsage, ReviewFailure } from './deepseek';
 import { ReviewSettings } from './review-settings.service';
 import type { Model } from './review.dto';
 import type { LanguageTaskDto, LanguageListDto } from './language.dto';
 import {
+  checkNumberReview,
   languageOutput,
   languagePrompt,
   NumberMismatch,
+  numberReviewPrompt,
 } from './language-output';
 
 export interface TaskResult {
@@ -200,7 +202,19 @@ export class LanguageService {
       usage = response.usage;
       if (response.finishReason !== 'stop')
         throw new ReviewFailure('模型未完整返回结果，请重试');
-      output = languageOutput(input, response.content);
+      const draft = languageOutput(input, response.content);
+      const review = await this.provider.complete(
+        key,
+        model,
+        numberReviewPrompt,
+        JSON.stringify({ source: input.input, result: draft.result }),
+        'language-review',
+      );
+      usage = languageUsage(usage, review.usage);
+      if (review.finishReason !== 'stop')
+        throw new ReviewFailure('数字复核未完成，请重新生成');
+      checkNumberReview(draft.result, review.content);
+      output = draft;
     } catch (err) {
       if (err instanceof NumberMismatch) this.rememberReview(id, err);
       failure =
