@@ -1,4 +1,6 @@
 /** Isolated database + synthetic media; no cloud writes or customer sends. */
+import type { VehicleGallery } from '../src/media/vehicle-gallery';
+import { WebsiteVehiclePhotos1796256054000 } from '../src/migrations/1796256054000-WebsiteVehiclePhotos';
 import assert from 'node:assert/strict';
 import { AddOssMedia1796256004000 } from '../src/migrations/1796256004000-AddOssMedia';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -85,10 +87,15 @@ async function main() {
   });
   // Rebuild the media table from legacy messages, then reapply its size migration.
   const runner = h.db.createQueryRunner();
+  await new WebsiteVehiclePhotos1796256054000().down(runner);
   await new AddOssMedia1796256004000().down(runner);
   await runner.release();
   await h.db.query('DELETE FROM migrations WHERE name=ANY($1::text[])', [
-    ['AddOssMedia1796256004000', 'IncreaseOssManagementImageSize1796256030000'],
+    [
+      'WebsiteVehiclePhotos1796256054000',
+      'AddOssMedia1796256004000',
+      'IncreaseOssManagementImageSize1796256030000',
+    ],
   ]);
   const root = await h.actor('headquarters', 'ROOT'),
     boss = await h.actor('headquarters', 'BOSS'),
@@ -109,7 +116,12 @@ async function main() {
     'inbound',
   );
   assert.equal(await events.processOne(), true);
-  assert.equal((await h.db.runMigrations()).length, 2);
+  const vehicleId = randomUUID();
+  await h.db.query(
+    "INSERT INTO resource_transports(id,code,name,seats,service_level,unit) VALUES($1,next_business_code('VEH'),'宇通38座',38,'standard','vehicleDay')",
+    [vehicleId],
+  );
+  assert.equal((await h.db.runMigrations()).length, 3);
   assert.equal((await h.db.runMigrations()).length, 0);
   const cid = (
     await h.call<Page<Conversation>>(actor, 'GET', '/whatsapp/conversations')
@@ -759,6 +771,153 @@ async function main() {
   } finally {
     globalThis.fetch = originalFetch;
   }
+  const gallery = '/website/vehicle-galleries';
+  const vehiclePath = gallery + '/' + vehicleId;
+  const vehicle = (
+    await h.call<Page<VehicleGallery>>(
+      actor,
+      'GET',
+      gallery + '?keyword=宇通38座',
+    )
+  ).list[0];
+  assert.deepEqual(vehicle.photos, []);
+  const photos = [];
+  for (let i = 0; i < 3; i++) {
+    const form = new FormData();
+    form.append(
+      'file',
+      new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
+      'photo.png',
+    );
+    const photo = await h.call<{ assetId: string }>(
+      root,
+      'POST',
+      vehiclePath + '/photos',
+      form,
+      201,
+    );
+    photos.unshift({
+      assetId: photo.assetId,
+      description: i === 1 ? ' Seats ' : '  ',
+    });
+  }
+  const input = { version: vehicle.version, photos };
+  await h.call(actor, 'PUT', vehiclePath, input, 403, 'AUTH_FORBIDDEN');
+  await h.call(
+    root,
+    'PUT',
+    vehiclePath,
+    { ...input, photos: [{ assetId: draft.id }] },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const savedGallery = await h.call<VehicleGallery>(
+    root,
+    'PUT',
+    vehiclePath,
+    input,
+  );
+  assert.deepEqual(
+    savedGallery.photos.map((p) => p.description),
+    ['', 'Seats', ''],
+  );
+  assert.deepEqual(
+    savedGallery.photos.map((p) => p.assetId),
+    photos.map((p) => p.assetId),
+  );
+  await h.call(root, 'PUT', vehiclePath, input, 409, 'CONFLICT');
+  assert.equal(
+    (
+      await h.call<Page<VehicleGallery>>(
+        actor,
+        'GET',
+        gallery + '?channel=whatsapp',
+      )
+    ).list[0].version,
+    savedGallery.version,
+  );
+  const photoPath =
+    vehiclePath +
+    '/photos/' +
+    photos[0].assetId +
+    '?version=' +
+    savedGallery.version;
+  const jpeg = written.get('dev/upload/' + photos[0].assetId + '/original.jpg');
+  assert.ok(jpeg);
+  globalThis.fetch = (input, init) =>
+    typeof input === 'string' && input === savedGallery.photos[0].originalUrl
+      ? Promise.resolve(new Response(new Uint8Array(jpeg)))
+      : originalFetch(input, init);
+  try {
+    const result = await fetch(h.url + photoPath, {
+      headers: { authorization: 'Bearer ' + actor.token },
+    });
+    assert.equal(result.headers.get('content-type'), 'image/jpeg');
+    assert.deepEqual(Buffer.from(await result.arrayBuffer()), jpeg);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const vehicleMessage = chat + '/vehicle-messages';
+  const sendVehicle = {
+    vehicleId,
+    version: savedGallery.version,
+    clientRequestId: randomUUID(),
+  };
+  const queued = await h.call<ChatMessage>(
+    actor,
+    'POST',
+    vehicleMessage,
+    sendVehicle,
+    201,
+  );
+  assert.equal(queued.text, '宇通38座');
+  assert.equal(queued.kind, 'carousel');
+  await h.call(root, 'PUT', vehiclePath, {
+    version: savedGallery.version,
+    photos: [],
+  });
+  assert.equal(
+    (await h.call<ChatMessage>(actor, 'POST', vehicleMessage, sendVehicle, 201))
+      .id,
+    queued.id,
+  );
+  await h.call(
+    actor,
+    'POST',
+    vehicleMessage,
+    { ...sendVehicle, clientRequestId: randomUUID() },
+    409,
+    'CONFLICT',
+  );
+  await h.call(actor, 'GET', photoPath, undefined, 409, 'CONFLICT');
+  const detail = await h.call<Resource>(
+    root,
+    'GET',
+    '/system/oss/resources/' + photos[0].assetId,
+  );
+  assert.equal(detail.referenceCount, 1);
+  await h.call(
+    root,
+    'DELETE',
+    '/system/oss/resources/' + detail.id + '?version=' + detail.version,
+    undefined,
+    409,
+    'CONFLICT',
+  );
+  assert.equal(await service.dispatchOne(), true);
+  const carousel = attempts.at(-1)?.[8];
+  assert.ok(carousel);
+  assert.equal(carousel.action.cards.length, 3);
+  assert.equal('body' in carousel.action.cards[0], false);
+  assert.equal(carousel.action.cards[1].body?.text, 'Seats');
+  const resent = await h.call<ChatMessage>(
+    actor,
+    'POST',
+    chat + '/messages/' + queued.id + '/retry',
+    { clientRequestId: randomUUID() },
+    201,
+  );
+  assert.deepEqual(resent.attachment, queued.attachment);
   console.log(
     `PASS media: old-data upgrade/repeat, archive/thumbnail, CRUD/CAS/references, scope/env, multipart validation, image idempotency/retry/provider, batch atomicity/order, quote thumbnail, expired draft recovery, private mail catalog, remarks, download and preview; ${h.requests} requests`,
   );

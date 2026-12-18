@@ -1,3 +1,4 @@
+import type { vehicleCarousel } from './whatsapp.vehicle';
 import { Injectable } from '@nestjs/common';
 import { request } from 'node:http';
 import Cams, {
@@ -130,6 +131,7 @@ export class WhatsappProvider {
     contextMessageId?: string,
     image?: { link: string; caption: string },
     document?: { link: string; fileName: string },
+    carousel?: ReturnType<typeof vehicleCarousel>,
   ): Promise<SendResult> {
     this.config.assertSend(recipient);
     if (document && document.link.length > 1024)
@@ -146,6 +148,7 @@ export class WhatsappProvider {
         ...(contextMessageId ? { contextMessageId } : {}),
         ...(image ? { image } : {}),
         ...(document ? { document } : {}),
+        ...(carousel ? { carousel } : {}),
       });
     // Construct only on an authorized send; no credential resolution/network at module import.
     const client = new Cams(
@@ -159,17 +162,21 @@ export class WhatsappProvider {
         new SendChatappMessageRequest({
           channelType: 'whatsapp',
           type: 'message',
-          messageType: reaction
-            ? 'reaction'
-            : image
-              ? 'image'
-              : document
-                ? 'document'
-                : 'text',
+          messageType: carousel
+            ? 'carousel'
+            : reaction
+              ? 'reaction'
+              : image
+                ? 'image'
+                : document
+                  ? 'document'
+                  : 'text',
           custSpaceId: account.spaceId,
           from: account.phone,
           to: recipient,
-          content: JSON.stringify(reaction ?? image ?? document ?? { text }),
+          content: JSON.stringify(
+            reaction ?? image ?? document ?? carousel ?? { text },
+          ),
           taskId,
           contextMessageId,
         }),

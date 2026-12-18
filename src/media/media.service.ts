@@ -185,7 +185,9 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
               p.size,p.width,p.height,p.version,p.error_code,p.object_key,p.thumbnail_key,
               p.created_at,p.updated_at,p.conversation_id,p.message_id,p.extension,p.mail_thread_id,
               coalesce(p."references",(SELECT count(*)::int FROM whatsapp_messages m
-                WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id)) AS "references"
+                WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id
+               OR (m.kind='carousel' AND (m.attachment->'vehicleAssetIds') ? p.id::text))+
+               (SELECT count(*)::int FROM website_vehicle_photos v WHERE v.asset_id=p.id AND v.position IS NOT NULL)) AS "references"
        FROM paged p ORDER BY p.created_at DESC,p.id DESC`,
       [...args, query.pageSize, (query.page - 1) * query.pageSize],
     );
@@ -211,7 +213,9 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
               p.size,p.width,p.height,p.version,p.error_code,p.object_key,p.thumbnail_key,
               p.created_at,p.updated_at,p.conversation_id,p.message_id,p.extension,p.mail_thread_id,
               coalesce(p."references",(SELECT count(*)::int FROM whatsapp_messages m
-                WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id)) AS "references"
+                WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id
+               OR (m.kind='carousel' AND (m.attachment->'vehicleAssetIds') ? p.id::text))+
+               (SELECT count(*)::int FROM website_vehicle_photos v WHERE v.asset_id=p.id AND v.position IS NOT NULL)) AS "references"
        FROM resources p WHERE p.id=$4`,
       [...this.catalogParams(user), id],
     );
@@ -284,7 +288,9 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
   }
   private async references(r: MediaResource, m: EntityManager) {
     const [v] = await m.query<{ n: number }[]>(
-      `SELECT count(*)::int n FROM whatsapp_messages WHERE attachment->>'mediaAssetId'=$1 OR id=$2`,
+      `SELECT (SELECT count(*)::int FROM whatsapp_messages WHERE attachment->>'mediaAssetId'=$1 OR id=$2
+        OR (kind='carousel' AND (attachment->'vehicleAssetIds') ? $1))+
+        (SELECT count(*)::int FROM website_vehicle_photos WHERE asset_id=$1::text::uuid AND position IS NOT NULL) AS n`,
       [r.id, r.message_id],
     );
     return v.n;
@@ -306,7 +312,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
         chatFail('CONFLICT', '资源已更新，请刷新', 409);
       if (r.state === 'processing') chatFail('CONFLICT', '资源正在处理', 409);
       if (await this.references(r, m))
-        chatFail('CONFLICT', '资源已被消息引用，不能删除', 409);
+        chatFail('CONFLICT', '资源已被消息或车型引用，不能删除', 409);
       await m.query(
         "UPDATE oss_resources SET state='deleting',updated_at=now() WHERE id=$1",
         [id],
@@ -361,6 +367,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     name: string,
     user: AuthenticatedUser,
     conversationId?: string,
+    vehicle = false,
   ) {
     this.config.assertEnabled();
     if (this.processing >= 4)
@@ -369,7 +376,12 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
     let resource: MediaResource | undefined;
     const management = !conversationId;
     try {
-      const prepared = await prepareImage(bytes, 'image', management);
+      const prepared = await prepareImage(
+        bytes,
+        'image',
+        management && !vehicle,
+        vehicle,
+      );
       const [row] = await this.db.query<MediaResource[]>(
         `INSERT INTO oss_resources(id,environment,name,kind,source,actor_id,conversation_id,state) VALUES($1,$2,$3,'image',$4,$5,$6,'processing') RETURNING *`,
         [

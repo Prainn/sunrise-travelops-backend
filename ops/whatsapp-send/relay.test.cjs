@@ -109,3 +109,19 @@ test('image sends require configured origin/environment and matching caption', (
   assert.equal(validateSend({...input, image: {...input.image, link: input.image.link + '?redirect=bad'}}, 'https://media.example.test', 'dev'), false);
   assert.equal(validateSend({...input, image: {...input.image, caption: 'mismatch'}}, 'https://media.example.test', 'dev'), false);
 });
+
+test('vehicle carousel restricts photos, descriptions and buttons', () => {
+  const origin='https://media.example.test';
+  const cards=[randomUUID(),randomUUID()].map((id,index)=>({
+    card_index:index,type:'button',header:{type:'image',image:{link:origin+'/dev/upload/'+id+'/original.jpg'}},
+    ...(index?{body:{text:'Seats'}}:{}),
+    action:{buttons:[{type:'reply',reply:{id:'vehicle_'+id,title:"I'm interested"}}]},
+  }));
+  const message={recipient:'ZZ.synthetic',text:'宇通38座',taskId:randomUUID(),carousel:{type:'carousel',body:{text:'宇通38座'},action:{cards}}};
+  assert(validateSend(message,origin,'dev'));
+  assert(!validateSend(message,origin,'prod'));
+  assert(!validateSend(message,'https://example.com','dev'));
+  assert(!validateSend({...message,document:{}},origin,'dev'));
+  cards[0].action.buttons[0].reply.title='different';
+  assert(!validateSend(message,origin,'dev'));
+});
