@@ -22,7 +22,8 @@ export function vehicleCarousel(vehicle: VehicleGallery) {
         // Meta 的媒体轮播快捷回复示例也使用 cta_url 卡片，action 仅含按钮。
         type: 'cta_url',
         header: { type: 'image', image: { link: p.originalUrl } },
-        ...(p.description ? { body: { text: p.description } } : {}),
+        // 当前通道拒绝缺少正文的卡片，仅补充发送内容，保留图库原值。
+        body: { text: p.description.trim() || vehicle.name },
         action: {
           buttons: [
             {

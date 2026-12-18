@@ -126,7 +126,7 @@ describe('WhatsApp official SDK adapter', () => {
       expect.objectContaining({ autoretry: false, maxAttempts: 1 }),
     );
   });
-  it('sends a single vehicle carousel and omits empty caption bodies', async () => {
+  it('fills missing carousel captions with the vehicle name without changing descriptions', async () => {
     const transport = jest
       .spyOn(Cams.prototype, 'sendChatappMessageWithOptions')
       .mockResolvedValue(
@@ -141,7 +141,7 @@ describe('WhatsApp official SDK adapter', () => {
       id: 'v',
       name: '宇通38座',
       version: 'v1',
-      photos: ['', 'Seats', '', '', ''].map((description, i) => ({
+      photos: ['', 'Seats', '   ', '', ''].map((description, i) => ({
         assetId: String(i),
         description,
         originalUrl: 'https://media.example.test/' + i + '.jpg',
@@ -179,8 +179,13 @@ describe('WhatsApp official SDK adapter', () => {
       })),
     );
     expect(sent.content).toEqual(JSON.stringify(payload));
-    expect(payload.action.cards[0]).not.toHaveProperty('body');
-    expect(payload.action.cards[1].body).toEqual({ text: 'Seats' });
+    expect(payload.action.cards.map((card) => card.body.text)).toEqual([
+      '宇通38座',
+      'Seats',
+      '宇通38座',
+      '宇通38座',
+      '宇通38座',
+    ]);
   });
   it('sends a reaction against the provider message ID, not as an emoji text message', async () => {
     const transport = jest

@@ -1072,8 +1072,10 @@ async function main() {
     carousel.action.cards.map((card) => card.header.image.link),
     savedGallery.photos.map((photo) => photo.originalUrl),
   );
-  assert.equal('body' in carousel.action.cards[0], false);
-  assert.equal(carousel.action.cards[1].body?.text, 'Seats');
+  assert.deepEqual(
+    carousel.action.cards.map((card) => card.body.text),
+    ['宇通38座', 'Seats', '宇通38座'],
+  );
   const resent = await h.call<ChatMessage>(
     actor,
     'POST',
