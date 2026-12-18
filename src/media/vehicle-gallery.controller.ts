@@ -1,3 +1,4 @@
+import { CreateTransportDto } from '../resources/transports/dto/transport.dto';
 import { readImageBytes } from './media.images';
 import {
   Body,
@@ -20,6 +21,7 @@ import {
   ApiConsumes,
   ApiBody,
   ApiProduces,
+  OmitType,
 } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
@@ -48,6 +50,8 @@ import {
   requireGallery,
   vehicleRows,
   VehicleRow,
+  VEHICLE_COLUMNS,
+  vehicleUnits,
 } from './vehicle-gallery';
 
 class VehicleQuery extends PaginationQueryDto {
@@ -66,7 +70,7 @@ class VehiclePhotoDto {
 class GalleryVersionDto {
   @Matches(/^[0-9a-f]{64}$/) version: string;
 }
-class SaveGalleryDto extends GalleryVersionDto {
+class CreateGalleryDto extends OmitType(CreateTransportDto, ['code'] as const) {
   @IsArray()
   @ArrayMaxSize(10)
   @ArrayUnique((p: VehiclePhotoDto) => p?.assetId)
@@ -74,6 +78,10 @@ class SaveGalleryDto extends GalleryVersionDto {
   @ValidateNested({ each: true })
   @Type(() => VehiclePhotoDto)
   photos: VehiclePhotoDto[];
+}
+
+class SaveGalleryDto extends CreateGalleryDto {
+  @Matches(/^[0-9a-f]{64}$/) version: string;
 }
 
 @ApiTags('Website vehicle galleries')
@@ -98,10 +106,9 @@ export class VehicleGalleryController {
   ) {
     this.check(user);
     const { page, pageSize, channel } = query;
-    const where = `FROM resource_transports t WHERE t.deleted_at IS NULL
-      AND (t.code ILIKE $1 OR t.name ILIKE $1)
+    const where = `FROM website_vehicles t WHERE (t.code ILIKE $1 OR t.name ILIKE $1)
       AND ($2::int=0 OR (t.status='enabled' AND (SELECT count(*) FROM website_vehicle_photos p
-        JOIN oss_resources r ON r.id=p.asset_id WHERE p.transport_id=t.id AND p.position IS NOT NULL
+        JOIN oss_resources r ON r.id=p.asset_id WHERE p.vehicle_id=t.id AND p.position IS NOT NULL
         AND r.environment=$3 AND r.state='ready') >= $2))`;
     const params = [
       `%${query.keyword?.trim() ?? ''}%`,
@@ -113,18 +120,36 @@ export class VehicleGalleryController {
       params,
     );
     const rows = await this.db.query<VehicleRow[]>(
-      `SELECT id,name,code,seats,status ${where} ORDER BY code,id LIMIT $4 OFFSET $5`,
+      `SELECT ${VEHICLE_COLUMNS} ${where} ORDER BY created_at DESC,code,id LIMIT $4 OFFSET $5`,
       [...params, pageSize, (page - 1) * pageSize],
     );
+    const vehicles = await vehicleRows(
+      this.db.manager,
+      this.media.config,
+      rows,
+    );
     return {
-      list: await vehicleRows(this.db.manager, this.media.config, rows),
+      list: query.channel
+        ? vehicles.map(
+            ({ id, code, name, seats, status, photos, version }) => ({
+              id,
+              code,
+              name,
+              seats,
+              status,
+              photos,
+              version,
+            }),
+          )
+        : vehicles,
+      units: query.channel ? undefined : await vehicleUnits(this.db.manager),
       total: count.total,
       page,
       pageSize,
     };
   }
 
-  @Post(':id/photos')
+  @Post('photos')
   @Permissions('website:config:update')
   @UseInterceptors(FileInterceptor('file', imageUploadOptions))
   @ApiConsumes('multipart/form-data')
@@ -136,16 +161,10 @@ export class VehicleGalleryController {
     },
   })
   async upload(
-    @Param('id', ParseUUIDPipe) id: string,
     @UploadedFile() file: Express.Multer.File,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     this.check(user);
-    const [row] = await this.db.query<{ id: string }[]>(
-      'SELECT id FROM resource_transports WHERE id=$1 AND deleted_at IS NULL',
-      [id],
-    );
-    if (!row) chatFail('NOT_FOUND', '车型不存在', 404);
     const f = imageFile(file);
     const asset = await this.media.upload(
       f.buffer,
@@ -155,8 +174,8 @@ export class VehicleGalleryController {
       true,
     );
     await this.db.query(
-      'INSERT INTO website_vehicle_photos(asset_id,transport_id,updated_by) VALUES($1,$2,$3)',
-      [asset.id, id, user.id],
+      'INSERT INTO website_vehicle_photos(asset_id,updated_by) VALUES($1,$2)',
+      [asset.id, user.id],
     );
     return {
       assetId: asset.id,
@@ -166,6 +185,15 @@ export class VehicleGalleryController {
     };
   }
 
+  @Post()
+  @Permissions('website:config:update')
+  create(
+    @Body() input: CreateGalleryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.write(input, user);
+  }
+
   @Put(':id')
   @Permissions('website:config:update')
   async save(
@@ -173,34 +201,66 @@ export class VehicleGalleryController {
     @Body() input: SaveGalleryDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
+    return this.write(input, user, { id, version: input.version });
+  }
+
+  private write(
+    input: CreateGalleryDto,
+    user: AuthenticatedUser,
+    edit?: { id: string; version: string },
+  ) {
     this.check(user);
     return this.db.transaction(async (m) => {
-      const row = await lockedVehicle(m, this.media.config, id, input.version);
+      if (edit)
+        await lockedVehicle(m, this.media.config, edit.id, edit.version);
+      if (
+        !(await vehicleUnits(m)).some((u) => u.code === input.unit) ||
+        input.seats > 2147483647
+      )
+        chatFail('VALIDATION_ERROR', '请检查车型的计价单位和座位数', 400);
+      const values = [
+        input.name,
+        input.serviceLevel,
+        input.seats,
+        input.unit,
+        input.phone,
+        input.remark,
+        input.status,
+        user.id,
+      ];
+      const [row] = edit
+        ? await m.query<VehicleRow[]>(
+            `WITH edited AS (UPDATE website_vehicles SET name=$1,service_level=$2,seats=$3,unit=$4,phone=$5,remark=$6,status=$7,
+         updated_by=$8,updated_at=now() WHERE id=$9 RETURNING *) SELECT ${VEHICLE_COLUMNS} FROM edited`,
+            [...values, edit.id],
+          )
+        : await m.query<VehicleRow[]>(
+            `INSERT INTO website_vehicles(name,service_level,seats,unit,phone,remark,status,created_by,updated_by)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8) RETURNING ${VEHICLE_COLUMNS}`,
+            values,
+          );
+      const id = row.id;
       const ids = input.photos.map((p) => p.assetId.toLowerCase());
       const allowed = await m.query<{ id: string }[]>(
         `SELECT r.id FROM website_vehicle_photos p JOIN oss_resources r ON r.id=p.asset_id
-        WHERE p.transport_id=$1 AND r.id=ANY($2::uuid[]) AND r.environment=$3 AND r.state='ready'
-          AND (p.position IS NOT NULL OR r.actor_id=$4) ORDER BY r.id FOR UPDATE OF r`,
+        WHERE r.id=ANY($2::uuid[]) AND r.environment=$3 AND r.state='ready'
+          AND ((p.vehicle_id=$1 AND p.position IS NOT NULL) OR (p.vehicle_id IS NULL AND r.actor_id=$4))
+          ORDER BY r.id FOR UPDATE OF r,p`,
         [id, ids, this.media.config.environment, user.id],
       );
       if (allowed.length !== ids.length)
         chatFail('VALIDATION_ERROR', '图片重复、不可用或不属于该车型', 400);
       await m.query(
-        `UPDATE website_vehicle_photos p SET position=NULL,description='',updated_at=now(),updated_by=$2
-        FROM oss_resources r WHERE p.transport_id=$1 AND p.position IS NOT NULL AND r.id=p.asset_id AND r.environment=$3`,
+        `UPDATE website_vehicle_photos p SET vehicle_id=NULL,position=NULL,description='',updated_at=now(),updated_by=$2
+        FROM oss_resources r WHERE p.vehicle_id=$1 AND p.position IS NOT NULL AND r.id=p.asset_id AND r.environment=$3`,
         [id, user.id, this.media.config.environment],
       );
       await m.query(
-        `UPDATE website_vehicle_photos p SET position=u.pos,description=u.description,updated_at=now(),updated_by=$3
+        `UPDATE website_vehicle_photos p SET vehicle_id=$4,position=u.pos,description=u.description,updated_at=now(),updated_by=$3
         FROM unnest($1::uuid[],$2::text[]) WITH ORDINALITY u(id,description,pos) WHERE p.asset_id=u.id`,
-        [ids, input.photos.map((p) => p.description), user.id],
+        [ids, input.photos.map((p) => p.description), user.id, id],
       );
-      const { name, code, seats, status } = row;
-      return (
-        await vehicleRows(m, this.media.config, [
-          { id: row.id, name, code, seats, status },
-        ])
-      )[0];
+      return (await vehicleRows(m, this.media.config, [row]))[0];
     });
   }
 

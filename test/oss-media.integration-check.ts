@@ -1,4 +1,5 @@
 /** Isolated database + synthetic media; no cloud writes or customer sends. */
+import { IndependentWebsiteVehicles1796256055000 } from '../src/migrations/1796256055000-IndependentWebsiteVehicles';
 import type { VehicleGallery } from '../src/media/vehicle-gallery';
 import { WebsiteVehiclePhotos1796256054000 } from '../src/migrations/1796256054000-WebsiteVehiclePhotos';
 import assert from 'node:assert/strict';
@@ -87,11 +88,13 @@ async function main() {
   });
   // Rebuild the media table from legacy messages, then reapply its size migration.
   const runner = h.db.createQueryRunner();
+  await new IndependentWebsiteVehicles1796256055000().down(runner);
   await new WebsiteVehiclePhotos1796256054000().down(runner);
   await new AddOssMedia1796256004000().down(runner);
   await runner.release();
   await h.db.query('DELETE FROM migrations WHERE name=ANY($1::text[])', [
     [
+      'IndependentWebsiteVehicles1796256055000',
       'WebsiteVehiclePhotos1796256054000',
       'AddOssMedia1796256004000',
       'IncreaseOssManagementImageSize1796256030000',
@@ -116,12 +119,12 @@ async function main() {
     'inbound',
   );
   assert.equal(await events.processOne(), true);
-  const vehicleId = randomUUID();
+  const ordinaryId = randomUUID();
   await h.db.query(
     "INSERT INTO resource_transports(id,code,name,seats,service_level,unit) VALUES($1,next_business_code('VEH'),'宇通38座',38,'standard','vehicleDay')",
-    [vehicleId],
+    [ordinaryId],
   );
-  assert.equal((await h.db.runMigrations()).length, 3);
+  assert.equal((await h.db.runMigrations()).length, 4);
   assert.equal((await h.db.runMigrations()).length, 0);
   const cid = (
     await h.call<Page<Conversation>>(actor, 'GET', '/whatsapp/conversations')
@@ -772,15 +775,85 @@ async function main() {
     globalThis.fetch = originalFetch;
   }
   const gallery = '/website/vehicle-galleries';
-  const vehiclePath = gallery + '/' + vehicleId;
-  const vehicle = (
-    await h.call<Page<VehicleGallery>>(
-      actor,
-      'GET',
-      gallery + '?keyword=宇通38座',
-    )
-  ).list[0];
-  assert.deepEqual(vehicle.photos, []);
+  assert.equal(
+    (await h.call<Page<VehicleGallery>>(actor, 'GET', gallery)).total,
+    0,
+  );
+  // Upgrade a previously published gallery, leaving the other transport independent.
+  const legacyPhoto = await upload('/system/oss/resources');
+  const legacyRunner = h.db.createQueryRunner();
+  try {
+    const migration = new IndependentWebsiteVehicles1796256055000();
+    await migration.down(legacyRunner);
+    await legacyRunner.query(`INSERT INTO resource_transports(code,name,seats,service_level,unit)
+      VALUES(next_business_code('VEH'),'No gallery',7,'standard','vehicleDay')`);
+    await legacyRunner.query(
+      `INSERT INTO website_vehicle_photos(asset_id,transport_id,position,description,updated_by)
+      SELECT id,$1,1,'Legacy view',actor_id FROM oss_resources WHERE id=$2`,
+      [ordinaryId, legacyPhoto.id],
+    );
+    await legacyRunner.startTransaction();
+    await migration.up(legacyRunner);
+    await legacyRunner.commitTransaction();
+  } finally {
+    if (legacyRunner.isTransactionActive)
+      await legacyRunner.rollbackTransaction();
+    await legacyRunner.release();
+  }
+  await h.db.query(
+    "UPDATE resource_transports SET name='Ordinary' WHERE id=$1",
+    [ordinaryId],
+  );
+  const upgraded = await h.call<
+    Page<VehicleGallery> & { units: { code: string }[] }
+  >(actor, 'GET', gallery);
+  assert.equal(upgraded.total, 1);
+  assert.equal(upgraded.list[0].name, '宇通38座');
+  assert.equal(upgraded.list[0].photos[0].description, 'Legacy view');
+  assert.ok(upgraded.units.some((u) => u.code === 'vehicleDay'));
+  const basics = {
+    name: '宇通38座',
+    serviceLevel: 'vip',
+    seats: 38,
+    unit: 'vehicleDay',
+    status: 'enabled',
+    phone: 'internal',
+    remark: 'private',
+  };
+  const empty = { ...basics, photos: [] };
+  await h.call(actor, 'POST', gallery, empty, 403, 'AUTH_FORBIDDEN');
+  await h.call(
+    root,
+    'POST',
+    gallery,
+    { ...empty, unit: 'invalid' },
+    400,
+    'VALIDATION_ERROR',
+  );
+  await h.call(
+    root,
+    'POST',
+    gallery,
+    { ...empty, seats: 0 },
+    400,
+    'VALIDATION_ERROR',
+  );
+  await h.call(
+    root,
+    'POST',
+    gallery,
+    { ...empty, photos: [{ assetId: legacyPhoto.id }] },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const disabled = await h.call<VehicleGallery>(
+    root,
+    'POST',
+    gallery,
+    { ...empty, status: 'disabled' },
+    201,
+  );
+  assert.deepEqual(disabled.photos, []);
   const photos = [];
   for (let i = 0; i < 3; i++) {
     const form = new FormData();
@@ -792,7 +865,7 @@ async function main() {
     const photo = await h.call<{ assetId: string }>(
       root,
       'POST',
-      vehiclePath + '/photos',
+      gallery + '/photos',
       form,
       201,
     );
@@ -801,7 +874,36 @@ async function main() {
       description: i === 1 ? ' Seats ' : '  ',
     });
   }
-  const input = { version: vehicle.version, photos };
+  const vehicle = await h.call<VehicleGallery & { code: string }>(
+    root,
+    'POST',
+    gallery,
+    { ...basics, photos },
+    201,
+  );
+  assert.notEqual(vehicle.id, ordinaryId);
+  assert.match(vehicle.code, /^WVE-/);
+  assert.equal(vehicle.photos.length, 3);
+  assert.deepEqual(
+    await h.db.query('SELECT name FROM resource_transports WHERE id=$1', [
+      ordinaryId,
+    ]),
+    [{ name: 'Ordinary' }],
+  );
+  assert.deepEqual(
+    await h.db.query('SELECT id FROM resource_transports WHERE id=$1', [
+      vehicle.id,
+    ]),
+    [],
+  );
+  const vehicleId = vehicle.id;
+  const vehiclePath = gallery + '/' + vehicleId;
+  const input = {
+    ...basics,
+    remark: 'private edit',
+    version: vehicle.version,
+    photos,
+  };
   await h.call(actor, 'PUT', vehiclePath, input, 403, 'AUTH_FORBIDDEN');
   await h.call(
     root,
@@ -872,7 +974,11 @@ async function main() {
   );
   assert.equal(queued.text, '宇通38座');
   assert.equal(queued.kind, 'carousel');
+  assert.ok(!JSON.stringify(queued.attachment).includes('private edit'));
+  assert.ok(!JSON.stringify(queued.attachment).includes('internal'));
   await h.call(root, 'PUT', vehiclePath, {
+    ...basics,
+    status: 'disabled',
     version: savedGallery.version,
     photos: [],
   });
