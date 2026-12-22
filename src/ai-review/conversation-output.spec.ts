@@ -14,7 +14,7 @@ it('keeps the English join space and separates the unlabelled gloss', () => {
     zh: '您的航班号？',
   });
 });
-it('allows a full English replacement only for a Chinese draft with matching numbers', () => {
+it('allows a full English replacement for a Chinese draft before independent review', () => {
   const content = JSON.stringify({
     mode: 'replace',
     language: 'en',
@@ -22,8 +22,8 @@ it('allows a full English replacement only for a Chinese draft with matching num
     zh: '我会查两间房。',
   });
   expect(suggestionOutput(content, '我会查2间房').mode).toBe('replace');
-  for (const draft of ['I will check 2', '我会查3间房'])
-    expect(suggestionOutput(content, draft).mode).toBe('none');
+  expect(suggestionOutput(content, '我会查两间房').mode).toBe('replace');
+  expect(suggestionOutput(content, 'I will check 2').mode).toBe('none');
 });
 it('rejects missing gloss, invalid translation targets and empty text', () => {
   expect(() =>
