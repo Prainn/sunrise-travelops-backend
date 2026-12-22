@@ -189,6 +189,13 @@ export const MENU_DEFINITIONS = [
     scopes: ['headquarters', 'shengxu'],
   },
   {
+    key: 'website-trip-cards',
+    title: 'tripCards',
+    group: 'websiteInquiries',
+    permissions: ['website:itinerary:list'],
+    scopes: ['headquarters', 'website'],
+  },
+  {
     key: 'website-inquiry-summary',
     title: 'inquiryLogReport',
     group: 'websiteInquiries',
@@ -395,6 +402,7 @@ export const MENU_GROUPS: MenuNavigationGroup[] = [
         permissions: ['website:inquiry:list'],
       }),
       menuItem('website-inquiry-summary', 'WebsiteInquiryLogReport'),
+      menuItem('website-trip-cards', 'WebsiteTripCards'),
       menuItem('website-ai-review', 'WebsiteAiReview'),
     ],
   },

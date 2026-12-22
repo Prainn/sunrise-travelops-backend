@@ -73,6 +73,11 @@ const rules: Record<NotificationType, RecipientRule> = {
     read: 'ledger:direct:list',
     action: 'ledger:direct:operate',
   },
+  trip_card: {
+    scope: 'website',
+    read: 'website:itinerary:list',
+    role: 'COORDINATOR',
+  },
   inquiry_follow_up: {
     scope: 'business',
     read: 'inquiry:list',

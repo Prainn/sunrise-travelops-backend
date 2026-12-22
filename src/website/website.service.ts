@@ -88,6 +88,7 @@ interface ResourceReference {
   id: string;
 }
 export interface ResourceOption {
+  address?: string;
   id: string;
   name: string;
   city?: string;
@@ -131,7 +132,11 @@ const configGroupLimits: Record<WebsiteConfigGroup, number> = {
   skeletons: 1000,
   templates: 5000,
 };
-const inquiryColumns = `i.id,i.code,i.business_unit AS "businessUnit",i.customer_name AS "customerName",i.planned_days AS "plannedDays",
+const inquiryColumns = `i.id,
+  (SELECT c.id FROM trip_cards c WHERE c.inquiry_id=i.id AND c.replaced_at IS NULL) AS "tripCardId",
+  (SELECT c.itinerary_id FROM trip_cards c WHERE c.inquiry_id=i.id AND c.replaced_at IS NULL) AS "confirmedItineraryId",
+  EXISTS(SELECT FROM website_itineraries a WHERE a.inquiry_id=i.id AND a.business_unit='website' AND a.status='quoted') AS "hasLockedItinerary",
+  i.code,i.business_unit AS "businessUnit",i.customer_name AS "customerName",i.planned_days AS "plannedDays",
   EXISTS(SELECT 1 FROM tours t WHERE t.source_module='website' AND t.inquiry_id=i.id AND t.status='active') AS "hasActiveTour",
   i.country_item_id AS "countryItemId",i.country_code AS "countryCode",i.country_or_region AS "countryOrRegion",
   i.requirements,i.owner_id AS "ownerId",${userDisplayNameSql('i.owner_id', 'i.owner')} AS owner,i.contact_info AS "contactInfo",
@@ -142,7 +147,7 @@ const inquiryColumns = `i.id,i.code,i.business_unit AS "businessUnit",i.customer
   i.internal_remark AS "internalRemark",i.lost_reason AS "lostReason",i.status,i.version,
   to_char(i.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
   to_char(i.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "updatedAt"`;
-const itineraryColumns = `id,business_unit AS "businessUnit",inquiry_id AS "inquiryId",code,title,duration,start_date::text AS "startDate",pax,
+const itineraryColumns = `id,(SELECT confirmed_at FROM website_quotations w WHERE w.itinerary_id=website_itineraries.id) AS "quotedAt",business_unit AS "businessUnit",inquiry_id AS "inquiryId",code,title,duration,start_date::text AS "startDate",pax,
   hotel_pricing_mode AS "hotelPricingMode",nightly_show_hotel_price AS "nightlyShowHotelPrice",
   service_dates::text[] AS "serviceDates",config_version AS "configVersion",reorder_draft AS "reorderDraft",status,version,
   to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",
@@ -345,7 +350,7 @@ export class WebsiteService {
     return rows[0];
   }
 
-  private async inquiry(
+  async inquiry(
     id: string,
     user: AuthenticatedUser,
     manager = this.db.manager,
@@ -385,7 +390,7 @@ export class WebsiteService {
         canDeleteInquiry(user, row.ownerId, 'website:inquiry:delete'),
     };
   }
-  private async itinerary(
+  async itinerary(
     id: string,
     user: AuthenticatedUser,
     manager = this.db.manager,
@@ -418,7 +423,7 @@ export class WebsiteService {
     return { inquiry, itinerary };
   }
   private readonly immutableConfigCache = new Map<string, WebsiteConfig>();
-  private async config(
+  async config(
     manager: EntityManager,
     businessUnit: WebsiteBusinessUnit,
     version?: number,
@@ -809,6 +814,55 @@ export class WebsiteService {
     user: AuthenticatedUser,
     businessUnit: WebsiteBusinessUnit,
   ) {
+    if (businessUnit === 'website') {
+      // Keep the optional site-specific address if the linked resource has no usable address.
+      for (const group of ['hotels', 'attractions'] as const) {
+        const prior = new Map(
+          old[group].map((item) => [item.id, item.address] as const),
+        );
+        const ids = input[group].flatMap((item) =>
+          item.resourceId ? [item.resourceId] : [],
+        );
+        const addresses = ids.length
+          ? await manager.query<{ id: string; address: string }[]>(
+              `SELECT id,address FROM ${group === 'hotels' ? 'resource_hotels' : 'resource_attractions'} WHERE id=ANY($1::uuid[]) AND deleted_at IS NULL`,
+              [ids],
+            )
+          : [];
+        const publicAddress = new Map(
+          addresses.map((a) => [a.id, a.address?.trim()]),
+        );
+        for (const item of input[group]) {
+          item.address =
+            publicAddress.get(item.resourceId ?? '') ||
+            (item.address ?? prior.get(item.id) ?? '');
+        }
+      }
+      const before = new Map(
+        [...old.attractions, ...old.cities].map((item) => [
+          item.id,
+          item.imageId,
+        ]),
+      );
+      for (const item of [...input.attractions, ...input.cities])
+        if (item.imageId === undefined && before.get(item.id))
+          item.imageId = before.get(item.id);
+    }
+    const assets = [
+      ...new Set(
+        [...input.cities, ...input.attractions].flatMap((r) =>
+          r.imageId ? [r.imageId] : [],
+        ),
+      ),
+    ];
+    if (assets.length) {
+      const rows = await manager.query<{ id: string }[]>(
+        "SELECT r.id FROM trip_card_images p JOIN oss_resources r ON p.asset_id=r.id WHERE r.id=ANY($1::uuid[]) AND r.state='ready' FOR SHARE OF r",
+        [assets],
+      );
+      if (businessUnit !== 'website' || rows.length !== assets.length)
+        invalid('行程图片不可用');
+    }
     validateWebsiteConfig(input);
     const issues = await this.resourceIssues(
       manager,
@@ -1520,6 +1574,7 @@ export class WebsiteService {
       !['archived', 'lost'].includes(inquiry.status);
     return {
       ...itinerary,
+      customerConfirmed: inquiry.confirmedItineraryId === itinerary.id,
       canEditItinerary:
         mutable && user.permissions.includes('website:itinerary:update'),
       canConfirmItinerary:
@@ -2617,9 +2672,11 @@ export class WebsiteService {
     const resourceKind = kind as ResourceKind;
     const extra =
       resourceKind === 'attraction'
-        ? ',area AS city'
+        ? ',area AS city,address'
         : resourceKind === 'hotel' || resourceKind === 'restaurant'
-          ? ',city'
+          ? resourceKind === 'hotel'
+            ? ',city,address'
+            : ',city'
           : resourceKind === 'transport'
             ? ',seats'
             : '';
@@ -2651,7 +2708,7 @@ export class WebsiteService {
       resourceKind === 'transport'
         ? ',seats'
         : cityColumn
-          ? `,${cityColumn} AS city`
+          ? `,${cityColumn} AS city${resourceKind === 'restaurant' ? '' : ',address'}`
           : '';
     const params: unknown[] = [];
     let where = ` WHERE deleted_at IS NULL AND status='enabled'`;

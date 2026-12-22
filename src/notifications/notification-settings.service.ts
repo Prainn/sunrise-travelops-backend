@@ -138,6 +138,11 @@ export class NotificationSettingsService {
         WHERE $1::text IN ('mail_unassigned','mail_assignment','mail_reply') AND j.status='pending' AND j.digest_id IS NULL`,
         args,
       );
+    else if (type === 'trip_card')
+      await manager.query(
+        `UPDATE trip_card_deliveries j SET digest_at=${deadline('j.created_at')} WHERE $1::text='trip_card' AND j.status='pending' AND j.digest_id IS NULL`,
+        args,
+      );
     else if (type === 'inquiry_follow_up')
       await manager.query(
         `UPDATE inquiry_follow_up_reminders j SET digest_at=${deadline('j.due_at')}

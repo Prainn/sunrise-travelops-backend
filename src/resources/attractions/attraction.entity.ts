@@ -17,6 +17,7 @@ import { AttractionCategory } from '../common/resource.constants';
 )
 @Check('CHK_resource_attractions_price', '"price" >= 0')
 export class AttractionEntity extends TopLevelResourceEntity {
+  @Column({ type: 'varchar', length: 500, default: '' }) address: string;
   @Column({ name: 'english_name', type: 'varchar', length: 150, default: '' })
   englishName: string;
   @Column({ name: 'english_description', type: 'text', default: '' })

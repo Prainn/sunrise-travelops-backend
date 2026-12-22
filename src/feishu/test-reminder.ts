@@ -48,6 +48,8 @@ export function formatFeishuTestReminder(template: NotificationType): string {
       return simulatedLedgerReminder('review', 'website');
     case 'website_ledger_operate':
       return simulatedLedgerReminder('operate', 'website');
+    case 'trip_card':
+      return '【模拟提醒】请补全已确认行程的卡片资料。无需处理。';
     case 'inquiry_follow_up':
       return [
         '【模拟提醒】',

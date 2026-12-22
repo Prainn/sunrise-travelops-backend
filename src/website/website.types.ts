@@ -9,11 +9,16 @@ export interface ConfigBase {
   status: ConfigStatus;
 }
 export interface WebsiteCity extends ConfigBase {
+  imageId?: string | null;
+
   nameZh: string;
   nameEn: string;
   resourceId: string | null;
 }
 export interface WebsiteAttraction extends ConfigBase {
+  address?: string;
+  imageId?: string | null;
+
   cityId: string;
   parentId: string | null;
   nameZh: string;
@@ -27,6 +32,8 @@ export interface WebsiteAttraction extends ConfigBase {
   recommendedMonths: number[];
 }
 export interface WebsiteConfigHotel extends ConfigBase {
+  address?: string;
+
   cityId: string;
   nameZh: string;
   nameEn: string;
@@ -117,6 +124,9 @@ export interface WebsiteInquiry extends WebsiteInquiryInput {
   canDelete: boolean;
   businessUnit: WebsiteBusinessUnit;
   hasActiveTour: boolean;
+  confirmedItineraryId?: string | null;
+  tripCardId?: string | null;
+  hasLockedItinerary?: boolean;
   countryCode: string | null;
   countryOrRegion: string;
   id: string;
@@ -244,6 +254,8 @@ export interface WebsiteItineraryInput {
   vehiclePrices: WebsiteVehiclePriceInput[];
 }
 export interface WebsiteItinerary extends WebsiteItineraryInput {
+  quotedAt?: string | null;
+  customerConfirmed?: boolean;
   canEditItinerary?: boolean;
   canConfirmItinerary?: boolean;
   canDownloadItinerary?: boolean;

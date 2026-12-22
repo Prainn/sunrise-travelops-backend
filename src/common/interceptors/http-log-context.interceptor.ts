@@ -22,6 +22,8 @@ export class HttpLogContextInterceptor implements NestInterceptor {
           ? undefined
           : request.query,
         body: [
+          'TripCardsController',
+          'GuestTripController',
           'InspectionAlertController',
           'OperationLogsController',
           'WhatsappController',

@@ -21,6 +21,7 @@ const labels: Record<NotificationType, [string, string, string]> = {
   linxi_ledger_operate: ['霖熹台账待操作', '笔', '霖熹台账操作提醒'],
   website_ledger_review: ['独立站台账待审核', '笔', '独立站台账审核提醒'],
   website_ledger_operate: ['独立站台账待操作', '笔', '独立站台账操作提醒'],
+  trip_card: ['行程卡片待核对', '项', '行程卡片提醒'],
   inquiry_follow_up: ['询盘跟进提醒', '个', '询盘跟进提醒'],
 };
 

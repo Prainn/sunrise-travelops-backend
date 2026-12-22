@@ -195,8 +195,18 @@ describe('website public resource detail', () => {
   it.each([
     ['restaurant', 'resource_restaurants', ',city', { city: '大理' }],
     ['city', 'resource_cities', '', {}],
-    ['hotel', 'resource_hotels', ',city', { city: '大理' }],
-    ['attraction', 'resource_attractions', ',area AS city', { city: '大理' }],
+    [
+      'hotel',
+      'resource_hotels',
+      ',city,address',
+      { city: '大理', address: '人民路38号' },
+    ],
+    [
+      'attraction',
+      'resource_attractions',
+      ',area AS city,address',
+      { city: '大理', address: '古城南门' },
+    ],
     ['transport', 'resource_transports', ',seats', { seats: 7 }],
   ])(
     'reads %s by ID without relying on a historical name or page',

@@ -38,6 +38,11 @@ export class CreateAttractionDto extends ResourceInputDto {
   @IsOptional()
   @optionalTrimmedString
   @IsString()
+  @MaxLength(500)
+  address?: string;
+  @IsOptional()
+  @optionalTrimmedString
+  @IsString()
   @MaxLength(150)
   englishName?: string;
   @IsOptional() @optionalTrimmedString @IsString() englishDescription?: string;
@@ -69,6 +74,7 @@ export class AttractionResponse implements ResourceAuditResponse {
   updatedBy: string | null;
   code: string;
   name: string;
+  address: string;
   englishName: string;
   englishDescription: string;
   area: string;
