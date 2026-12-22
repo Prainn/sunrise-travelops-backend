@@ -490,6 +490,57 @@ async function main() {
     'UPDATE whatsapp_contacts SET last_inbound_at=now() WHERE id=$1',
     [contact],
   );
+  const draft = '请确认两间房和七座车。';
+  let reviews = 0;
+  provider.complete = async (_key, model, system, input, mode) => {
+    await delay(1);
+    assert.equal(model, 'deepseek-flash');
+    const suggestion =
+      reviews === 1
+        ? 'Please confirm 3 rooms.'
+        : 'Please confirm 2 rooms and a 7-seater.';
+    if (mode === 'suggestion') {
+      assert.equal((JSON.parse(input) as { draft: string }).draft, draft);
+      return {
+        finishReason: 'stop',
+        content: JSON.stringify({
+          mode: 'replace',
+          language: 'en',
+          suggestion,
+          zh: draft,
+        }),
+        usage,
+      };
+    }
+    assert.equal(mode, 'language-review');
+    assert.match(system, /目标语言是英语/);
+    assert.deepEqual(JSON.parse(input), { source: draft, result: suggestion });
+    reviews++;
+    return {
+      finishReason: 'stop',
+      content: JSON.stringify({
+        consistent: reviews === 1,
+        unitsCorrect: true,
+        missing: reviews === 1 ? [] : ['两间房'],
+        extra: reviews === 1 ? [] : ['3 rooms'],
+      }),
+      usage,
+    };
+  };
+  assert.equal(
+    (await h.call<{ mode: string }>(owner, 'POST', suggest, { draft })).mode,
+    'replace',
+  );
+  assert.deepEqual(await h.call(owner, 'POST', suggest, { draft }), {
+    mode: 'none',
+    suggestion: '',
+    zh: '',
+  });
+  assert.equal(reviews, 2);
+  assert.equal(
+    (await h.call<typeof summary>(manager, 'GET', cost)).list[2].totalTokens,
+    2200 + 4 * 15,
+  );
   let start!: () => void;
   let release!: () => void;
   const started = new Promise<void>((resolve) => {
@@ -536,10 +587,10 @@ async function main() {
     await predict('', 429);
   }
   assert.equal(failedCalls, 6);
-  // Two successes + six failures leave 12 slots for typed drafts.
-  for (let i = 0; i < 12; i++) await predict('Draft ' + i, 502);
+  // Two initial calls + four replacement calls + six failures leave eight slots for typed drafts.
+  for (let i = 0; i < 8; i++) await predict('Draft ' + i, 502);
   await predict('Over limit', 429);
-  assert.equal(failedCalls, 18);
+  assert.equal(failedCalls, 14);
   console.log('Inbox assistance passed', h.requests, 'HTTP checks');
 }
 void main()
