@@ -101,6 +101,7 @@ export class DeepSeek {
       | 'language-review'
       | 'suggestion'
       | 'translation' = false,
+    signal?: AbortSignal,
   ) {
     const at = new Date();
     let response: Response;
@@ -108,17 +109,19 @@ export class DeepSeek {
       response = await fetch('https://api.deepseek.com/chat/completions', {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(
-          probe === 'suggestion'
-            ? 8000
-            : probe === 'translation' || probe === 'language-review'
-              ? 45000
-              : probe === 'language'
-                ? 120_000
-                : probe
-                  ? 30_000
-                  : 480_000,
-        ),
+        signal:
+          signal ??
+          AbortSignal.timeout(
+            probe === 'suggestion'
+              ? 8000
+              : probe === 'translation' || probe === 'language-review'
+                ? 45000
+                : probe === 'language'
+                  ? 120_000
+                  : probe
+                    ? 30_000
+                    : 480_000,
+          ),
         headers: {
           'content-type': 'application/json',
           Authorization: 'Bearer ' + apiKey,
