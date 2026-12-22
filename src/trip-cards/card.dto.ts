@@ -172,6 +172,51 @@ export class ReadGuest {
   @IsString() @MinLength(32) @MaxLength(100) token: string;
   @IsString() @MinLength(32) @MaxLength(200) session: string;
 }
+export class ReadGuestImage extends ReadGuest {
+  @IsUUID() imageKey: string;
+}
 export class CardImages {
   @IsArray() @ArrayMaxSize(500) @IsUUID('all', { each: true }) ids: string[];
+}
+
+class ManualCity {
+  @ValidateIf((_: unknown, value: unknown) => value !== null)
+  @IsUUID()
+  id: string | null;
+  @IsString() @MaxLength(150) name: string;
+}
+
+class ManualDay {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(30)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => ManualCity)
+  cities: ManualCity[];
+  @IsArray()
+  @ArrayUnique()
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  attractionIds: string[];
+  @IsOptional() @IsUUID() hotelId?: string;
+}
+
+export class ManualCard {
+  @IsUUID() requestId: string;
+  @IsString() @MaxLength(150) @Matches(/\S/u) customerName: string;
+  @IsString() @MaxLength(300) @Matches(/\S/u) title: string;
+  @IsInt() @Min(1) @Max(500) pax: number;
+  @IsUUID() ownerId: string;
+  @IsOptional() @IsUUID() operatorId?: string;
+  @IsDateString({ strict: true })
+  @Matches(/^[1-9]\d{3}-\d\d-\d\d$/)
+  startDate: string;
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(365)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => ManualDay)
+  days: ManualDay[];
 }

@@ -13,15 +13,19 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { WebsiteService } from '../website/website.service';
 import { MediaConfig } from '../media/media.config';
 import { MediaService } from '../media/media.service';
+import { cardExportImage } from './card-export-image';
 import { CardAI, CardAiError } from './card-ai';
+import { cardCoordinators, fromManual } from './manual-card';
 import { CardReminders, schedule } from './card-reminders';
 import {
+  ManualCard,
   SelectCard,
   SaveCard,
   CardList,
   GenerateCard,
   VerifyGuest,
   ReadGuest,
+  ReadGuestImage,
 } from './card.dto';
 import {
   Draft,
@@ -37,14 +41,13 @@ import {
 
 const shanghai = "(now() AT TIME ZONE 'Asia/Shanghai')::date";
 const running = "c.job_id IS NOT NULL AND c.job_at>now()-interval '15 minutes'";
-const available = `c.published_end+8>${shanghai} AND c.revoked_at IS NULL AND c.replaced_at IS NULL AND i.status NOT IN ('archived','lost')`;
-const status = `CASE WHEN c.revoked_at IS NOT NULL OR i.status IN ('lost','archived') THEN 'revoked'
+const available = `c.published_end+8>${shanghai} AND c.revoked_at IS NULL AND c.replaced_at IS NULL AND o.active`;
+const status = `CASE WHEN c.revoked_at IS NOT NULL OR NOT o.active THEN 'revoked'
 WHEN c.published_end+8<=${shanghai} AND c.version=c.published_version THEN 'expired'
 WHEN c.version=c.published_version THEN 'published' WHEN c.started THEN 'draft' ELSE 'waiting' END`;
-const base = `FROM trip_cards c JOIN website_inquiries i ON c.inquiry_id=i.id JOIN trip_card_owners o ON o.inquiry_id=i.id
-JOIN website_itineraries t ON c.itinerary_id=t.id JOIN users u ON u.id=c.confirmed_by LEFT JOIN users a ON a.id=o.owner_id LEFT JOIN users b ON b.id=o.operator_id
+const base = `FROM trip_cards c JOIN trip_card_sources o ON o.card_id=c.id JOIN users u ON u.id=c.confirmed_by LEFT JOIN users a ON a.id=o.owner_id LEFT JOIN users b ON b.id=o.operator_id
 WHERE c.replaced_at IS NULL AND ($1::uuid IS NULL OR $1 IN (o.owner_id,o.operator_id))`;
-const columns = `c.id,c.inquiry_id AS "inquiryId",i.code AS "inquiryCode",i.customer_name AS "customerName",c.itinerary_id AS "itineraryId",t.title AS "itineraryTitle",t.duration,t.pax,
+const columns = `c.id,c.inquiry_id AS "inquiryId",o.inquiry_code AS "inquiryCode",o.code AS "cardCode",o.customer_name AS "customerName",c.itinerary_id AS "itineraryId",o.title AS "itineraryTitle",o.duration,o.pax,
 c.start_date::text AS "startDate",c.end_date::text AS "endDate",c.confirmed_at AS "confirmedAt",u.nickname AS "confirmedBy",o.owner_id AS "ownerId",a.nickname AS owner,o.operator_id AS "operatorId",b.nickname AS operator,
 c.version,c.published_version AS "publishedVersion",c.published_at AS "publishedAt",coalesce((${available}),false) AS "live",${status} AS status,
 (${running}) AS publishing,CASE WHEN c.job_id IS NOT NULL AND NOT (${running}) THEN '发布超时，请重试' ELSE c.failure END AS failure,
@@ -105,6 +108,84 @@ export class TripCardsService {
   async photos(ids: string[], u: AuthenticatedUser) {
     scope(u, 'website-config');
     return photoUrls(this.db.manager, this.media, ids);
+  }
+  async manualOptions(u: AuthenticatedUser) {
+    const ownerId = scope(u);
+    const m = this.db.manager;
+    const config = await this.website.config(m, 'website');
+    return {
+      ownerId,
+      coordinators: await cardCoordinators(m),
+      cities: config.cities
+        .filter((c) => c.status === 'enabled')
+        .map((c) => ({ id: c.id, name: c.nameZh })),
+    };
+  }
+  async manualResources(cityId: string, u: AuthenticatedUser) {
+    scope(u);
+    const config = await this.website.config(this.db.manager, 'website');
+    if (!config.cities.some((c) => c.id === cityId && c.status === 'enabled'))
+      invalid('城市已停用或不存在');
+    const inCity = (item: { cityId: string; status: string }) =>
+      item.cityId === cityId && item.status === 'enabled';
+    const option = (item: { id: string; nameZh: string }) => ({
+      id: item.id,
+      name: item.nameZh,
+    });
+    return {
+      attractions: config.attractions.filter(inCity).map(option),
+      hotels: config.hotels.filter(inCity).map(option),
+    };
+  }
+  async createManual(input: ManualCard, u: AuthenticatedUser) {
+    const owner = scope(u);
+    if (owner && input.ownerId !== owner)
+      throw new BusinessException({
+        status: 403,
+        code: 'AUTH_FORBIDDEN',
+        message: '只能为自己收客的行程建卡',
+      });
+    const card = await this.db.transaction(async (m) => {
+      const coordinators = await cardCoordinators(m);
+      for (const id of [input.ownerId, input.operatorId]) {
+        if (id && !coordinators.some((c) => c.id === id))
+          invalid('请选用有效的独立站计调');
+      }
+      const draft = await fromManual(
+        m,
+        this.media,
+        input,
+        await this.website.config(m, 'website'),
+      );
+      const [created] = await m.query<{ id: string }[]>(
+        `INSERT INTO trip_cards(confirmed_by,manual_request,manual_code,manual_customer,manual_pax,manual_owner,manual_operator,draft,start_date,end_date,started)
+         VALUES($1,$2,'TC-'||nextval('manual_card_number'),$3,$4,$5,$6,$7,$8,$9,true)
+         ON CONFLICT (confirmed_by,manual_request) DO NOTHING RETURNING id`,
+        [
+          u.id,
+          input.requestId,
+          input.customerName.trim(),
+          input.pax,
+          input.ownerId,
+          input.operatorId,
+          JSON.stringify(draft),
+          input.startDate,
+          draft.content.days.at(-1)?.date,
+        ],
+      );
+      if (!created) {
+        const [existing] = await m.query<{ id: string }[]>(
+          'SELECT id FROM trip_cards WHERE confirmed_by=$1 AND manual_request=$2 AND ($3::uuid IS NULL OR manual_owner=$3)',
+          [u.id, input.requestId, owner],
+        );
+        if (!existing) invalid('请重新打开新建卡片窗口');
+        return existing;
+      }
+      await schedule(m, created.id, input.startDate, true);
+      return created;
+    });
+    this.reminders.wake();
+    return card;
   }
   async select(id: string, input: SelectCard, u: AuthenticatedUser) {
     scope(u, 'inquiries');
@@ -184,7 +265,7 @@ export class TripCardsService {
       base +
       ` AND ($2::text IS NULL OR ${status}=$2) AND ($3::date IS NULL OR c.start_date>=$3) AND ($4::date IS NULL OR c.start_date<=$4)
 AND ($5::uuid IS NULL OR o.owner_id=$5) AND ($6::uuid IS NULL OR o.operator_id=$6)
-AND strpos(lower(concat_ws(' ',i.code,i.customer_name,t.title,c.draft->'content'->'cities')),lower($7))>0`;
+AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'->'cities')),lower($7))>0`;
     const params = [
       scope(u),
       q.status,
@@ -314,7 +395,7 @@ AND strpos(lower(concat_ws(' ',i.code,i.customer_name,t.title,c.draft->'content'
     actor: string,
   ) {
     const guard = `c.id=$1 AND c.job_id=$2 AND c.version=$3 AND c.replaced_at IS NULL AND c.revoked_at IS NULL AND ${running} AND c.end_date+8>${shanghai}
-AND EXISTS(SELECT FROM website_inquiries i WHERE i.id=c.inquiry_id AND i.deleted_at IS NULL AND i.status NOT IN ('lost','archived'))`;
+AND EXISTS(SELECT FROM trip_card_sources o WHERE o.card_id=c.id AND o.active)`;
     try {
       const english = await this.ai.translate(
         draft.content,
@@ -349,11 +430,22 @@ AND EXISTS(SELECT FROM website_inquiries i WHERE i.id=c.inquiry_id AND i.deleted
       );
     }
   }
+  async previewImage(id: string, imageKey: string, u: AuthenticatedUser) {
+    const { draft } = await this.row(id, u);
+    return cardExportImage(this.media, draft.images, imageKey);
+  }
+  async guestImage(input: ReadGuestImage) {
+    const { images } = await this.guest({
+      token: input.token,
+      session: input.session,
+    });
+    return cardExportImage(this.media, images, input.imageKey);
+  }
   async guest(input: VerifyGuest | ReadGuest) {
     const [r] = await this.db.query<
       { publication: Publication; published_at: Date }[]
     >(
-      `SELECT c.publication,c.published_at FROM trip_cards c JOIN website_inquiries i ON i.id=c.inquiry_id WHERE c.access_key=$1 AND i.business_unit='website' AND i.deleted_at IS NULL AND ${available}`,
+      `SELECT c.publication,c.published_at FROM trip_cards c JOIN trip_card_sources o ON o.card_id=c.id WHERE c.access_key=$1 AND ${available}`,
       [input.token],
     );
     if (!r)

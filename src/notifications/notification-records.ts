@@ -80,8 +80,8 @@ const sources = `
     d.status,d.digest_at,d.digest_id,l.order_no AS reference,d.error_code
   FROM feishu_ledger_notifications d JOIN direct_ledgers l ON l.id=d.ledger_id
   UNION ALL
-  SELECT d.id,'trip_card',d.created_at,d.sent_at,d.recipient_id,d.status,d.digest_at,d.digest_id,i.code,d.error_code
-  FROM trip_card_deliveries d JOIN trip_card_reminders r ON r.id=d.reminder_id JOIN trip_cards c ON c.id=r.card_id JOIN website_inquiries i ON i.id=c.inquiry_id
+  SELECT d.id,'trip_card',d.created_at,d.sent_at,d.recipient_id,d.status,d.digest_at,d.digest_id,coalesce(c.manual_code,i.code),d.error_code
+  FROM trip_card_deliveries d JOIN trip_card_reminders r ON r.id=d.reminder_id JOIN trip_cards c ON c.id=r.card_id LEFT JOIN website_inquiries i ON i.id=c.inquiry_id
   UNION ALL
   SELECT d.id,'inquiry_follow_up',d.created_at,d.sent_at,d.recipient_id,
     CASE WHEN d.delivery_unknown THEN 'unknown' ELSE d.status END,d.digest_at,d.digest_id,q.code,d.error_code

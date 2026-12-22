@@ -44,6 +44,7 @@ interface Job {
   owner_id: string;
   operator_id: string | null;
   code: string;
+  manual: boolean;
   start_date: string | null;
   published: boolean;
   eligible: boolean;
@@ -53,10 +54,10 @@ interface Delivery extends Job {
   open_id: string;
   attempts: number;
 }
-const source = `r.card_id,r.stage,r.due_at,o.owner_id,o.operator_id,i.code,c.start_date::text,c.version=c.published_version AS published,
-NOT r.cancelled AND c.replaced_at IS NULL AND c.revoked_at IS NULL AND o.owner_id IS NOT NULL AND i.status NOT IN ('lost','archived') AND
+const source = `r.card_id,r.stage,r.due_at,o.owner_id,o.operator_id,o.code,c.inquiry_id IS NULL AS manual,c.start_date::text,c.version=c.published_version AS published,
+NOT r.cancelled AND c.replaced_at IS NULL AND c.revoked_at IS NULL AND o.owner_id IS NOT NULL AND o.active AND
 (r.stage='prepare' OR c.start_date>(now() AT TIME ZONE 'Asia/Shanghai')::date) AS eligible`;
-const joins = `JOIN trip_cards c ON c.id=r.card_id JOIN website_inquiries i ON i.id=c.inquiry_id LEFT JOIN trip_card_owners o ON o.inquiry_id=i.id`;
+const joins = `JOIN trip_cards c ON c.id=r.card_id LEFT JOIN trip_card_sources o ON o.card_id=c.id`;
 
 @Injectable()
 export class CardReminders implements OnModuleInit, OnModuleDestroy {
@@ -166,7 +167,9 @@ WHERE d.status='pending' AND d.digest_at IS NULL AND d.next_attempt_at<=now() OR
       if (!d) continue;
       const task =
         d.stage === 'prepare'
-          ? '已确认采用行程，请补全行程卡片信息。'
+          ? d.manual
+            ? '已新建行程卡片，请补全卡片信息。'
+            : '已确认采用行程，请补全行程卡片信息。'
           : d.published
             ? '明天出发，请核对最终安排和二维码交付情况。'
             : '明天出发，请补齐姓名、住宿、集合信息并发布卡片。';

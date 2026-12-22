@@ -1,5 +1,9 @@
 import { CardAI } from './card-ai';
-import type { DataSource } from 'typeorm';
+import { fromManual } from './manual-card';
+import type { ManualCard } from './card.dto';
+import type { WebsiteConfig } from '../website/website.types';
+import type { MediaConfig } from '../media/media.config';
+import type { DataSource, EntityManager } from 'typeorm';
 import {
   issues,
   normalized,
@@ -164,4 +168,103 @@ describe('trip cards', () => {
       expect(source.title).toBe('云南');
     },
   );
+});
+
+describe('manual trip cards', () => {
+  const input: ManualCard = {
+    requestId: 'request',
+    title: '云南之旅',
+    customerName: '某某一家',
+    pax: 2,
+    ownerId: 'owner',
+    startDate: '2028-02-28',
+    days: [
+      {
+        cities: [
+          { id: 'km', name: '不可覆盖资源名称' },
+          { id: null, name: ' 小镇 ' },
+        ],
+        attractionIds: ['stone'],
+        hotelId: 'lake',
+      },
+      { cities: [{ id: null, name: '小镇' }], attractionIds: [] },
+    ],
+  };
+  const resources = {
+    cities: [
+      { id: 'km', status: 'enabled', nameZh: '昆明', imageId: 'cityPhoto' },
+    ],
+    hotels: [
+      {
+        id: 'lake',
+        status: 'enabled',
+        cityId: 'km',
+        nameZh: '翠湖酒店',
+        resourceId: 'public',
+        address: '旧址',
+      },
+    ],
+    attractions: [
+      {
+        id: 'stone',
+        status: 'enabled',
+        cityId: 'km',
+        nameZh: '石林',
+        descriptionZh: '游览',
+        address: '景区正门',
+        imageId: 'visitPhoto',
+      },
+    ],
+  } as unknown as WebsiteConfig;
+  const media = {
+    configuredEnvironment: true,
+    environment: 'dev',
+    url: (key: string) => 'https://example.invalid/' + key,
+  } as unknown as MediaConfig;
+  it('constructs dated days, resolves names, addresses and photos, and keeps verification separate', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([
+        { id: 'public', kind: 'hotel', address: '翠湖南路一号' },
+      ])
+      .mockResolvedValueOnce([
+        { id: 'cityPhoto', object_key: 'km.jpg' },
+        { id: 'visitPhoto', object_key: 'stone.jpg' },
+      ]);
+    const { content, images } = await fromManual(
+      { query } as unknown as EntityManager,
+      media,
+      input,
+      resources,
+    );
+    expect(content.days.map((d) => d.date)).toEqual([
+      '2028-02-28',
+      '2028-02-29',
+    ]);
+    expect(content.cities.map((c) => c.name)).toEqual(['昆明', '小镇']);
+    expect(content.days[1].cityIds).toEqual([content.days[0].cityIds[1]]);
+    expect(content.guests).toEqual([]);
+    expect(issues(content).map((e) => e.field)).toContain('guests');
+    expect(content.days[0].hotels[0].address).toBe('翠湖南路一号');
+    const event = content.days[0].events[0];
+    expect(event.address).toBe('景区正门');
+    expect(images).toEqual({
+      km: 'https://example.invalid/km.jpg',
+      [event.id]: 'https://example.invalid/stone.jpg',
+    });
+    expect(content.days[1].lodging).toBe('none');
+  });
+  it('rejects unlisted cities and resources from other days', async () => {
+    const manager = {
+      query: jest.fn().mockResolvedValue([]),
+    } as unknown as EntityManager;
+    for (const day of [
+      { ...input.days[1], hotelId: 'lake' },
+      { ...input.days[1], attractionIds: ['stone'] },
+      { ...input.days[0], cities: [{ id: 'removed', name: '昆明' }] },
+    ])
+      await expect(
+        fromManual(manager, media, { ...input, days: [day] }, resources),
+      ).rejects.toMatchObject({ status: 400 });
+  });
 });

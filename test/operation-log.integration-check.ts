@@ -7,6 +7,8 @@ import { OperationLogEntity } from '../src/operation-logs/operation-log.entity';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { AuditOperationOutcomes1796256018000 } from '../src/migrations/1796256018000-AuditOperationOutcomes';
+import { CardAI } from '../src/trip-cards/card-ai';
+import type { CardContent } from '../src/trip-cards/card.dto';
 import { IsolationHarness, type Actor } from './business-isolation.harness';
 
 interface AuditRow {
@@ -118,10 +120,124 @@ async function verifyOtherJobs(
   });
 }
 
+async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
+  // Only the translator is stubbed. Exercise the real publication transaction and HTTP guards.
+  h.get(CardAI).translate = (content) =>
+    Promise.resolve(structuredClone(content));
+  const actor = await h.actor('website');
+  const base = '/website/trip-cards';
+  const { id } = await h.call(
+    actor,
+    'POST',
+    base,
+    {
+      requestId: randomUUID(),
+      ownerId: actor.id,
+      customerName: 'audit-private-name',
+      title: 'audit-private-title',
+      pax: 1,
+      startDate: '2099-01-01',
+      days: [{ cities: [{ id: null, name: '昆明' }], attractionIds: [] }],
+    },
+    201,
+  );
+  const path = base + '/' + id;
+  const { draft, version } = await h.call<{
+    draft: CardContent;
+    version: number;
+  }>(actor, 'GET', path);
+  draft.guests = [{ id: randomUUID(), name: 'audit-private-guest' }];
+  draft.cities[0].intro = 'audit-private-intro';
+  draft.summary = 'audit-private-summary';
+  draft.days[0].highlight = 'audit-private-highlight';
+  const saved = await h.call(actor, 'PUT', path, { draft, version });
+  await h.call(actor, 'POST', path + '/publish', { version }, 409, 'CONFLICT');
+  await h.call(
+    actor,
+    'POST',
+    path + '/publish',
+    { version: saved.version },
+    202,
+  );
+  for (let i = 0; i < 50; i++) {
+    const status = await h.call<{ live: boolean }>(actor, 'GET', path);
+    if (status.live) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await h.call(actor, 'POST', path + '/revoke', { version: saved.version });
+  const result = await h.call<{ list: AuditRow[]; total: number }>(
+    admin,
+    'GET',
+    '/system/operation-logs?category=trip-card&scope=website',
+  );
+  assert.equal(result.total, 5);
+  assert.deepEqual(
+    result.list.map((row) => [row.action, row.result]),
+    [
+      ['撤销行程卡片', 'success'],
+      ['提交发布行程卡片', 'pending'],
+      ['提交发布行程卡片', 'failure'],
+      ['编辑行程卡片', 'success'],
+      ['手动新建行程卡片', 'success'],
+    ],
+  );
+  assert(result.list.every((row) => detail(row).recordId === id));
+  assert(!JSON.stringify(result.list).includes('audit-private'));
+  assert.equal(detail(result.list[1]).version, saved.version);
+
+  const client = {
+    eventId: randomUUID(),
+    page: 'WebsiteTripCards',
+    action: 'cancel',
+    recordId: id,
+    value: 'trip-publish',
+    result: 'cancelled',
+    occurredAt: new Date().toISOString(),
+  };
+  const post = '/system/operation-logs/client-events';
+  await h.call(actor, 'POST', post, client, 204);
+  await h.call(actor, 'POST', post, client, 204);
+  await h.call(
+    actor,
+    'POST',
+    post,
+    { ...client, value: 'audit-private-link' },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const events = await h.call<{ list: AuditRow[]; total: number }>(
+    admin,
+    'GET',
+    '/system/operation-logs?category=client&scope=website',
+  );
+  assert.equal(events.total, 1);
+  assert.equal(detail(events.list[0]).value, 'trip-publish');
+  assert.equal(events.list[0].result, 'cancelled');
+  await h.call(
+    undefined,
+    'POST',
+    path + '/revoke',
+    { version: saved.version },
+    401,
+    'AUTH_TOKEN_INVALID',
+  );
+  const denied = await h.call<{ list: AuditRow[]; total: number }>(
+    admin,
+    'GET',
+    '/system/operation-logs?category=trip-card&scope=unknown',
+  );
+  assert.equal(denied.total, 1);
+  assert.equal(denied.list[0].result, 'denied');
+  assert.equal(detail(denied.list[0]).recordId, id);
+}
+
 async function main() {
   const retryDir = await mkdtemp(join(tmpdir(), 'sunrise-audit-test-'));
   process.env.OPERATION_LOG_RETRY_DIR = retryDir;
-  const h = new IsolationHarness({}, { operationAudit: true });
+  const h = new IsolationHarness(
+    { FEISHU_WEB_BASE_URL: 'https://example.invalid' },
+    { operationAudit: true, tripCards: true },
+  );
   try {
     await h.start();
     const migration = new AuditOperationOutcomes1796256018000();
@@ -410,6 +526,7 @@ async function main() {
     );
     assert.equal(jobs.length, 0);
     await verifyOtherJobs(h, account, user);
+    await verifyTripCardLogs(h, admin);
     const durableId = randomUUID(),
       happenedAt = new Date('2026-11-01T12:00:00Z');
     await h.db

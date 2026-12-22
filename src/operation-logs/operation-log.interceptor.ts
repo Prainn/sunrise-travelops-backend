@@ -39,6 +39,8 @@ type Action = {
   label: string;
   parentKey?: string;
   resultId?: boolean;
+  uploadId?: 'assetId' | 'imageId';
+  pending?: boolean;
 };
 
 const resources: Record<string, string> = {
@@ -193,8 +195,102 @@ function actionFor(
     };
     return actions[handler] ?? null;
   }
-  if (controller === 'VehicleGalleryController' && handler === 'remove')
-    return { category: 'website-config', label: '删除独立站车型' };
+  if (controller === 'TripCardsController') {
+    const actions: Record<string, Action> = {
+      upload: {
+        category: 'trip-card',
+        label: '上传行程卡片图片',
+        uploadId: 'imageId',
+      },
+      select: {
+        category: 'trip-card',
+        label: body.previousCardId
+          ? '更换行程卡片采用方案'
+          : '确认行程卡片采用方案',
+        parentKey: 'id',
+        resultId: true,
+      },
+      createManual: {
+        category: 'trip-card',
+        label: '手动新建行程卡片',
+        resultId: true,
+      },
+      save: { category: 'trip-card', label: '编辑行程卡片' },
+      generate: { category: 'trip-card', label: '生成行程卡片文案' },
+      publish: {
+        category: 'trip-card',
+        label: '提交发布行程卡片',
+        pending: true,
+      },
+      revoke: { category: 'trip-card', label: '撤销行程卡片' },
+    };
+    return actions[handler] ?? null;
+  }
+  if (controller === 'VehicleGalleryController') {
+    const actions: Record<string, Action> = {
+      upload: {
+        category: 'website-config',
+        label: '上传独立站车型照片',
+        uploadId: 'assetId',
+      },
+      create: {
+        category: 'website-config',
+        label: '新增独立站车型',
+        resultId: true,
+      },
+      save: { category: 'website-config', label: '编辑独立站车型' },
+      remove: { category: 'website-config', label: '删除独立站车型' },
+    };
+    return actions[handler] ?? null;
+  }
+  if (controller === 'CustomersController') {
+    const actions: Record<string, Action> = {
+      update: { category: 'customer', label: '编辑客户资料' },
+      mail: {
+        category: 'customer',
+        label: '编辑客户邮件来源',
+        parentKey: 'messageId',
+      },
+      whatsapp: {
+        category: 'customer',
+        label: '编辑客户 WhatsApp 来源',
+        parentKey: 'conversationId',
+      },
+    };
+    return actions[handler] ?? null;
+  }
+  if (controller === 'ReviewController') {
+    const actions: Record<string, Action> = {
+      startLanguage: {
+        category: 'ai',
+        label: '提交语言助手任务',
+        resultId: true,
+        pending: true,
+      },
+      submitDocument: {
+        category: 'ai',
+        label: '提交文档审查',
+        resultId: true,
+        pending: true,
+      },
+      start: {
+        category: 'ai',
+        label: '提交行程审查',
+        parentKey: 'id',
+        resultId: true,
+        pending: true,
+      },
+      save: { category: 'ai', label: '修改 AI 服务设置' },
+      check: { category: 'ai', label: '测试 AI 服务连接' },
+    };
+    return actions[handler] ?? null;
+  }
+  if (controller === 'WhatsappAssistantController') {
+    if (handler === 'preference')
+      return { category: 'whatsapp', label: '设置 WhatsApp 会话助手' };
+    if (handler === 'translate')
+      return { category: 'whatsapp', label: '翻译 WhatsApp 消息' };
+  }
   if (controller === 'WebsiteController') {
     const actions: Record<string, Action> = {
       create: { category: 'inquiry', label: '新增独立站询盘', resultId: true },
@@ -209,6 +305,7 @@ function actionFor(
         resultId: true,
       },
       saveItinerary: { category: 'itinerary', label: '保存独立站行程' },
+      validateItinerary: { category: 'itinerary', label: '校验独立站行程' },
       copy: {
         category: 'itinerary',
         label: '复制独立站行程',
@@ -499,7 +596,9 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
       ? [401, 403, 429].includes(error.status)
         ? 'denied'
         : 'failure'
-      : 'success';
+      : action.pending
+        ? 'pending'
+        : 'success';
     const details: Record<string, unknown> = {};
     const parent = action.parentKey ? params[action.parentKey] : undefined;
     if (parent)
@@ -536,7 +635,39 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
     )
       Object.assign(details, req.tourGuideServiceChange);
     if (handler === 'saveRating') details.guideId = safeId(params.guideId);
-    if (controller === 'WebsiteController' && handler === 'createConfigRecord')
+    if (controller === 'TripCardsController') {
+      if (handler === 'select') {
+        details.itineraryId = safeId(body.itineraryId);
+        if (body.previousCardId)
+          details.previousCardId = safeId(body.previousCardId);
+      }
+      if (['save', 'publish', 'revoke', 'generate'].includes(handler)) {
+        const version =
+          !error && (handler === 'save' || handler === 'publish')
+            ? item.version
+            : body.version;
+        if (typeof version === 'number' && Number.isSafeInteger(version))
+          details.version = version;
+      }
+    }
+    if (!error && controller === 'ReviewController' && handler === 'check')
+      result =
+        item.ok === true
+          ? 'success'
+          : item.ok === false
+            ? 'failure'
+            : 'unknown';
+    if (controller === 'WhatsappAssistantController' && handler === 'translate')
+      details.messageId = safeId(params.messageId);
+    if (
+      (controller === 'MailController' ||
+        controller === 'WhatsappController') &&
+      handler === 'linkBusiness'
+    ) {
+      details.inquiryId = safeId(body.inquiryId);
+      if (body.ledgerId) details.ledgerId = safeId(body.ledgerId);
+    }
+    if (controller === 'WebsiteController' && handler.endsWith('ConfigRecord'))
       details.group = safeCode(params.group);
     if (!error && controller === 'MailController' && handler === 'send') {
       const outcome = sendOutcome({
@@ -569,9 +700,14 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
     }
     if (!error && controller === 'WhatsappController') {
       if (
-        ['send', 'sendDocument', 'sendImageBatch', 'retry', 'react'].includes(
-          handler,
-        )
+        [
+          'send',
+          'sendVehicle',
+          'sendDocument',
+          'sendImageBatch',
+          'retry',
+          'react',
+        ].includes(handler)
       ) {
         const outcome = sendOutcome(item);
         Object.assign(details, outcome.detail);
@@ -587,9 +723,11 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
       if (error.guard) details.stage = 'guard';
     }
     const id = safeId(
-      action.resultId
-        ? item.id
-        : (params.id ??
+      action.uploadId
+        ? item[action.uploadId]
+        : action.resultId
+          ? item.id
+          : (params.id ??
             params.priceId ??
             params.contactId ??
             params.messageId ??

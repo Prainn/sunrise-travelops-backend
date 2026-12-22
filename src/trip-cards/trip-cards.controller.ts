@@ -24,6 +24,7 @@ import {
   managementImageUploadOptions,
 } from '../media/media.controller';
 import {
+  ManualCard,
   SelectCard,
   CardList,
   SaveCard,
@@ -31,6 +32,7 @@ import {
   GenerateCard,
   VerifyGuest,
   ReadGuest,
+  ReadGuestImage,
   CardImages,
 } from './card.dto';
 import { TripCardsService } from './trip-cards.service';
@@ -70,6 +72,24 @@ export class TripCardsController {
   list(@Query() q: CardList, @CurrentUser() u: AuthenticatedUser) {
     return this.service.list(q, u);
   }
+  @Get('manual-options')
+  @Permissions('website:itinerary:create')
+  manualOptions(@CurrentUser() u: AuthenticatedUser) {
+    return this.service.manualOptions(u);
+  }
+  @Get('manual-options/:cityId')
+  @Permissions('website:itinerary:create')
+  manualResources(
+    @Param('cityId', ParseUUIDPipe) id: string,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.service.manualResources(id, u);
+  }
+  @Post()
+  @Permissions('website:itinerary:create')
+  createManual(@Body() input: ManualCard, @CurrentUser() u: AuthenticatedUser) {
+    return this.service.createManual(input, u);
+  }
   @Get(':id')
   @Header('Cache-Control', 'no-store')
   @Permissions('website:itinerary:list')
@@ -78,6 +98,17 @@ export class TripCardsController {
     @CurrentUser() u: AuthenticatedUser,
   ) {
     return this.service.detail(id, u);
+  }
+  @Get(':id/images/:imageKey')
+  @Permissions('website:itinerary:list')
+  @Header('Cache-Control', 'no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  previewImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('imageKey', ParseUUIDPipe) imageKey: string,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.service.previewImage(id, imageKey, u);
   }
   @Put(':id')
   @Header('Cache-Control', 'no-store')
@@ -134,6 +165,14 @@ export class GuestTripController {
     return this.service.guest(b);
   }
   @Public()
+  @Post('image')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @Header('Cache-Control', 'no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  image(@Body() b: ReadGuestImage) {
+    return this.service.guestImage(b);
+  }
   @Post('read')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')

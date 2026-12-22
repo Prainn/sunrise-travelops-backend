@@ -1,3 +1,4 @@
+import { TripCardsModule } from '../src/trip-cards/trip-cards.module';
 import { CustomersModule } from '../src/customers/customers.module';
 /** Real modules/guards/SQL, with credentials independent of DATABASE_* and .env. */
 import 'reflect-metadata';
@@ -113,6 +114,7 @@ export class IsolationHarness {
       customers?: boolean;
       aiReview?: boolean;
       operationAudit?: boolean;
+      tripCards?: boolean;
       httpsOptions?: NestApplicationOptions['httpsOptions'];
     } = {},
   ) {
@@ -196,6 +198,7 @@ export class IsolationHarness {
         InquiriesModule,
         WebsiteModule,
         WhatsappModule,
+        ...(this.options.tripCards ? [TripCardsModule] : []),
         ...(this.options.aiReview ? [ReviewModule] : []),
         ...(this.options.customers ? [CustomersModule] : []),
         ...(this.options.mail ? [MailModule] : []),

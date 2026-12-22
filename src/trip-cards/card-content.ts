@@ -69,16 +69,7 @@ export async function fromPlan(
       d.items.map((i) => visits.get(i.attractionId ?? '')?.resourceId),
     )
     .filter(Boolean);
-  const addresses = await m.query<
-    { id: string; kind: string; address: string }[]
-  >(
-    `SELECT id,'hotel' AS kind,address FROM resource_hotels WHERE id=ANY($1::uuid[]) AND deleted_at IS NULL
-UNION ALL SELECT id,'visit',address FROM resource_attractions WHERE id=ANY($2::uuid[]) AND deleted_at IS NULL`,
-    [hotelIds, visitIds],
-  );
-  const lookup = new Map(
-    addresses.map((a) => [a.kind + a.id, a.address?.trim()]),
-  );
+  const lookup = await resourceAddresses(m, hotelIds, visitIds);
   const assets: Images = {};
   const route = new Set<string>();
   const content: CardContent = {
@@ -207,6 +198,30 @@ UNION ALL SELECT id,'visit',address FROM resource_attractions WHERE id=ANY($2::u
       .map((c) => c.name)
       .join(' · ')
       .slice(0, 290) + '之旅';
+  return withCardPhotos(m, media, content, assets);
+}
+
+export async function resourceAddresses(
+  m: EntityManager,
+  hotelIds: (string | null | undefined)[],
+  visitIds: (string | null | undefined)[],
+) {
+  const addresses = await m.query<
+    { id: string; kind: string; address: string }[]
+  >(
+    `SELECT id,'hotel' AS kind,address FROM resource_hotels WHERE id=ANY($1::uuid[]) AND deleted_at IS NULL
+UNION ALL SELECT id,'visit',address FROM resource_attractions WHERE id=ANY($2::uuid[]) AND deleted_at IS NULL`,
+    [hotelIds, visitIds],
+  );
+  return new Map(addresses.map((a) => [a.kind + a.id, a.address?.trim()]));
+}
+
+export async function withCardPhotos(
+  m: EntityManager,
+  media: MediaConfig,
+  content: CardContent,
+  assets: Images,
+): Promise<Draft> {
   const urls = await photoUrls(m, media, Object.values(assets));
   const images: Images = {};
   for (const [id, asset] of Object.entries(assets))
