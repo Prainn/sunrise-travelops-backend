@@ -5,7 +5,13 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { chatFail, chatPermission } from '../whatsapp/whatsapp.policy';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { ReviewSettings, Settings } from './review-settings.service';
-import { DeepSeek, ReviewFailure } from './deepseek';
+import { BusinessException } from '../common/exceptions/business.exception';
+import {
+  checkNumberReview,
+  numberReviewPrompt,
+  NumberMismatch,
+} from './language-output';
+import { DeepSeek, languageUsage, ReviewFailure } from './deepseek';
 import {
   suggestionOutput,
   suggestionPrompt,
@@ -15,6 +21,26 @@ import {
 
 type Translation = { target: 'zh' | 'en'; translation: string };
 type Feature = 'suggestion' | 'translation';
+
+type Complete = (
+  system: string,
+  input: string,
+  mode: Feature | 'language-review',
+) => Promise<string | undefined>;
+
+async function reviewTranslation(
+  complete: Complete,
+  source: string,
+  result: string,
+  target: Translation['target'],
+) {
+  const review = await complete(
+    numberReviewPrompt('translate', target === 'zh' ? 'en' : 'zh'),
+    JSON.stringify({ source, result }),
+    'language-review',
+  );
+  checkNumberReview(result, review);
+}
 
 const SUGGESTION_WINDOW_MS = 60_000;
 const MAX_SUGGESTIONS = 20;
@@ -76,25 +102,46 @@ export class ConversationAssistant {
     manager: EntityManager,
     s: Settings,
     feature: Feature,
-    input: string,
-    parse: (content: string | undefined) => T,
+    run: (complete: Complete) => Promise<T>,
   ) {
     const start = new Date();
-    const suggest = feature === 'suggestion';
-    let result: Awaited<ReturnType<DeepSeek['complete']>>;
+    // Generation and review share one deadline, including the 8s prediction limit.
+    const signal = AbortSignal.timeout(
+      feature === 'translation' ? 28_000 : 8_000,
+    );
+    let usage: ReturnType<typeof languageUsage> = null;
+    let output: T | null = null;
     try {
-      result = await this.provider.complete(
-        this.settings.key(s),
-        s.model,
-        suggest ? suggestionPrompt : translationPrompt,
-        input,
-        feature,
-      );
-    } catch {
-      return null;
+      const key = this.settings.key(s);
+      output = await run(async (system, input, mode) => {
+        const result = await this.provider.complete(
+          key,
+          s.model,
+          system,
+          input,
+          mode,
+          signal,
+        );
+        usage = languageUsage(usage, result.usage);
+        if (result.finishReason !== 'stop')
+          throw new ReviewFailure('模型未完整返回结果');
+        return result.content;
+      });
+    } catch (error) {
+      if (error instanceof BusinessException) throw error;
+    } finally {
+      // Keep billed usage even when the review fails or hits the prediction limit.
+      if (usage) await this.recordUsage(manager, feature, start, usage);
     }
-    // Account for billed responses even when content validation fails. No per-call ledger.
-    const u = result.usage;
+    return output;
+  }
+
+  private async recordUsage(
+    manager: EntityManager,
+    feature: Feature,
+    start: Date,
+    u: ReturnType<typeof languageUsage>,
+  ) {
     await manager.query(
       `INSERT INTO whatsapp_ai_usage_daily AS a(day,feature,input_tokens,output_tokens,total_tokens,cost)
     VALUES(($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date,$2,$3,$4,$5,$6)
@@ -112,13 +159,6 @@ export class ConversationAssistant {
         u?.estimatedCost ?? null,
       ],
     );
-    if (result.finishReason !== 'stop') return null;
-    try {
-      return parse(result.content);
-    } catch (error) {
-      if (error instanceof ReviewFailure) return null;
-      throw error;
-    }
   }
   // 同一身份已有单请求限制。先占用额度，模型超时或返回无效内容也计入。
   private reservePrediction(identity: string, emptyKey?: string) {
@@ -179,8 +219,28 @@ export class ConversationAssistant {
         this.db.manager,
         s,
         'suggestion',
-        input,
-        (c) => suggestionOutput(c, draft),
+        async (complete) => {
+          const preview = suggestionOutput(
+            await complete(suggestionPrompt, input, 'suggestion'),
+            draft,
+          );
+          if (preview.mode === 'replace') {
+            this.reservePrediction(user.identityId);
+            try {
+              await reviewTranslation(
+                complete,
+                draft,
+                preview.suggestion,
+                'en',
+              );
+            } catch (error) {
+              if (error instanceof NumberMismatch)
+                return { mode: 'none', suggestion: '', zh: '' };
+              throw error;
+            }
+          }
+          return preview;
+        },
       );
       if (!output) chatFail('INTERNAL_SERVER_ERROR', '暂时无法生成建议', 502);
       await this.whatsapp.assertCanSuggest(id, user);
@@ -226,8 +286,22 @@ export class ConversationAssistant {
       const s = await this.settings.current(m);
       if (!s.message_translation_enabled || !s.encrypted_key)
         chatFail('CONFLICT', '会话翻译未启用', 409);
-      const translated = await this.generate(m, s, 'translation', text, (c) =>
-        translationOutput(c, text),
+      const translated = await this.generate(
+        m,
+        s,
+        'translation',
+        async (complete) => {
+          const draft = translationOutput(
+            await complete(translationPrompt, text, 'translation'),
+          );
+          await reviewTranslation(
+            complete,
+            text,
+            draft.translation,
+            draft.target,
+          );
+          return draft;
+        },
       );
       if (!translated) return null;
       await m.query(

@@ -268,6 +268,12 @@ async function main() {
     let emptyDraft = false;
     if (mode === 'translation') {
       assert.match(input, /^Hello [67]$/);
+    } else if (mode === 'language-review') {
+      assert.match(_system, /目标语言是简体中文/);
+      assert.deepEqual(JSON.parse(input), {
+        source: 'Hello 7',
+        result: '你好 7',
+      });
     } else {
       assert.equal(mode, 'suggestion');
       const payload = JSON.parse(input) as {
@@ -285,14 +291,16 @@ async function main() {
     return {
       finishReason: input === 'Hello 6' ? 'length' : 'stop',
       content: JSON.stringify(
-        mode === 'translation'
-          ? { target: 'zh', translation: '你好 7' }
-          : {
-              mode: 'append',
-              language: 'en',
-              suggestion: emptyDraft ? ' Good morning!' : ' morning!',
-              zh: '早上好！',
-            },
+        mode === 'language-review'
+          ? { consistent: true, unitsCorrect: true, missing: [], extra: [] }
+          : mode === 'translation'
+            ? { target: 'zh', translation: '你好 7' }
+            : {
+                mode: 'append',
+                language: 'en',
+                suggestion: emptyDraft ? ' Good morning!' : ' morning!',
+                zh: '早上好！',
+              },
       ),
       usage: reviewUsage(
         model,
@@ -313,7 +321,7 @@ async function main() {
   );
   assert.equal(t.filter((x) => x.cached).length, 1);
   assert(t.every((x) => x.translation === '你好 7'));
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
   assert.deepEqual(await h.call(owner, 'POST', suggest, { draft: 'Good' }), {
     mode: 'append',
     suggestion: ' morning!',
@@ -333,24 +341,24 @@ async function main() {
       zh: '早上好！',
     });
   }
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
   await h.db.query(
     "UPDATE whatsapp_contacts SET last_inbound_at=now()-interval '25 hours' WHERE id=$1",
     [contact],
   );
   await h.call(owner, 'POST', suggest, { draft: '' }, 409, 'CONFLICT');
   await h.call(owner, 'POST', trans, {});
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
   const summary = await h.call<{
     list: { totalTokens: number }[];
     total: { totalTokens: number; estimatedCost: string };
   }>(manager, 'GET', cost);
   assert.deepEqual(
     summary.list.map((x) => x.totalTokens),
-    [0, 0, 2200, 1100],
+    [0, 0, 2200, 2200],
   );
   assert.equal(summary.total.estimatedCost, '0.02');
-  assert.equal(summary.total.totalTokens, 3300);
+  assert.equal(summary.total.totalTokens, 4400);
   assert.equal(
     (await h.call<typeof summary>(manager, 'GET', cost + '?to=2000-01-01'))
       .total.totalTokens,
@@ -360,7 +368,7 @@ async function main() {
   await h.call(owner, 'POST', truncated, {}, 502, 'INTERNAL_SERVER_ERROR');
   assert.equal(
     (await h.call<typeof summary>(manager, 'GET', cost)).total.totalTokens,
-    4400,
+    5500,
   );
   assert.equal(
     (
@@ -393,6 +401,84 @@ async function main() {
     ),
     /check constraint/,
   );
+  // Reject false, incomplete and unavailable reviews without poisoning a retry.
+  const original = '4-star hotel, 7-seater MPV, 14 Mar 2027 – 21 Mar 2027';
+  const natural = '四星级酒店、七座商务车，2027年3月14日至3月21日';
+  await h.db.query('UPDATE whatsapp_messages SET text=$1 WHERE id=$2', [
+    original,
+    ids[5].id,
+  ]);
+  let attempt = 0;
+  const usage = reviewUsage(
+    'deepseek-v4-pro',
+    { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    new Date(),
+  );
+  provider.complete = async (_key, model, system, input, mode) => {
+    await delay(1);
+    assert.equal(model, config.model);
+    const translation = attempt === 0 ? '四星级酒店、八座车' : natural;
+    if (mode === 'translation') {
+      assert.equal(input, original);
+      return {
+        finishReason: 'stop',
+        content: JSON.stringify({ target: 'zh', translation }),
+        usage,
+      };
+    }
+    assert.equal(mode, 'language-review');
+    assert.match(system, /目标语言是简体中文/);
+    assert.deepEqual(JSON.parse(input), {
+      source: original,
+      result: translation,
+    });
+    attempt++;
+    if (attempt === 2) throw new Error('offline');
+    return {
+      finishReason: attempt === 3 ? 'length' : 'stop',
+      content: JSON.stringify({
+        consistent: attempt !== 1,
+        unitsCorrect: true,
+        missing: attempt === 1 ? ['7 seats'] : [],
+        extra: attempt === 1 ? ['八座'] : [],
+      }),
+      usage,
+    };
+  };
+  for (let i = 0; i < 3; i++)
+    await h.call(owner, 'POST', truncated, {}, 502, 'INTERNAL_SERVER_ERROR');
+  assert.equal(
+    (await h.call<{ translation: string }>(owner, 'POST', truncated, {}))
+      .translation,
+    natural,
+  );
+  assert.equal(attempt, 4);
+  assert.equal(
+    (await h.call<typeof summary>(manager, 'GET', cost)).list[3].totalTokens,
+    3300 + 7 * 15,
+  );
+  // Messages without numbers also require review in the correct language.
+  await h.db.query('UPDATE whatsapp_messages SET text=$1 WHERE id=$2', [
+    '你好',
+    ids[5].id,
+  ]);
+  let reviewed = false;
+  provider.complete = async (_key, _model, system, input, mode) => {
+    await delay(1);
+    if (mode === 'translation')
+      return {
+        finishReason: 'stop',
+        content: JSON.stringify({ target: 'en', translation: 'Hello' }),
+        usage,
+      };
+    assert.equal(mode, 'language-review');
+    assert.match(system, /目标语言是英语/);
+    assert.deepEqual(JSON.parse(input), { source: '你好', result: 'Hello' });
+    reviewed = true;
+    return { finishReason: 'stop', content: '{}', usage };
+  };
+  await h.call(owner, 'POST', truncated, {}, 502, 'INTERNAL_SERVER_ERROR');
+  assert(reviewed);
   // A model change must bypass the previous empty-draft preview, even on failure.
   await h.call(admin, 'PUT', settings, {
     ...config,
@@ -403,6 +489,57 @@ async function main() {
   await h.db.query(
     'UPDATE whatsapp_contacts SET last_inbound_at=now() WHERE id=$1',
     [contact],
+  );
+  const draft = '请确认两间房和七座车。';
+  let reviews = 0;
+  provider.complete = async (_key, model, system, input, mode) => {
+    await delay(1);
+    assert.equal(model, 'deepseek-flash');
+    const suggestion =
+      reviews === 1
+        ? 'Please confirm 3 rooms.'
+        : 'Please confirm 2 rooms and a 7-seater.';
+    if (mode === 'suggestion') {
+      assert.equal((JSON.parse(input) as { draft: string }).draft, draft);
+      return {
+        finishReason: 'stop',
+        content: JSON.stringify({
+          mode: 'replace',
+          language: 'en',
+          suggestion,
+          zh: draft,
+        }),
+        usage,
+      };
+    }
+    assert.equal(mode, 'language-review');
+    assert.match(system, /目标语言是英语/);
+    assert.deepEqual(JSON.parse(input), { source: draft, result: suggestion });
+    reviews++;
+    return {
+      finishReason: 'stop',
+      content: JSON.stringify({
+        consistent: reviews === 1,
+        unitsCorrect: true,
+        missing: reviews === 1 ? [] : ['两间房'],
+        extra: reviews === 1 ? [] : ['3 rooms'],
+      }),
+      usage,
+    };
+  };
+  assert.equal(
+    (await h.call<{ mode: string }>(owner, 'POST', suggest, { draft })).mode,
+    'replace',
+  );
+  assert.deepEqual(await h.call(owner, 'POST', suggest, { draft }), {
+    mode: 'none',
+    suggestion: '',
+    zh: '',
+  });
+  assert.equal(reviews, 2);
+  assert.equal(
+    (await h.call<typeof summary>(manager, 'GET', cost)).list[2].totalTokens,
+    2200 + 4 * 15,
   );
   let start!: () => void;
   let release!: () => void;
@@ -450,10 +587,10 @@ async function main() {
     await predict('', 429);
   }
   assert.equal(failedCalls, 6);
-  // Two successes + six failures leave 12 slots for typed drafts.
-  for (let i = 0; i < 12; i++) await predict('Draft ' + i, 502);
+  // Two initial calls + four replacement calls + six failures leave eight slots for typed drafts.
+  for (let i = 0; i < 8; i++) await predict('Draft ' + i, 502);
   await predict('Over limit', 429);
-  assert.equal(failedCalls, 18);
+  assert.equal(failedCalls, 14);
   console.log('Inbox assistance passed', h.requests, 'HTTP checks');
 }
 void main()
