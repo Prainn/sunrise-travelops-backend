@@ -5,7 +5,8 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { chatFail, chatPermission } from '../whatsapp/whatsapp.policy';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { ReviewSettings, Settings } from './review-settings.service';
-import { DeepSeek, ReviewFailure } from './deepseek';
+import { checkNumberReview, numberReviewPrompt } from './language-output';
+import { DeepSeek, languageUsage, ReviewFailure } from './deepseek';
 import {
   suggestionOutput,
   suggestionPrompt,
@@ -76,25 +77,51 @@ export class ConversationAssistant {
     manager: EntityManager,
     s: Settings,
     feature: Feature,
-    input: string,
-    parse: (content: string | undefined) => T,
+    run: (
+      complete: (
+        system: string,
+        input: string,
+        mode: Feature | 'language-review',
+      ) => Promise<string | undefined>,
+    ) => Promise<T>,
   ) {
     const start = new Date();
-    const suggest = feature === 'suggestion';
-    let result: Awaited<ReturnType<DeepSeek['complete']>>;
+    // Both translation calls share the browser's 30s request budget.
+    const signal =
+      feature === 'translation' ? AbortSignal.timeout(28_000) : undefined;
+    let usage: ReturnType<typeof languageUsage> = null;
+    let output: T | null = null;
     try {
-      result = await this.provider.complete(
-        this.settings.key(s),
-        s.model,
-        suggest ? suggestionPrompt : translationPrompt,
-        input,
-        feature,
-      );
+      const key = this.settings.key(s);
+      output = await run(async (system, input, mode) => {
+        const result = await this.provider.complete(
+          key,
+          s.model,
+          system,
+          input,
+          mode,
+          signal,
+        );
+        usage = languageUsage(usage, result.usage);
+        if (result.finishReason !== 'stop')
+          throw new ReviewFailure('模型未完整返回结果');
+        return result.content;
+      });
     } catch {
-      return null;
+      // Keep billed usage, including a rejected or interrupted second pass.
+      if (!usage) return null;
     }
-    // Account for billed responses even when content validation fails. No per-call ledger.
-    const u = result.usage;
+    // Update the daily counter once, without holding its row lock during review.
+    await this.recordUsage(manager, feature, start, usage);
+    return output;
+  }
+
+  private async recordUsage(
+    manager: EntityManager,
+    feature: Feature,
+    start: Date,
+    u: ReturnType<typeof languageUsage>,
+  ) {
     await manager.query(
       `INSERT INTO whatsapp_ai_usage_daily AS a(day,feature,input_tokens,output_tokens,total_tokens,cost)
     VALUES(($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date,$2,$3,$4,$5,$6)
@@ -112,13 +139,6 @@ export class ConversationAssistant {
         u?.estimatedCost ?? null,
       ],
     );
-    if (result.finishReason !== 'stop') return null;
-    try {
-      return parse(result.content);
-    } catch (error) {
-      if (error instanceof ReviewFailure) return null;
-      throw error;
-    }
   }
   // 同一身份已有单请求限制。先占用额度，模型超时或返回无效内容也计入。
   private reservePrediction(identity: string, emptyKey?: string) {
@@ -179,8 +199,11 @@ export class ConversationAssistant {
         this.db.manager,
         s,
         'suggestion',
-        input,
-        (c) => suggestionOutput(c, draft),
+        async (complete) =>
+          suggestionOutput(
+            await complete(suggestionPrompt, input, 'suggestion'),
+            draft,
+          ),
       );
       if (!output) chatFail('INTERNAL_SERVER_ERROR', '暂时无法生成建议', 502);
       await this.whatsapp.assertCanSuggest(id, user);
@@ -226,8 +249,25 @@ export class ConversationAssistant {
       const s = await this.settings.current(m);
       if (!s.message_translation_enabled || !s.encrypted_key)
         chatFail('CONFLICT', '会话翻译未启用', 409);
-      const translated = await this.generate(m, s, 'translation', text, (c) =>
-        translationOutput(c, text),
+      const translated = await this.generate(
+        m,
+        s,
+        'translation',
+        async (complete) => {
+          const draft = translationOutput(
+            await complete(translationPrompt, text, 'translation'),
+          );
+          const review = await complete(
+            numberReviewPrompt(
+              'translate',
+              draft.target === 'zh' ? 'en' : 'zh',
+            ),
+            JSON.stringify({ source: text, result: draft.translation }),
+            'language-review',
+          );
+          checkNumberReview(draft.translation, review);
+          return draft;
+        },
       );
       if (!translated) return null;
       await m.query(
