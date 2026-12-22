@@ -1,4 +1,6 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { DataSource } from 'typeorm';
+import { recordTripCardUsage } from '../ai-review/review-usage-summary';
 import { DeepSeek } from '../ai-review/deepseek';
 import { ReviewSettings } from '../ai-review/review-settings.service';
 import { CardContent, GenerateCard } from './card.dto';
@@ -49,11 +51,13 @@ export class CardAI {
   constructor(
     private settings: ReviewSettings,
     private provider: DeepSeek,
+    private db: DataSource,
   ) {}
   private async ask(instruction: string, input: unknown, review = false) {
     const s = await this.settings.current();
     const key = this.settings.key(s);
     if (!key) throw new CardAiError('请先配置 DeepSeek 密钥');
+    const startedAt = new Date();
     const response = await this.provider.complete(
       key,
       s.model,
@@ -61,6 +65,8 @@ export class CardAI {
       JSON.stringify(input),
       review ? 'language-review' : 'language',
     );
+    // A rejected translation or a superseded draft still consumed this call.
+    await recordTripCardUsage(this.db, startedAt, response.usage);
     if (!response.content || response.finishReason !== 'stop')
       throw Error('incomplete');
     return record(JSON.parse(response.content));

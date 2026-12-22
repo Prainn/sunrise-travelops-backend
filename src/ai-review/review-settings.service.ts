@@ -87,7 +87,7 @@ export class ReviewSettings {
         (!isFullAdministrator(user) ||
           !user.permissions.includes('website:ai-review:manage')))
     )
-      chatFail('AUTH_FORBIDDEN', '无 AI 审查管理权限', 403);
+      chatFail('AUTH_FORBIDDEN', '无 AI 服务管理权限', 403);
   }
   async current(m = this.db.manager, lock: '' | 'share' | 'update' = '') {
     const [s] = await m.query<Settings[]>(

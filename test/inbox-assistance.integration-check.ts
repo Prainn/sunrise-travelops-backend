@@ -5,6 +5,7 @@ import { IsolationHarness } from './business-isolation.harness';
 import { MailSync } from '../src/mail/mail.sync';
 import { MAILBOX } from '../src/mail/mail.types';
 import { DeepSeek, reviewUsage } from '../src/ai-review/deepseek';
+import { recordTripCardUsage } from '../src/ai-review/review-usage-summary';
 
 const h = new IsolationHarness(
   {
@@ -355,7 +356,7 @@ async function main() {
   }>(manager, 'GET', cost);
   assert.deepEqual(
     summary.list.map((x) => x.totalTokens),
-    [0, 0, 2200, 2200],
+    [0, 0, 2200, 2200, 0],
   );
   assert.equal(summary.total.estimatedCost, '0.02');
   assert.equal(summary.total.totalTokens, 4400);
@@ -398,6 +399,49 @@ async function main() {
   await assert.rejects(
     h.db.query(
       "INSERT INTO whatsapp_ai_usage_daily(day,feature,total_tokens) VALUES ('2000-01-01','translation',-1)",
+    ),
+    /check constraint/,
+  );
+  const cardStart = new Date('2001-01-01T16:00:00Z');
+  const cardUsage = reviewUsage(
+    'deepseek-flash',
+    {
+      prompt_tokens: 1800,
+      prompt_cache_hit_tokens: 0,
+      completion_tokens: 300,
+      total_tokens: 2100,
+    },
+    cardStart,
+  );
+  await Promise.all(
+    [cardUsage, cardUsage, null].map((u) =>
+      recordTripCardUsage(h.db, cardStart, u),
+    ),
+  );
+  await recordTripCardUsage(h.db, new Date(cardStart.getTime() - 1), null);
+  const withCard = await h.call<typeof summary>(
+    manager,
+    'GET',
+    cost + '?from=2001-01-02&to=2001-01-02',
+  );
+  assert.deepEqual(withCard.list[4], {
+    feature: 'tripCard',
+    inputTokens: 3600,
+    outputTokens: 600,
+    totalTokens: 4200,
+    estimatedCost: '0.01',
+  });
+  assert.equal(withCard.total.totalTokens, 4350);
+  assert.equal(withCard.total.estimatedCost, '0.02');
+  const prior = await h.call<typeof summary>(
+    manager,
+    'GET',
+    cost + '?to=2001-01-01',
+  );
+  assert.equal(prior.list[4].totalTokens, null);
+  await assert.rejects(
+    h.db.query(
+      "INSERT INTO trip_card_ai_usage_daily(day,total_tokens) VALUES ('2001-01-03',-1)",
     ),
     /check constraint/,
   );

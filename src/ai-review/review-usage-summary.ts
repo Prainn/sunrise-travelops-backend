@@ -1,4 +1,5 @@
 import type { DataSource } from 'typeorm';
+import type { reviewUsage } from './deepseek';
 
 export interface UsageSummary {
   recordCount: number;
@@ -47,8 +48,32 @@ export async function readUsageSummary(db: DataSource) {
   return summary;
 }
 
+export async function recordTripCardUsage(
+  db: DataSource,
+  startedAt: Date,
+  usage: ReturnType<typeof reviewUsage>,
+) {
+  await db.query(
+    `INSERT INTO trip_card_ai_usage_daily AS a(day,input_tokens,output_tokens,total_tokens,cost)
+     VALUES (($1::timestamptz AT TIME ZONE 'Asia/Shanghai')::date,$2,$3,$4,$5)
+     ON CONFLICT (day) DO UPDATE SET
+       input_tokens=coalesce(a.input_tokens+excluded.input_tokens,a.input_tokens,excluded.input_tokens),
+       output_tokens=coalesce(a.output_tokens+excluded.output_tokens,a.output_tokens,excluded.output_tokens),
+       total_tokens=coalesce(a.total_tokens+excluded.total_tokens,a.total_tokens,excluded.total_tokens),
+       cost=coalesce(a.cost+excluded.cost,a.cost,excluded.cost)`,
+    [
+      startedAt,
+      usage?.input ?? null,
+      usage?.output ?? null,
+      usage?.total ?? null,
+      usage?.estimatedCost ?? null,
+    ],
+  );
+}
+
 type CostRow = {
-  feature: 'review' | 'language' | 'suggestion' | 'translation' | 'total';
+  feature:
+    'review' | 'language' | 'suggestion' | 'translation' | 'tripCard' | 'total';
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
@@ -65,6 +90,7 @@ export async function readCostOverview(
    UNION ALL SELECT 'language',created_at,(usage->>'input')::numeric,(usage->>'output')::numeric,
      (usage->>'total')::numeric,(usage->>'estimatedCost')::numeric FROM website_language_tasks
    UNION ALL SELECT feature,day::timestamp AT TIME ZONE 'Asia/Shanghai',input_tokens,output_tokens,total_tokens,cost FROM whatsapp_ai_usage_daily
+   UNION ALL SELECT 'tripCard',day::timestamp AT TIME ZONE 'Asia/Shanghai',input_tokens,output_tokens,total_tokens,cost FROM trip_card_ai_usage_daily
  ), filtered AS (
    SELECT * FROM usage_rows WHERE ($1::date IS NULL OR created_at >= ($1::date::timestamp AT TIME ZONE 'Asia/Shanghai'))
      AND ($2::date IS NULL OR created_at < (($2::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
@@ -74,11 +100,15 @@ export async function readCostOverview(
     (CASE WHEN count(u.feature)=0 THEN 0 ELSE sum(output_tokens) END)::float8 AS "outputTokens",
     (CASE WHEN count(u.feature)=0 THEN 0 ELSE sum(tokens) END)::float8 AS "totalTokens",
     round(CASE WHEN count(u.feature)=0 THEN 0 ELSE sum(cost) END,2)::text AS "estimatedCost"
- FROM (VALUES ('review',1),('language',2),('suggestion',3),('translation',4)) f(feature,ord)
+ FROM (VALUES ('review',1),('language',2),('suggestion',3),('translation',4),('tripCard',5)) f(feature,ord)
  LEFT JOIN filtered u ON u.feature=f.feature
  GROUP BY GROUPING SETS ((f.feature,f.ord),()) ORDER BY f.ord NULLS LAST
  `,
     [q.from ?? null, q.to ?? null],
   );
-  return { currency: 'CNY', list: rows.slice(0, 4), total: rows[4] };
+  return {
+    currency: 'CNY',
+    list: rows.slice(0, -1),
+    total: rows[rows.length - 1],
+  };
 }

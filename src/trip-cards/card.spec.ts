@@ -1,4 +1,5 @@
 import { CardAI } from './card-ai';
+import type { DataSource } from 'typeorm';
 import {
   issues,
   normalized,
@@ -85,6 +86,32 @@ describe('trip cards', () => {
     c.days[0].cityIds.push('other');
     expect(() => validateStructure(c, contents())).toThrow();
   });
+  it('counts returned Chinese generation usage before parsing and skips calls without a response', async () => {
+    const query = jest.fn();
+    const complete = jest
+      .fn()
+      .mockResolvedValueOnce({
+        finishReason: 'length',
+        usage: { input: 10, output: 20, total: 30, estimatedCost: null },
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    const ai = new CardAI(
+      { current: () => ({}), key: () => true } as unknown as ReviewSettings,
+      { complete },
+      { query } as unknown as DataSource,
+    );
+    await expect(ai.generate(contents(), { version: 1 })).rejects.toThrow(
+      '中文内容生成失败',
+    );
+    await expect(
+      ai.generate(contents(), { version: 1, cityId: 'km' }),
+    ).rejects.toThrow('中文内容生成失败');
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('trip_card_ai_usage_daily'),
+      [expect.any(Date), 10, 20, 30, null],
+    );
+  });
   it.each([true, false, null])(
     'requires a fresh independent approval (%s) without sending verification names or contacts',
     async (approved) => {
@@ -103,6 +130,7 @@ describe('trip cards', () => {
           const input = JSON.parse(data) as { source: string }[];
           return {
             finishReason: 'stop',
+            usage: { input: 15, output: 2, total: 17, estimatedCost: 0.000023 },
             content: JSON.stringify(
               mode === 'language-review'
                 ? { approved }
@@ -111,14 +139,24 @@ describe('trip cards', () => {
           };
         },
       );
+      const query = jest.fn();
       const ai = new CardAI(
         { current: () => ({}), key: () => true } as unknown as ReviewSettings,
         { complete } as unknown as DeepSeek,
+        { query } as unknown as DataSource,
       );
       const source = contents();
       const translated = ai.translate(source, () => Promise.resolve(true));
       if (approved) expect((await translated).title).toBe('en 云南');
       else await expect(translated).rejects.toThrow('英文复核');
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(query).toHaveBeenCalledWith(expect.any(String), [
+        expect.any(Date),
+        15,
+        2,
+        17,
+        0.000023,
+      ]);
       expect(complete.mock.calls.map((c) => c[4])).toEqual([
         'language',
         'language-review',
