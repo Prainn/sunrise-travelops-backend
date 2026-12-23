@@ -125,6 +125,7 @@ export class AttractionsService {
       assertVersion(entity.version, input.version);
       await this.validation.validateCity(input.area, entity.area);
       input.code ??= entity.code;
+      input.address ??= entity.address;
       await ensureCodeAvailable(repository, input.code, id);
       Object.assign(entity, this.fields(input), {
         id,
@@ -149,6 +150,7 @@ export class AttractionsService {
   private fields(input: CreateAttractionDto) {
     return {
       name: input.name,
+      address: input.address ?? '',
       englishName: input.englishName ?? '',
       englishDescription: input.englishDescription ?? '',
       status: input.status,
@@ -167,6 +169,7 @@ export class AttractionsService {
       ...auditResponse(entity),
       code: entity.code,
       name: entity.name,
+      address: entity.address,
       englishName: entity.englishName,
       englishDescription: entity.englishDescription,
       area: entity.area,

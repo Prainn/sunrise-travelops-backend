@@ -15,6 +15,7 @@ import { LanguageService } from './language.service';
 import { DeepSeek } from './deepseek';
 @Module({
   imports: [AuthModule, WebsiteModule, MailModule, WhatsappModule, MediaModule],
+  exports: [DeepSeek, ReviewSettings],
   controllers: [ReviewController, WhatsappAssistantController],
   providers: [
     ConversationAssistant,

@@ -675,6 +675,7 @@ class ConfigBaseDto {
   @IsIn(['enabled', 'disabled']) status: ConfigStatus;
 }
 export class WebsiteCityDto extends ConfigBaseDto implements WebsiteCity {
+  @IsOptional() @IsUUID() imageId?: string | null;
   @Transform(trim) @IsString() @MinLength(1) @MaxLength(150) nameZh: string;
   @Transform(trim) @IsString() @MinLength(1) @MaxLength(150) nameEn: string;
   @IsDefined()
@@ -686,6 +687,12 @@ export class WebsiteAttractionDto
   extends ConfigBaseDto
   implements WebsiteAttraction
 {
+  @ValidateIf((_: unknown, v: unknown) => v !== undefined)
+  @Transform(trim)
+  @IsString()
+  @MaxLength(500)
+  address?: string;
+  @IsOptional() @IsUUID() imageId?: string | null;
   @IsUUID() cityId: string;
   @IsDefined()
   @ValidateIf((o: WebsiteAttractionDto) => o.parentId !== null)
@@ -724,6 +731,11 @@ export class WebsiteConfigHotelDto
   extends ConfigBaseDto
   implements WebsiteConfigHotel
 {
+  @ValidateIf((_: unknown, v: unknown) => v !== undefined)
+  @Transform(trim)
+  @IsString()
+  @MaxLength(500)
+  address?: string;
   @IsUUID() cityId: string;
   @Transform(trim) @IsString() @MinLength(1) @MaxLength(150) nameZh: string;
   @Transform(trim) @IsString() @MaxLength(150) nameEn: string;

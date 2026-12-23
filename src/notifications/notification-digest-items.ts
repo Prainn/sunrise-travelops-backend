@@ -238,6 +238,30 @@ export async function digestParts(
         add(row.job);
     }
   }
+  const cardIds = items.filter((i) => i.type === 'trip_card').map((i) => i.id);
+  if (cardIds.length) {
+    const cards = await manager.query<{ id: string; recipient_id: string }[]>(
+      `SELECT d.id,d.recipient_id FROM trip_card_deliveries d
+    JOIN trip_card_reminders r ON r.id=d.reminder_id JOIN trip_cards c ON c.id=r.card_id
+    JOIN trip_card_sources o ON o.card_id=c.id
+    WHERE d.id=ANY($1::uuid[]) AND d.status='pending' AND NOT r.cancelled AND c.replaced_at IS NULL
+    AND (r.stage='prepare' OR c.start_date>(now() AT TIME ZONE 'Asia/Shanghai')::date) AND c.revoked_at IS NULL AND o.active AND d.recipient_id IN(o.owner_id,o.operator_id)`,
+      [cardIds],
+    );
+    for (const d of cards)
+      if (
+        identities.some(
+          (i) =>
+            i.scope === 'website' &&
+            eligibleWebsiteNotificationRecipient(
+              i,
+              d.recipient_id,
+              'trip_card',
+            ),
+        )
+      )
+        add(d.id);
+  }
   const follow = items
     .filter((i) => i.type === 'inquiry_follow_up')
     .map((i) => i.id);

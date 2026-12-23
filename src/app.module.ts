@@ -1,3 +1,4 @@
+import { TripCardsModule } from './trip-cards/trip-cards.module';
 import { CustomersModule } from './customers/customers.module';
 import { ReviewModule } from './ai-review/review.module';
 import { MailModule } from './mail/mail.module';
@@ -53,6 +54,7 @@ import { InspectionAlertModule } from './inspection-alert/inspection-alert.modul
     MailModule,
     ReviewModule,
     CustomersModule,
+    TripCardsModule,
     ToursModule,
     LedgersModule,
     DashboardModule,

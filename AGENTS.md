@@ -7,6 +7,7 @@
 - 不按业务名猜测目录：没有独立 `itineraries`/`quotations` 模块（均在 `src/inquiries/`）；修改接口按实际影响核对 Controller → DTO → Service → Entity/SQL → migration → Swagger → 前端消费者（含 fixture/mock/seed/历史记录），类型断言不能证明运行时结构正确。
 
 ## API 契约与合同同步
+- **操作日志**：新增功能时，人工发起的业务操作必须接入系统操作日志。按编辑保存、发布、撤销等动作各记一条，记录操作人、目标和结果，不逐字段记录。同步核对前端人工标记、后端动作映射、日志筛选与测试，避免重复记录、自动请求和敏感内容入日志。
 - 业务拒绝统一抛 `BusinessException` + 现有 `ErrorCode`，保留真实 HTTP 4xx/5xx，不以 200 代替错误；单资源不存在 404，空列表 200；分页 `{ list, total, page, pageSize }`；逐端点核对状态码、响应体与前端消费者。GET/PUT 通常 200，POST 默认 201，登录/刷新为 200。204 无响应体，文件及 health 沿用各自的包装例外。删除和范围外访问遵守对应业务合同；全局 ValidationPipe 启用转换、白名单及额外字段拒绝。DTO 校验不替代 Service 的资源归属、状态与乐观锁 `version` 检查；共享下拉接口（如 `/options`）不泄漏审计字段。
 - **唯一 API 合同强制同步**：新增、更新或移除 HTTP 接口时，必须在同一任务内同步更新根 `docs/api/Sunrise TravelOps 后端说明.md` 对应主题章节（按实际注册路由核对方法、字段、权限/数据范围、响应、错误、分页、版本与幂等，含公开接口、非 `/api` 前缀与非 Swagger 接口；移除接口同步清理失效引用；不拆分新合同文件；仅更新 Swagger/DTO 不能替代 API 合同）。
 
