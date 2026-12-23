@@ -12,6 +12,8 @@ export function userActionIp(req: Request) {
 
 const whatsappCommands: Record<string, string> = {
   send: '发送消息',
+  sendVehicle: '发送车型',
+  linkBusiness: '关联询盘或台账',
   sendDocument: '发送文件',
   sendImageBatch: '发送图片',
   react: '回应消息',
@@ -26,6 +28,9 @@ const whatsappCommands: Record<string, string> = {
 };
 const mailCommands: Record<string, string> = {
   assign: '分配邮件会话',
+  compose: '新建邮件草稿',
+  linkBusiness: '关联邮件会话与询盘或台账',
+  attachVehicle: '添加车型 PDF 附件',
   archive: '变更邮件归档状态',
   saveCustomerNotes: '保存客户备注',
   open: '打开回复草稿',
@@ -49,6 +54,10 @@ export function additionalCommand(
   controller: string,
   handler: string,
 ): { category: OperationCategory; label: string } | null {
+  if (controller === 'IdentityAccessController' && handler === 'save')
+    return { category: 'system', label: '设置个人权限' };
+  if (controller === 'MailController' && handler === 'updateRuntime')
+    return { category: 'system-category', label: '修改邮件收发设置' };
   if (controller === 'AuthController' && handler === 'switchAccount')
     return { category: 'login', label: '切换账号' };
   if (controller === 'AccountLinksController' && accountCommands[handler])
@@ -65,6 +74,7 @@ export function additionalCommand(
 
 export function writesOwnSuccess(controller: string, handler: string) {
   return (
+    (controller === 'IdentityAccessController' && handler === 'save') ||
     (controller === 'AuthController' && handler === 'switchAccount') ||
     (controller === 'AccountLinksController' &&
       Boolean(accountCommands[handler]))

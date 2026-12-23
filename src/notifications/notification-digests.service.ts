@@ -13,7 +13,14 @@ import { digestParts, DigestItem } from './notification-digest-items';
 
 type Outcome = 'sent' | 'skipped' | 'failed' | 'unknown';
 type Family =
-  'whatsapp' | 'mail' | 'assignment' | 'guest' | 'reply' | 'ledger' | 'inquiry';
+  | 'whatsapp'
+  | 'mail'
+  | 'assignment'
+  | 'guest'
+  | 'reply'
+  | 'ledger'
+  | 'inquiry'
+  | 'card';
 const tables: Record<Family, string> = {
   whatsapp: 'whatsapp_notification_deliveries',
   mail: 'mail_notification_deliveries',
@@ -22,6 +29,7 @@ const tables: Record<Family, string> = {
   guest: 'guest_reply_deliveries',
   ledger: 'feishu_ledger_notifications',
   inquiry: 'inquiry_follow_up_reminders',
+  card: 'trip_card_deliveries',
 };
 const families: Family[] = [
   'whatsapp',
@@ -31,6 +39,7 @@ const families: Family[] = [
   'guest',
   'ledger',
   'inquiry',
+  'card',
 ];
 function family(item: DigestItem): Family {
   if (item.type === 'mail_no_reply' || item.type === 'whatsapp_no_reply')
@@ -39,6 +48,7 @@ function family(item: DigestItem): Family {
   if (item.type === 'mail_reply') return 'reply';
   if (item.type === 'mail_assignment') return 'assignment';
   if (item.type === 'mail_unassigned') return 'mail';
+  if (item.type === 'trip_card') return 'card';
   return item.type === 'inquiry_follow_up' ? 'inquiry' : 'ledger';
 }
 function sourceOutcome(kind: Family, outcome: Outcome) {
@@ -155,7 +165,7 @@ export class NotificationDigestsService
     >(
       `SELECT p.open_id,p.digest_at,p.digest_id,
        EXISTS (SELECT 1 FROM feishu_notification_digests WHERE claimed_at>clock_timestamp()-interval '1 second') AS throttled
-       FROM feishu_pending_digest_items_with_guest_waits p
+       FROM feishu_pending_digest_items_with_cards p
        LEFT JOIN feishu_notification_digests r ON r.id=p.digest_id
        WHERE p.digest_at<=now() AND (p.digest_id IS NULL OR (r.status='retry' AND r.retry_at<=now()))
        ORDER BY p.digest_at LIMIT 1`,
@@ -167,7 +177,7 @@ export class NotificationDigestsService
     // Skip a busy opening and try on the next tick. No lock is held during the network call.
     const [barrier] = await manager.query<{ ready: boolean }[]>(
       `WITH wanted AS MATERIALIZED (SELECT type FROM feishu_notification_settings WHERE window_start IS NOT NULL OR
-         type IN (SELECT type FROM feishu_pending_digest_items_with_guest_waits WHERE open_id=$1 AND digest_at<=now())),
+         type IN (SELECT type FROM feishu_pending_digest_items_with_cards WHERE open_id=$1 AND digest_at<=now())),
        locked AS (SELECT s.type FROM feishu_notification_settings s JOIN wanted w USING(type) ORDER BY s.type FOR UPDATE OF s SKIP LOCKED)
        SELECT (SELECT count(*) FROM wanted)=(SELECT count(*) FROM locked) AS ready`,
       [seed.open_id],
@@ -177,7 +187,7 @@ export class NotificationDigestsService
       `SELECT p.*,
       s.enabled AND (s.last_disabled_at IS NULL OR s.last_disabled_at<p.created_at) AS enabled,
       feishu_window_resume(s.window_start,s.window_end,clock_timestamp()) AS resume
-      FROM feishu_pending_digest_items_with_guest_waits p JOIN feishu_notification_settings s ON s.type=p.type
+      FROM feishu_pending_digest_items_with_cards p JOIN feishu_notification_settings s ON s.type=p.type
       WHERE p.open_id=$1 AND p.digest_at<=now() AND p.digest_id IS NOT DISTINCT FROM $2::uuid`,
       [seed.open_id, seed.digest_id],
     );
@@ -213,7 +223,7 @@ export class NotificationDigestsService
       if (seed.digest_id)
         await manager.query(
           `UPDATE feishu_notification_digests SET status='skipped' WHERE id=$1
-        AND status='retry' AND NOT EXISTS(SELECT 1 FROM feishu_pending_digest_items_with_guest_waits WHERE digest_id=$1)`,
+        AND status='retry' AND NOT EXISTS(SELECT 1 FROM feishu_pending_digest_items_with_cards WHERE digest_id=$1)`,
           [seed.digest_id],
         );
       return 'busy' as const;

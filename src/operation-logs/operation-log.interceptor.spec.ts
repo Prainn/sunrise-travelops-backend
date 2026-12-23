@@ -16,9 +16,9 @@ import { ErrorCode } from '../common/constants/error-code';
 import { OperationLogQueryDto } from './operation-logs.controller';
 
 // Exercise every registered route with an authenticated automatic caller.
-function operationRoutes(): [string, string][] {
+function operationRoutes(): [string, string, string][] {
   const root = join(__dirname, '..');
-  const routes: [string, string][] = [];
+  const routes: [string, string, string][] = [];
   for (const file of readdirSync(root, { recursive: true })) {
     if (typeof file !== 'string' || !file.endsWith('.controller.ts')) continue;
     const source = ts.createSourceFile(
@@ -33,25 +33,28 @@ function operationRoutes(): [string, string][] {
         if (!ts.isMethodDeclaration(member)) continue;
         const handler = member.name.getText(source);
         const decorators = ts.getDecorators(member) ?? [];
-        if (
-          decorators.some((decorator) => {
-            const expression = decorator.expression;
-            if (!ts.isCallExpression(expression)) return false;
-            const verb = expression.expression.getText(source);
-            return [
-              'Get',
-              'Post',
-              'Put',
-              'Patch',
-              'Delete',
-              'Head',
-              'Options',
-              'All',
-              'Sse',
-            ].includes(verb);
-          })
-        )
-          routes.push([statement.name.text, handler]);
+        const route = decorators.find((decorator) => {
+          const expression = decorator.expression;
+          if (!ts.isCallExpression(expression)) return false;
+          const verb = expression.expression.getText(source);
+          return [
+            'Get',
+            'Post',
+            'Put',
+            'Patch',
+            'Delete',
+            'Head',
+            'Options',
+            'All',
+            'Sse',
+          ].includes(verb);
+        });
+        if (route && ts.isCallExpression(route.expression))
+          routes.push([
+            statement.name.text,
+            handler,
+            route.expression.expression.getText(source),
+          ]);
       }
     }
   }
@@ -118,6 +121,160 @@ describe('OperationLogInterceptor', () => {
       recordId: source,
       newThreadId: target,
     });
+  });
+
+  it('requires an audit decision for every command, including guard rejection', async () => {
+    // Only automatic, public, read-only or self-reporting POST routes may skip the command log.
+    const excluded = new Set([
+      'AuthController.refresh',
+      'ItinerariesController.previewQuote',
+      'ToursController.availableGuides',
+      'TripCardsController.images',
+      'GuestTripController.verify',
+      'GuestTripController.image',
+      'GuestTripController.read',
+      'InspectionAlertController.report',
+      'LynxController.register',
+      'WhatsappIngressController.inbound',
+      'WhatsappIngressController.status',
+      'WhatsappIngressController.source',
+      'WhatsappAssistantController.suggest',
+      'WhatsappController.read',
+      'MailController.read',
+      'OperationLogsController.clientEvent',
+    ]);
+    const missing: string[] = [];
+    for (const [controller, handler, verb] of operationRoutes()) {
+      if (!['Post', 'Put', 'Delete', 'Patch'].includes(verb)) continue;
+      const key = controller + '.' + handler;
+      const req: {
+        user: typeof actor;
+        auditGuardFailure?: (status: number, code: string) => Promise<void>;
+      } = { user: actor };
+      const before = entries.length;
+      interceptor.canActivate(context(controller, handler, req));
+      await req.auditGuardFailure!(403, 'AUTH_FORBIDDEN');
+      const results = entries.slice(before).map((row) => row.result);
+      if (
+        excluded.has(key)
+          ? results.length !== 0
+          : results.length !== 1 || results[0] !== 'denied'
+      )
+        missing.push(key);
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it.each([
+    ['TripCardsController', 'createManual', 'trip-card', 'success'],
+    ['TripCardsController', 'select', 'trip-card', 'success'],
+    ['TripCardsController', 'upload', 'trip-card', 'success'],
+    ['TripCardsController', 'save', 'trip-card', 'success'],
+    ['TripCardsController', 'generate', 'trip-card', 'success'],
+    ['TripCardsController', 'publish', 'trip-card', 'pending'],
+    ['TripCardsController', 'revoke', 'trip-card', 'success'],
+    ['CustomersController', 'update', 'customer', 'success'],
+    ['CustomersController', 'whatsapp', 'customer', 'success'],
+    ['CustomersController', 'mail', 'customer', 'success'],
+    ['VehicleGalleryController', 'upload', 'website-config', 'success'],
+    ['VehicleGalleryController', 'create', 'website-config', 'success'],
+    ['VehicleGalleryController', 'save', 'website-config', 'success'],
+    ['WhatsappAssistantController', 'preference', 'whatsapp', 'success'],
+    ['WhatsappAssistantController', 'translate', 'whatsapp', 'success'],
+    ['WhatsappController', 'sendVehicle', 'whatsapp', 'pending'],
+    ['WhatsappController', 'linkBusiness', 'whatsapp', 'success'],
+    ['MailController', 'linkBusiness', 'mail', 'success'],
+    ['MailController', 'compose', 'mail', 'success'],
+    ['MailController', 'attachVehicle', 'mail', 'success'],
+    ['MailController', 'updateRuntime', 'system-category', 'success'],
+    ['ReviewController', 'save', 'ai', 'success'],
+    ['ReviewController', 'startLanguage', 'ai', 'pending'],
+    ['ReviewController', 'submitDocument', 'ai', 'pending'],
+    ['ReviewController', 'start', 'ai', 'pending'],
+    ['ReviewController', 'check', 'ai', 'failure'],
+    ['WebsiteController', 'validateItinerary', 'itinerary', 'success'],
+  ])(
+    'records one sanitized result per attempt for %s.%s',
+    async (controller, handler, category, result) => {
+      const id = '568974f0-3357-44df-9154-e1d06576c598';
+      const created = '402c893a-5f82-409d-a55f-70ed39e95753';
+      const req = {
+        user: actor,
+        params: { id },
+        body: {
+          version: 3,
+          draft: { guests: ['private-name'] },
+          apiKey: 'private-key',
+          input: 'private-input',
+        },
+      };
+      const response = {
+        id: created,
+        imageId: created,
+        assetId: created,
+        version: 4,
+        ok: false,
+        status: 'queued',
+        link: 'private-url',
+        qr: 'private-qr',
+        message: 'private-error',
+      };
+      await firstValueFrom(
+        interceptor.intercept(context(controller, handler, req), {
+          handle: () => of(response),
+        }),
+      );
+      expect(entries).toMatchObject([
+        { category, result, actorId: actor.id, success: result === 'success' },
+      ]);
+      if (
+        handler === 'publish' ||
+        (handler === 'save' && category === 'trip-card')
+      )
+        expect(JSON.parse(entries[0].detail)).toEqual({
+          recordId: id,
+          version: 4,
+        });
+      if (handler === 'upload')
+        expect(JSON.parse(entries[0].detail)).toEqual({ recordId: created });
+      const error = new BusinessException({
+        status: 409,
+        code: 'CONFLICT',
+        message: 'private-conflict',
+      });
+      await expect(
+        firstValueFrom(
+          interceptor.intercept(context(controller, handler, req), {
+            handle: () => throwError(() => error),
+          }),
+        ),
+      ).rejects.toBe(error);
+      expect(entries).toHaveLength(2);
+      expect(entries[1]).toMatchObject({
+        category,
+        result: 'failure',
+        success: false,
+      });
+      expect(JSON.stringify(entries)).not.toContain('private-');
+    },
+  );
+
+  it('leaves personal permission success to the transaction and records a conflict once', async () => {
+    const ctx = context('IdentityAccessController', 'save', {
+      user: actor,
+      params: { id: actor.id },
+    });
+    await firstValueFrom(interceptor.intercept(ctx, { handle: () => of({}) }));
+    expect(entries).toEqual([]);
+    const error = new Error('private-error');
+    await expect(
+      firstValueFrom(
+        interceptor.intercept(ctx, { handle: () => throwError(() => error) }),
+      ),
+    ).rejects.toBe(error);
+    expect(entries).toMatchObject([
+      { category: 'system', action: '设置个人权限', result: 'failure' },
+    ]);
   });
 
   it('skips every unmarked route, including requests carrying a logged-in user', async () => {
@@ -233,7 +390,7 @@ describe('OperationLogInterceptor', () => {
 
   it.each([
     ['ToursController', 'availableGuides'],
-    ['WebsiteController', 'validateItinerary'],
+    ['TripCardsController', 'images'],
   ])(
     'skips read-only POST %s.%s, including failures',
     async (controller, handler) => {
@@ -507,7 +664,7 @@ describe('OperationLogInterceptor', () => {
     expect(JSON.stringify(entries)).not.toContain('private-');
   });
 
-  it.each(['ledger', 'website-visit'])(
+  it.each(['ledger', 'website-visit', 'trip-card', 'system', 'ai', 'customer'])(
     'accepts the %s category with a business filter',
     (category) => {
       const query = Object.assign(new OperationLogQueryDto(), {

@@ -13,6 +13,7 @@ export const NOTIFICATION_TYPES = {
   linxi_ledger_operate: '霖熹台账待操作',
   website_ledger_review: '独立站台账待审核',
   website_ledger_operate: '独立站台账待操作',
+  trip_card: '独立站行程卡片提醒',
   inquiry_follow_up: '询盘跟进提醒',
 } as const;
 export const mailDeliveryTables = {
