@@ -305,7 +305,7 @@ export function readCatalog(
       ].some((s) => s?.toLowerCase().includes(keyword))
     )
       return [];
-    return [{ row, profile, rail }];
+    return [{ row, profile, rail, train: t }];
   });
   if (q.sort)
     list.sort((a, b) => {
@@ -318,7 +318,7 @@ export function readCatalog(
   const offset = id ? 0 : (q.page - 1) * q.pageSize;
   const results = list
     .slice(offset, offset + q.pageSize)
-    .map(({ row, profile, rail }) => {
+    .map(({ row, profile, rail, train }) => {
       if (q.view === 'options')
         return { id: row.id, value: row.id, label: row.nameZh ?? row.number };
       const warnings: string[] = [];
@@ -346,7 +346,8 @@ export function readCatalog(
         warnings.push('同城有同类型同名地点，请核对');
       const a = attractions.get(row.id);
       const info: Record<string, unknown> = {};
-      if (rail) {
+      if (rail && train) {
+        info.linkSource = routes.has(train.linkId) ? 'routes' : 'journeys';
         info.durationMinutes = rail.durationMinutes;
         info.seatPrice = rail.seatPrice;
         info.scheduled = rail.operating;

@@ -102,6 +102,31 @@ describe('resource catalog', () => {
     train.fromStationId = train.toStationId;
     expect(check).toThrow(/相同/);
   });
+  it('identifies the linked group by id, including same-name rail journeys', () => {
+    const { config, c, train, check } = fixture();
+    const journey = standalone.journeys.parse({
+      id: uuid(),
+      nameZh: config.routes[0].nameZh,
+      mode: 'rail',
+      status: 'enabled',
+      from: { kind: 'city', cityId: config.cities[0].id },
+      to: { kind: 'city', cityId: config.cities[1].id },
+    });
+    c.journeys.push(journey);
+    const other = { ...train, id: uuid(), number: 'Y887', linkId: journey.id };
+    c.trains = [train, other];
+    check();
+    const query = querySchema.parse({});
+    expect(readCatalog(config, c, 'trains', query)).toMatchObject({
+      list: [
+        { info: { linkSource: 'routes' } },
+        { info: { linkSource: 'journeys' } },
+      ],
+    });
+    expect(readCatalog(config, c, 'trains', query, other.id)).toMatchObject({
+      item: { info: { linkSource: 'journeys' } },
+    });
+  });
   it('keeps absent service dates pending and rejects overlapping fares including their last day', () => {
     const { train } = fixture();
     delete train.start;
