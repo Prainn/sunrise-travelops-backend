@@ -1,3 +1,21 @@
+import {
+  batch,
+  emptyCatalog,
+  parse,
+  querySchema,
+  reject,
+  standalone,
+  type Catalog,
+} from './catalog.schema';
+import { readCatalog } from './catalog-read';
+import {
+  changeTrains,
+  editProfile,
+  editStandalone,
+  retainProfiles,
+  type Snapshot,
+} from './catalog-write';
+import { validateCatalog } from './catalog-validation';
 import { userDisplayNameSql } from '../users/user-display-name';
 import {
   assertMailAssignable,
@@ -441,8 +459,8 @@ export class WebsiteService {
     }
     const rows = await manager.query<{ config: WebsiteConfig }[]>(
       version === undefined
-        ? 'SELECT v.config FROM website_config_versions v JOIN website_config_current c ON c.version=v.version WHERE c.business_unit=$1'
-        : 'SELECT config FROM website_config_versions WHERE business_unit=$1 AND version=$2',
+        ? "SELECT v.config-'catalog' AS config FROM website_config_versions v JOIN website_config_current c ON c.version=v.version WHERE c.business_unit=$1"
+        : "SELECT config-'catalog' AS config FROM website_config_versions WHERE business_unit=$1 AND version=$2",
       version === undefined ? [businessUnit] : [businessUnit, version],
     );
     if (!rows[0])
@@ -604,6 +622,86 @@ export class WebsiteService {
     }
     return { ...result, references };
   }
+
+  private websiteOnly(
+    user: AuthenticatedUser,
+    requested?: WebsiteBusinessUnit,
+  ) {
+    if (this.businessUnit(user, requested) !== 'website')
+      fail('AUTH_FORBIDDEN', '仅限独立站资源', HttpStatus.FORBIDDEN);
+  }
+  private async snapshot(
+    manager: EntityManager,
+    businessUnit: WebsiteBusinessUnit,
+    version?: number,
+  ) {
+    const [row] = await manager.query<{ config: Snapshot }[]>(
+      `SELECT config FROM website_config_versions WHERE business_unit=$1 AND version=COALESCE($2::integer,(SELECT version FROM website_config_current WHERE business_unit=$1))`,
+      [businessUnit, version ?? null],
+    );
+    if (!row) fail('NOT_FOUND', '独立站资源版本不存在', HttpStatus.NOT_FOUND);
+    const { catalog = emptyCatalog(), ...config } = row.config;
+    return { config, catalog };
+  }
+  async catalog(
+    group: string,
+    query: unknown,
+    user: AuthenticatedUser,
+    id?: string,
+  ) {
+    this.permission(user, 'website:config:list');
+    const q = parse(querySchema, query);
+    this.websiteOnly(user, q.businessUnit);
+    const { config, catalog } = await this.snapshot(
+      this.db.manager,
+      'website',
+      q.version,
+    );
+    return readCatalog(config, catalog, group, q, id);
+  }
+  private async lockedConfig(
+    manager: EntityManager,
+    businessUnit: WebsiteBusinessUnit,
+    version: number,
+  ) {
+    await manager.query(
+      'SELECT id FROM website_config_current WHERE business_unit=$1 FOR UPDATE',
+      [businessUnit],
+    );
+    const { config: old, catalog } = await this.snapshot(manager, businessUnit);
+    if (old.version !== version)
+      fail('CONFLICT', '配置已更新，请重新加载', HttpStatus.CONFLICT, {
+        currentVersion: old.version,
+      });
+    return { old, catalog };
+  }
+  async batchTrains(
+    input: unknown,
+    user: AuthenticatedUser,
+    requested?: WebsiteBusinessUnit,
+  ) {
+    this.permission(user, 'website:config:update');
+    this.websiteOnly(user, requested);
+    const update = parse(batch, input);
+    return this.db.transaction(async (manager) => {
+      const { old, catalog } = await this.lockedConfig(
+        manager,
+        'website',
+        update.version,
+      );
+      const next = structuredClone(catalog);
+      changeTrains(next, update);
+      const saved = await this.appendConfig(
+        manager,
+        old,
+        user,
+        'website',
+        next,
+        catalog,
+      );
+      return { version: saved.version, ids: update.ids, group: 'trains' };
+    });
+  }
   async mutateConfigRecord(
     action: 'create' | 'update' | 'delete',
     requestedGroup: string,
@@ -614,6 +712,38 @@ export class WebsiteService {
   ) {
     this.permission(user, 'website:config:update');
     const businessUnit = this.businessUnit(user, requested);
+
+    const profile = 'profile' in input ? input.profile : undefined;
+    if (profile !== undefined || Object.hasOwn(standalone, requestedGroup))
+      this.websiteOnly(user, requested);
+    if (Object.hasOwn(standalone, requestedGroup)) {
+      if (profile !== undefined) reject('独立记录不支持 profile');
+      return this.db.transaction(async (manager) => {
+        const { old, catalog } = await this.lockedConfig(
+          manager,
+          businessUnit,
+          input.version,
+        );
+        const next = structuredClone(catalog);
+        const target = editStandalone(
+          next,
+          old,
+          requestedGroup,
+          action,
+          id,
+          'record' in input ? input.record : undefined,
+        );
+        const saved = await this.appendConfig(
+          manager,
+          old,
+          user,
+          businessUnit,
+          next,
+          catalog,
+        );
+        return { version: saved.version, id: target, group: requestedGroup };
+      });
+    }
     const group = this.configGroup(requestedGroup);
     let record: WebsiteConfigRecord | undefined;
     if ('record' in input) {
@@ -631,15 +761,14 @@ export class WebsiteService {
         );
     }
     return this.db.transaction(async (manager) => {
-      await manager.query(
-        'SELECT id FROM website_config_current WHERE business_unit=$1 FOR UPDATE',
-        [businessUnit],
+      const { old, catalog } = await this.lockedConfig(
+        manager,
+        businessUnit,
+        input.version,
       );
-      const old = await this.config(manager, businessUnit);
-      if (old.version !== input.version)
-        fail('CONFLICT', '配置已更新，请重新加载', HttpStatus.CONFLICT, {
-          currentVersion: old.version,
-        });
+      const updated = structuredClone(catalog);
+      if (profile !== undefined && record)
+        editProfile(updated, group, record.id, profile);
       const next = structuredClone(old);
       const records: WebsiteConfigRecord[] = next[group];
       const index = records.findIndex((item) => item.id === (record?.id ?? id));
@@ -665,6 +794,8 @@ export class WebsiteService {
         old,
         user,
         businessUnit,
+        updated,
+        catalog,
       );
       return { version: saved.version, id: record?.id ?? id, group };
     });
@@ -795,16 +926,20 @@ export class WebsiteService {
     this.permission(user, 'website:config:update');
     const businessUnit = this.businessUnit(user, requested);
     return this.db.transaction(async (manager) => {
-      await manager.query(
-        'SELECT id FROM website_config_current WHERE business_unit=$1 FOR UPDATE',
-        [businessUnit],
+      const { old, catalog } = await this.lockedConfig(
+        manager,
+        businessUnit,
+        input.version,
       );
-      const old = await this.config(manager, businessUnit);
-      if (old.version !== input.version)
-        fail('CONFLICT', '配置已更新，请重新加载', HttpStatus.CONFLICT, {
-          currentVersion: old.version,
-        });
-      return this.writeConfig(manager, input, old, user, businessUnit);
+      return this.writeConfig(
+        manager,
+        input,
+        old,
+        user,
+        businessUnit,
+        structuredClone(catalog),
+        catalog,
+      );
     });
   }
   private async writeConfig(
@@ -813,6 +948,8 @@ export class WebsiteService {
     old: WebsiteConfig,
     user: AuthenticatedUser,
     businessUnit: WebsiteBusinessUnit,
+    catalog: Catalog,
+    previous: Catalog,
   ) {
     if (businessUnit === 'website') {
       // Keep the optional site-specific address if the linked resource has no usable address.
@@ -870,13 +1007,41 @@ export class WebsiteService {
       this.configReferences(old),
     );
     if (issues.length) invalid('配置引用的基础资源不可用', { issues });
+
+    retainProfiles(catalog, input);
+    return this.appendConfig(
+      manager,
+      input,
+      user,
+      businessUnit,
+      catalog,
+      previous,
+    );
+  }
+  private async appendConfig(
+    manager: EntityManager,
+    input: WebsiteConfig,
+    user: AuthenticatedUser,
+    businessUnit: WebsiteBusinessUnit,
+    catalog: Catalog,
+    previous: Catalog,
+  ) {
+    const hasCatalog =
+      businessUnit === 'website' &&
+      Object.values(catalog).some((rows) => rows.length);
+    if (hasCatalog) validateCatalog(input, catalog, previous);
     const [next] = await manager.query<Array<{ version: number }>>(
       "SELECT nextval('website_config_version_seq')::integer AS version",
     );
     const saved: WebsiteConfig = { ...input, version: next.version };
     await manager.query(
       'INSERT INTO website_config_versions(version,config,created_by,business_unit) VALUES($1,$2::jsonb,$3,$4)',
-      [saved.version, JSON.stringify(saved), user.id, businessUnit],
+      [
+        saved.version,
+        JSON.stringify(hasCatalog ? { ...saved, catalog } : saved),
+        user.id,
+        businessUnit,
+      ],
     );
     await manager.query(
       'UPDATE website_config_current SET version=$1 WHERE business_unit=$2',

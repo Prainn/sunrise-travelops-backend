@@ -226,6 +226,7 @@ async function main() {
         id: randomUUID(),
         mode: 'private_vehicle',
         nameZh: '专车路线',
+        vehicleOptions: [{ vehicleType: '7_seat', durationMinutes: 60 }],
       },
       { ...route, id: randomUUID(), toCityId: cities[2].id },
       { ...route, id: randomUUID(), fromCityId: cities[2].id },

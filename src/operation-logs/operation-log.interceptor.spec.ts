@@ -851,6 +851,28 @@ describe('OperationLogInterceptor', () => {
     },
   );
 
+  it('records one train batch without schedules or notes', async () => {
+    const id = '8a161131-b8aa-5895-ae24-a35fab30bddd';
+    const request = {
+      user: actor,
+      params: {},
+      query: {},
+      body: { ids: [id], notes: 'private-note' },
+    };
+    await firstValueFrom(
+      interceptor.intercept(
+        context('WebsiteController', 'batchTrains', request),
+        { handle: () => of({ ids: [id], version: 3 }) } as CallHandler,
+      ),
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0].category).toBe('website-config');
+    expect(JSON.parse(entries[0].detail)).toEqual({
+      group: 'trains',
+      ids: [id],
+      operation: 'WebsiteController.batchTrains',
+    });
+  });
   it('logs the created website resource ID and group without business data', async () => {
     const request = {
       user: actor,

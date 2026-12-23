@@ -315,6 +315,7 @@ function actionFor(
       generate: { category: 'itinerary', label: '生成独立站行程' },
       confirm: { category: 'quotation', label: '确认独立站报价' },
       downloadClick: { category: 'quotation', label: '独立站报价下载点击' },
+      batchTrains: { category: 'website-config', label: '批量编辑独立站班次' },
       saveConfig: { category: 'website-config', label: '保存独立站资源' },
       createConfigRecord: {
         category: 'website-config',
@@ -669,6 +670,11 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
     }
     if (controller === 'WebsiteController' && handler.endsWith('ConfigRecord'))
       details.group = safeCode(params.group);
+    if (controller === 'WebsiteController' && handler === 'batchTrains') {
+      details.group = 'trains';
+      if (Array.isArray(body.ids))
+        details.ids = body.ids.slice(0, 200).map(safeId).filter(Boolean);
+    }
     if (!error && controller === 'MailController' && handler === 'send') {
       const outcome = sendOutcome({
         id: item.id,
