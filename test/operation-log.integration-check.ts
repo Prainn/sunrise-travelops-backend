@@ -159,12 +159,42 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
     { version: saved.version },
     202,
   );
+  let link: string | null = null;
   for (let i = 0; i < 50; i++) {
-    const status = await h.call<{ live: boolean }>(actor, 'GET', path);
-    if (status.live) break;
+    const status = await h.call<{ link: string | null }>(actor, 'GET', path);
+    if (status.link) {
+      link = status.link;
+      break;
+    }
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+  assert(link, 'Published card must have a guest link');
+  const token = new URL(link).hash.slice(1);
+  type GuestView = { session: string; zh: { summary: string }; en: unknown };
+  const guest = (
+    credentials: { name: string } | { session: string },
+    status = 200,
+    code = 'SUCCESS',
+  ) =>
+    h.call<GuestView>(
+      undefined,
+      'POST',
+      'name' in credentials ? '/my-trip/verify' : '/my-trip/read',
+      { token, ...credentials },
+      status,
+      code,
+      false,
+    );
+  const visitor = { name: draft.guests[0].name };
+  const verified = await guest(visitor);
+  const session = { session: verified.session };
+  const refreshed = await guest(session);
+  assert.equal(refreshed.zh.summary, draft.summary);
+  assert.deepEqual(refreshed, verified);
+  await guest({ session: randomUUID() }, 403, 'AUTH_FORBIDDEN');
   await h.call(actor, 'POST', path + '/revoke', { version: saved.version });
+  await guest(session, 404, 'NOT_FOUND');
+  await guest(visitor, 404, 'NOT_FOUND');
   const result = await h.call<{ list: AuditRow[]; total: number }>(
     admin,
     'GET',

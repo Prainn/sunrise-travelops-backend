@@ -173,6 +173,7 @@ export class GuestTripController {
   image(@Body() b: ReadGuestImage) {
     return this.service.guestImage(b);
   }
+  @Public()
   @Post('read')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
