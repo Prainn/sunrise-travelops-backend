@@ -12,6 +12,7 @@ import {
   changeTrains,
   editProfile,
   editStandalone,
+  projectAttractionPrices,
   retainProfiles,
   type Snapshot,
 } from './catalog-write';
@@ -1000,6 +1001,7 @@ export class WebsiteService {
       if (businessUnit !== 'website' || rows.length !== assets.length)
         invalid('行程图片不可用');
     }
+    if (businessUnit === 'website') projectAttractionPrices(input, catalog);
     validateWebsiteConfig(input);
     const issues = await this.resourceIssues(
       manager,

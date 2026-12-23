@@ -237,6 +237,7 @@ async function main() {
     };
     const profile = {
       id: attraction.id,
+      referenceTicketId: tickets[0].id,
       tickets: [...tickets, bundle],
       evidence: { notes: 'internal-only' },
     };
@@ -311,7 +312,7 @@ async function main() {
     );
     const current = await h.call<WebsiteConfig>(reader, 'GET', base);
     assert.equal(current.version, version);
-    assert.equal(current.attractions[0].price, '55');
+    assert.equal(current.attractions[0].price, '55.00');
     assert.equal(current.routes.length, 0);
     assert(!JSON.stringify(current).includes('internal-only'));
     assert(!('catalog' in current));
@@ -336,6 +337,75 @@ async function main() {
       );
       assert.equal(r.item.profile.tickets.at(-1)?.amount, expected);
     }
+    const input = { ...attraction, price: undefined };
+    for (const invalid of [
+      { ...profile, referenceTicketId: undefined },
+      { ...profile, referenceTicketId: uuid() },
+      { ...profile, tickets: tickets.slice(1) },
+      {
+        ...profile,
+        tickets: [{ ...tickets[0], pricing: 'unknown', amount: undefined }],
+      },
+      {
+        ...profile,
+        tickets: [{ ...tickets[0], pricing: 'free', amount: undefined }],
+      },
+      {
+        ...profile,
+        tickets: [
+          {
+            ...tickets[0],
+            pricing: 'percent',
+            amount: undefined,
+            baseTicketId: tickets[1].id,
+            percent: 50,
+          },
+          tickets[1],
+        ],
+      },
+    ])
+      await h.call(
+        editor,
+        'PUT',
+        base + '/attractions/' + attraction.id,
+        { version, record: input, profile: invalid },
+        400,
+        'VALIDATION_ERROR',
+      );
+    await h.call(
+      editor,
+      'PUT',
+      base + '/attractions/' + attraction.id,
+      { version, record: { ...input, chargeable: false }, profile },
+      400,
+      'VALIDATION_ERROR',
+    );
+    await h.call(
+      editor,
+      'PUT',
+      base,
+      { ...current, version, attractions: [{ ...attraction, price: '999' }] },
+      400,
+      'VALIDATION_ERROR',
+    );
+    await save('attractions', input, true, {
+      ...profile,
+      referenceTicketId: bundle.id,
+    });
+    assert.equal(
+      (await h.call<WebsiteConfig>(reader, 'GET', base)).attractions[0].price,
+      '198.00',
+    );
+    await save(
+      'attractions',
+      { ...input, chargeable: false } as typeof input,
+      true,
+      { ...profile, referenceTicketId: undefined },
+    );
+    assert.equal(
+      (await h.call<WebsiteConfig>(reader, 'GET', base)).attractions[0].price,
+      '0.00',
+    );
     await save('places', { ...a, status: 'disabled' }, true);
     const options = await h.call<{ total: number }>(
       reader,

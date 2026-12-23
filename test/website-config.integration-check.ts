@@ -191,6 +191,7 @@ async function main() {
       'patterns',
       'skeletons',
     ];
+    const ticketId = randomUUID();
     for (const group of order) {
       const saved = await h.call<{
         version: number;
@@ -200,7 +201,25 @@ async function main() {
         editor,
         'POST',
         `/website/config/${group}`,
-        { version, record: records[group] },
+        {
+          version,
+          record: records[group],
+          profile:
+            group === 'attractions'
+              ? {
+                  id: attraction.id,
+                  referenceTicketId: ticketId,
+                  tickets: [
+                    {
+                      id: ticketId,
+                      name: '参考价',
+                      pricing: 'fixed',
+                      amount: '0.00',
+                    },
+                  ],
+                }
+              : undefined,
+        },
         201,
       );
       assert(saved.version > version);

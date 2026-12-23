@@ -713,6 +713,7 @@ export class WebsiteAttractionDto
   resourceId: string | null;
   @IsIn(['attraction', 'component']) kind: 'attraction' | 'component';
   @IsBoolean() chargeable: boolean;
+  @ValidateIf((_: unknown, v: unknown) => v !== undefined)
   @IsString()
   @Matches(/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/)
   price: string;

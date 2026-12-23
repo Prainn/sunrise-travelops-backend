@@ -137,7 +137,14 @@ export function relations(
     detail?.(owner);
   }
   for (const [key, item] of Object.entries(row)) {
-    if (key === 'mapId' || key === 'resourceId' || key === 'imageId') continue;
+    // The reference ticket belongs to the same record, even while it is disabled.
+    if (
+      key === 'mapId' ||
+      key === 'resourceId' ||
+      key === 'imageId' ||
+      key === 'referenceTicketId'
+    )
+      continue;
     if (key.endsWith('Id') && typeof item === 'string')
       edge(owner + ':' + key, item);
     else if (key.endsWith('Ids') && Array.isArray(item)) {

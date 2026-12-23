@@ -43,11 +43,17 @@ async function main() {
       ...base,
       cities: [city],
       attractions: [
-        attraction,
+        { ...attraction, chargeable: false },
         { ...attraction, id: randomUUID(), chargeable: false },
       ],
     });
     const oldVersion = config.version;
+    const ticketId = randomUUID();
+    const profile = (amount: unknown) => ({
+      id: attraction.id,
+      referenceTicketId: ticketId,
+      tickets: [{ id: ticketId, name: '参考价', pricing: 'fixed', amount }],
+    });
     for (const price of ['0', '12.34', '9999999999.99']) {
       const saved = await h.call<{ version: number }>(
         editor,
@@ -55,12 +61,13 @@ async function main() {
         `/website/config/attractions/${attraction.id}`,
         {
           version: config.version,
-          record: { ...attraction, price },
+          record: { ...attraction, price: undefined },
+          profile: profile(price),
         },
       );
       config = await h.call<WebsiteConfig>(editor, 'GET', '/website/config');
       assert.equal(config.version, saved.version);
-      assert.equal(config.attractions[0].price, price);
+      assert.equal(config.attractions[0].price, price === '0' ? '0.00' : price);
     }
     for (const price of [
       '',
@@ -79,22 +86,24 @@ async function main() {
         `/website/config/attractions/${attraction.id}`,
         {
           version: config.version,
-          record: { ...attraction, price },
+          record: { ...attraction, price: undefined },
+          profile: profile(price),
         },
         400,
         'VALIDATION_ERROR',
       );
-      await h.call(
-        editor,
-        'PUT',
-        '/website/config',
-        {
-          ...config,
-          attractions: [{ ...attraction, price }],
-        },
-        400,
-        'VALIDATION_ERROR',
-      );
+      if (price !== undefined)
+        await h.call(
+          editor,
+          'PUT',
+          '/website/config',
+          {
+            ...config,
+            attractions: [{ ...attraction, price }],
+          },
+          400,
+          'VALIDATION_ERROR',
+        );
       assert.throws(() =>
         validateWebsiteConfig({
           ...config,

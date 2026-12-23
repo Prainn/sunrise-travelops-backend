@@ -34,7 +34,7 @@ const date = z.iso.date(),
   time = z.iso.time({ precision: -1 }),
   url = z.httpUrl().max(2000).optional();
 const decimal = z.string().regex(/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/);
-const money = decimal.transform((s) => {
+export const money = decimal.transform((s) => {
   const [yuan, fen = ''] = s.split('.');
   return yuan + '.' + fen.padEnd(2, '0');
 });
@@ -384,6 +384,7 @@ const attraction = z.strictObject({
   ...profile,
   areaId: id.optional(),
   reservation,
+  referenceTicketId: id.optional(),
   tickets: rows(ticket),
   policies: rows(policy),
   visits: rows(

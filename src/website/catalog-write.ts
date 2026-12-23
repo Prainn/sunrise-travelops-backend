@@ -2,6 +2,7 @@ import { BusinessException } from '../common/exceptions/business.exception';
 import {
   type Catalog,
   parse,
+  money,
   profiles,
   standalone,
   batch,
@@ -72,6 +73,26 @@ export function editProfile(
   const i = records.findIndex((r) => r.id === id);
   if (i < 0) records.push(item);
   else records.splice(i, 1, item);
+}
+// Keep the itinerary snapshot self-contained, with a single source for its amount.
+export function projectAttractionPrices(config: WebsiteConfig, c: Catalog) {
+  const byId = new Map(c.attractions.map((a) => [a.id, a]));
+  for (const item of config.attractions) {
+    const profile = byId.get(item.id);
+    const reference = profile?.referenceTicketId;
+    let amount = '0.00';
+    if (item.chargeable) {
+      const ticket = profile?.tickets?.find((t) => t.id === reference);
+      if (ticket?.pricing !== 'fixed' || ticket.amount === undefined)
+        reject('请在本景点或组件的固定价票种或套票中选择一个行程参考价');
+      amount = ticket.amount;
+    } else if (reference) {
+      reject('非收费景点或组件不能指定行程参考价');
+    }
+    if (item.price !== undefined && parse(money, item.price) !== amount)
+      reject('行程参考价由票种决定，请在票种中修改金额');
+    item.price = amount;
+  }
 }
 export function retainProfiles(c: Catalog, config: WebsiteConfig) {
   for (const key of Object.keys(profiles) as (keyof typeof profiles)[]) {
