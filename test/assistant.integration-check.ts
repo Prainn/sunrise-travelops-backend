@@ -43,16 +43,24 @@ async function main() {
     await h.db.query('UPDATE website_ai_settings SET encrypted_key=$1', [
       settings.seal('local-simulation'),
     ]);
-    await h.call(admin, 'PUT', base + '/settings', {
-      version: 1,
-      assistant: true,
-      imports: true,
-      vectors: false,
-      workspace: '',
-      region: 'cn-beijing',
-      model: 'qwen3.7-text-embedding',
-      dimensions: 1024,
-    });
+    const saved = await h.call<{ maskedKey: string }>(
+      admin,
+      'PUT',
+      base + '/settings',
+      {
+        key: 'sk-synthetic.workspace.mock',
+        version: 1,
+        assistant: true,
+        imports: true,
+        vectors: false,
+        workspace: '',
+        region: 'cn-beijing',
+        model: 'qwen3.7-text-embedding',
+        dimensions: 1024,
+      },
+    );
+    assert.equal(saved.maskedKey, '••••mock');
+    assert(!JSON.stringify(saved).includes('synthetic.workspace'));
     await h.call(manager, 'PUT', base + '/settings', {}, 403, 'AUTH_FORBIDDEN');
     await h.call(
       other,

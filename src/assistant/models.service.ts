@@ -24,7 +24,7 @@ const config = z.strictObject({
   dimensions: z.union([z.literal(1024), z.literal(512), z.literal(256)]),
   key: z
     .string()
-    .regex(/^sk-[A-Za-z0-9_-]{8,200}$/)
+    .regex(/^sk-[A-Za-z0-9_.-]{8,200}$/)
     .optional(),
 });
 type Settings = Omit<z.infer<typeof config>, 'key'> & {
