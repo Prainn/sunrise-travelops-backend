@@ -175,7 +175,12 @@ async function main() {
     const result = await h.call<{
       list: {
         record: typeof train;
-        info: { durationMinutes: number; seatPrice: string };
+        info: {
+          durationMinutes: number;
+          seatPrice: string;
+          scheduled: boolean;
+          linkSource: 'routes' | 'journeys';
+        };
       }[];
     }>(reader, 'GET', path + 'trains?day=2026-12-03&seat=second&sort=price');
     assert.equal(result.list[0].record.number, 'D87');
@@ -183,6 +188,7 @@ async function main() {
       durationMinutes: 90,
       seatPrice: '239.00',
       scheduled: true,
+      linkSource: 'journeys',
     });
     assert.equal(
       (
