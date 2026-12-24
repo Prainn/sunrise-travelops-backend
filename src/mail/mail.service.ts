@@ -56,6 +56,10 @@ const columns = `t.id,t.mailbox,t.subject,t.customer_email AS "customerEmail",co
  t.owner_id AS "ownerId",u.nickname AS "ownerName",t.inquiry_id AS "inquiryId",(SELECT s.id FROM mail_messages s WHERE s.id=t.source_message_id AND s.deleted_at IS NULL) AS "sourceMessageId",
  t.archived,t.assignment_locked AS "assignmentLocked",t.version,(SELECT count(*)::int FROM mail_messages m WHERE m.thread_id=t.id AND m.direction='inbound' AND m.deleted_at IS NULL AND NOT m.is_read) AS "unreadCount"`;
 const threadFrom = 'FROM mail_threads t LEFT JOIN users u ON u.id=t.owner_id';
+const currentBody = `CASE WHEN m.state IN ('received','sent') THEN coalesce(m.authored_body,m.body) ELSE m.body END`;
+function visibleMessageSql(actor: string) {
+  return `m.deleted_at IS NULL AND (m.state IN ('received','sent') OR m.actor_id=${actor})`;
+}
 const readableBody = `CASE WHEN m.authored_body IS NOT NULL AND EXISTS(
    SELECT 1 FROM mail_message_quotes q JOIN mail_hidden_quotes h ON h.thread_id=m.thread_id
      AND h.fingerprint=mail_quote_fingerprint(q.sender,q.sent_at_text,q.body) WHERE q.message_id=m.id)
@@ -86,9 +90,8 @@ export class MailService {
     requireMail(user, 'mail:thread:list');
     const owner = '$' + params.push(user.id);
     // Keep unrelated Sent-folder imports hidden until an inbound message arrives.
-    const visible = `EXISTS(SELECT 1 FROM mail_messages visible WHERE visible.thread_id=t.id
-      AND (t.has_inbound OR visible.actor_id IS NOT NULL)
-      AND visible.deleted_at IS NULL AND (visible.state IN ('sent','received') OR visible.actor_id=${owner}))`;
+    const visible = `EXISTS(SELECT 1 FROM mail_messages m WHERE m.thread_id=t.id
+      AND (t.has_inbound OR m.actor_id IS NOT NULL) AND ${visibleMessageSql(owner)})`;
     if (mailManager(user)) return visible;
     // Explicit customer history follows the WhatsApp rule only once the older inquiry has formed a tour.
     return `${visible} AND (t.owner_id=${owner} OR (EXISTS(SELECT 1 FROM tours tour WHERE tour.source_module='website' AND tour.inquiry_id=t.inquiry_id)
@@ -189,8 +192,17 @@ export class MailService {
         params.push(
           '%' + query.keyword.trim().replace(/[\\%_]/g, '\\$&') + '%',
         );
+      // The raw body can still contain quotes removed from the reading view.
+      const actor = '$' + params.push(user.id);
       filters.push(
-        `(t.subject ILIKE ${p} OR coalesce(t.manual_customer_name,t.customer_name) ILIKE ${p} OR t.customer_email ILIKE ${p} OR u.nickname ILIKE ${p})`,
+        `(t.subject ILIKE ${p} OR coalesce(t.manual_customer_name,t.customer_name) ILIKE ${p}
+          OR t.customer_email ILIKE ${p} OR u.nickname ILIKE ${p}
+          OR EXISTS (
+            SELECT 1 FROM mail_messages m WHERE m.thread_id=t.id AND ${visibleMessageSql(actor)}
+              AND (${currentBody} ILIKE ${p} OR (m.state IN ('received','sent') AND EXISTS (
+                SELECT 1 FROM mail_visible_quotes q WHERE q.message_id=m.id AND q.body ILIKE ${p}
+              )))
+          ))`,
       );
     }
     const where = threadFrom + ' WHERE ' + filters.join(' AND ');
@@ -370,7 +382,7 @@ export class MailService {
       const canWrite = t.ownerId === user.id || mailManager(user);
       const messages = await m.query<StoredReadingMessage[]>(
         `SELECT ${messageFields},
-          CASE WHEN m.state IN ('received','sent') THEN coalesce(m.authored_body,m.body) ELSE m.body END AS body,
+          ${currentBody} AS body,
           CASE WHEN m.state IN ('received','sent') AND m.authored_body IS NOT NULL
                THEN m.authored_body <> (${readableBody}) ELSE false END AS "hasOriginal",
           CASE WHEN m.state='sent' THEN m.reply_content END AS "sentContent",
@@ -379,7 +391,7 @@ export class MailService {
           coalesce((SELECT jsonb_agg(jsonb_build_object('sourceMessageId',q.message_id,'position',q.position,
             'sender',q.sender,'sentAt',q.sent_at_text,'to',q.recipient_text,'cc',q.cc_text,'subject',q.subject,'body',q.body)
             ORDER BY q.position) FROM mail_visible_quotes q WHERE q.message_id=m.id AND m.state IN ('received','sent')), '[]') AS "quotedHistory"
-          FROM mail_messages m WHERE m.thread_id=$1 AND m.deleted_at IS NULL AND (m.state IN ('received','sent') OR m.actor_id=$2)
+          FROM mail_messages m WHERE m.thread_id=$1 AND ${visibleMessageSql('$2')}
        ORDER BY m.occurred_at,m.id`,
         [id, user.id],
       );

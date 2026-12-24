@@ -320,8 +320,8 @@ async function main() {
     await h.db.transaction((m) =>
       sync.ingest(m, { ...delayed, providerId: 'duplicate-copy' }, true),
     );
-    const [late] = await h.db.query<{ count: number }[]>(
-      "SELECT count(*)::int AS count FROM mail_messages WHERE thread_id=(SELECT thread_id FROM mail_messages WHERE provider_id='late-original')",
+    const [late] = await h.db.query<{ id: string; count: number }[]>(
+      "SELECT thread_id AS id,count(*)::int AS count FROM mail_messages WHERE thread_id=(SELECT thread_id FROM mail_messages WHERE provider_id='late-original') GROUP BY thread_id",
     );
     assert.equal(late.count, 2);
     const [thread] = await h.db.query<{ id: string }[]>(
@@ -472,6 +472,23 @@ async function main() {
     assert.equal(filtered.total, 1);
     assert.equal(filtered.list[0].id, archiveTarget.id);
     assert.equal(filtered.list[0].archived, true);
+    const search = (keyword: string) =>
+      '/mail/threads?keyword=' + encodeURIComponent(keyword);
+    await h.page(mgr, search('Earlier outbound message'), []);
+    await h.page(
+      mgr,
+      search('Earlier outbound message') + '&archiveStatus=archived',
+      [archiveTarget.id],
+    );
+    await h.page(mgr, search('Final STOP'), [thread.id]);
+    await h.page(
+      mgr,
+      search('final stop') + '&mailbox=another@example.test',
+      [],
+    );
+    await h.page(mgr, search('body'), [thread.id, late.id], 1);
+    await h.page(mgr, search('Fi%al stop'), []);
+    await h.page(mgr, search('Fina_ stop'), []);
     const activePage = () =>
       h.call<{ list: MailThread[]; total: number }>(
         mgr,
@@ -543,6 +560,8 @@ async function main() {
       'NOT_FOUND',
     );
     assert.equal((await unread(alice)).unreadCount, 2);
+    await h.page(alice, search('final stop') + '&view=mine', [thread.id]);
+    await h.page(bob, search('final stop'), []);
     assert.equal((await unread(bob)).unreadCount, 0);
     await h.call(
       alice,
@@ -831,6 +850,8 @@ async function main() {
     });
     await h.call(alice, 'PUT', draftPath, draftInput, 409, 'CONFLICT');
     assert.equal((await open()).body, draftInput.body);
+    await h.page(alice, search('Quote ready'), [thread.id]);
+    await h.page(mgr, search('Quote ready'), []);
     assert.deepEqual((await open()).replyContent, replyContent);
     const png = await sharp({
       create: { width: 2, height: 2, channels: 3, background: 'red' },
@@ -898,6 +919,7 @@ async function main() {
     assert.equal(sendCalls, 1);
     const delivered = (await detail()).messages.find((m) => m.id === draft.id)!;
     assert.equal(delivered.body, 'Quote ready');
+    await h.page(mgr, search('Quote ready'), [thread.id]);
     assert.deepEqual(await readBody(delivered.id, 'current'), {
       body: delivered.body,
       replyContent: delivered.replyContent,
