@@ -1,4 +1,9 @@
-import { suggestionOutput, translationOutput } from './conversation-output';
+import {
+  suggestionOutput,
+  translationOutput,
+  suggestionPrompt,
+  translationPrompt,
+} from './conversation-output';
 import { ReviewFailure } from './deepseek';
 
 it('keeps the English join space and separates the unlabelled gloss', () => {
@@ -47,4 +52,11 @@ it('passes natural Chinese quantities to the independent reviewer', () => {
     translation: '四星级酒店、七座车，2027年3月14日至3月21日',
   };
   expect(translationOutput(JSON.stringify(result))).toEqual(result);
+});
+
+it('preserves identifiers and conditional commitments for translations and replacements', () => {
+  for (const prompt of [translationPrompt, suggestionPrompt]) {
+    expect(prompt).toContain('前导零');
+    expect(prompt).toContain('待确认不等于已预订');
+  }
 });
