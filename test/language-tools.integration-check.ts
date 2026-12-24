@@ -356,10 +356,13 @@ async function main() {
   assert.deepEqual(reviews[5], { source: '2人', result: '3 guests' });
   assert(rows.list[0].failure?.includes('数字'));
   assert.equal(rows.list[0].result, null);
-  assert(!JSON.stringify(rows).includes('3 guests'));
+  assert.equal(rows.list[0].failureDetail?.content, '3 guests');
+  assert.equal(rows.list[1].failureDetail, null);
+  assert(!('numberReview' in rows.list[0]));
   assert(!JSON.stringify(rows).includes('isolated-fixture'));
   for (const [filter, n] of [
     ['mode=translate&keyword=你好', 2],
+    ['keyword=3 guests', 0],
     ['actor=missing', 0],
     ['from=2099-01-01', 0],
     ['keyword=rooms', 3],
@@ -469,14 +472,30 @@ async function main() {
     assert.equal(response.numberReview, null);
     assert.equal(response.result, null);
     assert(response.failure?.includes(reason));
+    assert(!('failureDetail' in response));
     assert.equal(calls.length, before + (input === 'bad generation' ? 1 : 2));
     const { list } = await h.call<{ list: RecordRow[] }>(
       manager,
       'GET',
       history + '?keyword=' + encodeURIComponent(input),
     );
+    const record = list.find((row) => row.id === id);
+    assert.equal(record?.failure, response.failure);
+    const detail = record?.failureDetail;
+    assert(detail);
+    assert.equal(
+      detail.stage,
+      input === 'bad generation' ? 'generation' : 'review',
+    );
+    assert.equal(
+      detail.content,
+      input === 'bad generation' ? '{}' : 'Two rooms.',
+    );
+    if (input === 'invalid') assert.equal(detail.review, '{}');
+    else if (input === 'truncated') assert(detail.review);
+    else assert.equal(detail.review, null);
     assert.deepEqual(
-      list.find((row) => row.id === id)?.usage,
+      record.usage,
       ['invalid', 'truncated'].includes(input) ? combined : usage,
     );
   }
@@ -512,6 +531,27 @@ async function main() {
       extra: '1035元 → RMB 1,035、2晚 → 2 nights',
     });
     assert.equal(calls.length, before + 4);
+    assert(!('failureDetail' in mismatch));
+    const { list } = await h.call<{ list: RecordRow[] }>(
+      root,
+      'GET',
+      history + '?mode=' + mode,
+    );
+    const record = list.find((row) => row.id === failed.id);
+    assert.equal(record?.input, untranslated);
+    assert.equal(record.result, null);
+    assert.equal(record.failure, mismatch.failure);
+    assert.deepEqual(record.failureDetail, {
+      stage: 'review',
+      content: reviews.at(-1)?.result,
+      review: JSON.stringify({
+        consistent: true,
+        unitsCorrect: false,
+        missing: [],
+        extra: ['1035元 → RMB 1,035', '2晚 → 2 nights'],
+      }),
+    });
+    assert.equal(list.find((row) => row.id === passed.id)?.failureDetail, null);
   }
   const reverse = await send({
     ...body,

@@ -27,7 +27,13 @@ export interface TaskResult {
   failure: string | null;
   sourceLanguage: 'zh' | 'en' | null;
 }
+interface FailureDetail {
+  stage: 'generation' | 'review';
+  content: string | null;
+  review: string | null;
+}
 export interface RecordRow extends TaskResult {
+  failureDetail: FailureDetail | null;
   createdAt: Date;
   actorName: string;
   username: string;
@@ -49,7 +55,7 @@ export class LanguageService {
   private readonly logger = new Logger(LanguageService.name);
   private readonly pending = new Set<Promise<unknown>>();
   private draining = false;
-  // Failed drafts are only for immediate review. Keep them out of saved results and admin history.
+  // 本人临时预览独立于管理记录，过期后不可通过任务接口取回。
   private readonly reviews = new Map<
     string,
     NumberReview & { failure: string }
@@ -188,6 +194,11 @@ export class LanguageService {
     model: Model,
     input: LanguageTaskDto,
   ) {
+    let detail: FailureDetail = {
+      stage: 'generation',
+      content: null,
+      review: null,
+    };
     let usage = null,
       output = null,
       failure = null;
@@ -199,10 +210,18 @@ export class LanguageService {
         input.input,
         'language',
       );
+      detail.content =
+        typeof response.content === 'string' ? response.content : null;
       usage = response.usage;
       if (response.finishReason !== 'stop')
         throw new ReviewFailure('模型未完整返回结果，请重试');
       const draft = languageOutput(input, response.content);
+      detail = { stage: 'review', content: draft.result, review: null };
+      // 复核期间进程中断时，过期处理仍能保留送审正文。成功后在同一条更新中清空。
+      await this.db.query(
+        "UPDATE website_language_tasks SET failure_detail=$2,usage=$3 WHERE id=$1 AND status='running'",
+        [id, detail, usage],
+      );
       const review = await this.provider.complete(
         key,
         model,
@@ -210,6 +229,8 @@ export class LanguageService {
         JSON.stringify({ source: input.input, result: draft.result }),
         'language-review',
       );
+      detail.review =
+        typeof review.content === 'string' ? review.content : null;
       usage = languageUsage(usage, review.usage);
       if (review.finishReason !== 'stop')
         throw new ReviewFailure('数字和单位复核未完成，请重新生成');
@@ -221,7 +242,7 @@ export class LanguageService {
         err instanceof ReviewFailure ? err.message : '语言处理失败，请稍后重试';
     }
     await this.db.query(
-      `UPDATE website_language_tasks SET status=$2,source_language=$3,result=$4,failure=$5,usage=$6 WHERE id=$1 AND status='running'`,
+      `UPDATE website_language_tasks SET status=$2,source_language=$3,result=$4,failure=$5,usage=$6,failure_detail=$7 WHERE id=$1 AND status='running'`,
       [
         id,
         output ? 'completed' : 'failed',
@@ -229,6 +250,7 @@ export class LanguageService {
         output?.result ?? null,
         failure,
         usage,
+        output ? null : detail,
       ],
     );
   }
@@ -275,7 +297,8 @@ export class LanguageService {
     );
     const list = await this.db.query<RecordRow[]>(
       `SELECT t.id,t.created_at AS "createdAt",COALESCE(NULLIF(btrim(u.nickname),''),t.actor_name) AS "actorName",
-       t.username,t.mode,t.direction,t.source_language AS "sourceLanguage",t.input,t.result,t.model,t.status,t.usage,t.failure ${where}
+       t.username,t.mode,t.direction,t.source_language AS "sourceLanguage",t.input,t.result,t.model,t.status,t.usage,t.failure,
+         CASE WHEN t.status='failed' THEN t.failure_detail END AS "failureDetail" ${where}
       ORDER BY t.created_at DESC,t.id DESC LIMIT $6 OFFSET $7`,
       [...values, q.pageSize, (q.page - 1) * q.pageSize],
     );
