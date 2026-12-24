@@ -112,6 +112,33 @@ function unreadCountSql(conversationId: 'c.id' | '$1') {
       AND NOT EXISTS (SELECT 1 FROM whatsapp_events e WHERE e.message_id=m.id AND e.kind='history_import' AND e.state='done'))`;
 }
 
+// Match the latest text on each bubble, including edits of imported messages.
+function messageMatchSql(pattern: string) {
+  return `EXISTS (
+    WITH edits AS (
+      SELECT DISTINCT ON (coalesce(original.id,e.id)) coalesce(original.id,e.id) AS id,
+        CASE WHEN jsonb_typeof(e.attachment#>'{edit,message,text,body}')='string'
+          THEN e.attachment#>>'{edit,message,text,body}' END AS body
+      FROM whatsapp_messages e
+      LEFT JOIN whatsapp_messages original ON original.conversation_id=e.conversation_id
+        AND (e.attachment#>>'{edit,original_message_id}' IN (original.id::text,original.provider_id)
+          OR EXISTS (
+            SELECT 1 FROM whatsapp_events h WHERE h.message_id=original.id
+              AND h.kind='history_import' AND h.state='done'
+              AND h.payload#>>'{record,UniqueMessageId}'=e.attachment#>>'{edit,original_message_id}'
+          ))
+      WHERE e.conversation_id=c.id AND (e.kind='edit' OR e.attachment->>'type'='edit')
+      ORDER BY coalesce(original.id,e.id),e.occurred_at DESC,e.seq DESC
+    )
+    SELECT 1 FROM whatsapp_messages m LEFT JOIN edits ON edits.id=m.id
+    WHERE m.conversation_id=c.id AND (
+      CASE WHEN edits.id IS NOT NULL THEN edits.body
+           WHEN m.kind NOT IN ('reaction','edit') AND m.attachment->>'type' IS DISTINCT FROM 'edit'
+           THEN ${messageTextSql('m')} END
+    ) ILIKE ${pattern}
+  )`;
+}
+
 @Injectable()
 export class WhatsappService {
   private workerStopped = false;
@@ -420,10 +447,14 @@ export class WhatsappService {
     if (query.ownerId) where.push(`c.owner_id=$${params.push(query.ownerId)}`);
     if (query.accountId)
       where.push(`c.account_id=$${params.push(query.accountId)}`);
-    if (query.keyword) {
-      const p = params.push(`%${query.keyword.replace(/[\\%_]/g, '\\$&')}%`);
+    if (query.keyword?.trim()) {
+      const p =
+        '$' +
+        params.push(`%${query.keyword.trim().replace(/[\\%_]/g, '\\$&')}%`);
       where.push(
-        `(coalesce(p.manual_name,p.name) ILIKE $${p} OR ('@'||p.username) ILIKE $${p} OR p.phone ILIKE $${p} OR p.bsuid ILIKE $${p} OR u.nickname ILIKE $${p})`,
+        `(coalesce(p.manual_name,p.name) ILIKE ${p} OR ('@'||p.username) ILIKE ${p}
+          OR p.phone ILIKE ${p} OR p.bsuid ILIKE ${p} OR u.nickname ILIKE ${p}
+          OR ${messageMatchSql(p)})`,
       );
     }
     const unread = unreadCountSql('c.id');

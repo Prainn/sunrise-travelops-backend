@@ -1471,28 +1471,35 @@ async function main() {
     },
   );
   await check(
-    'page-limited projection resolves off-page originals, history aliases, latest reactions and edits',
+    'message pages and inbox search resolve history aliases, replies and the latest edits',
     async () => {
       const current = (await page()).list[0];
       const insert = async (
         kind: string,
         attachment: Record<string, unknown> | null,
         providerId: string | null = null,
+        text = '',
       ) => {
         const [row] = await h.db.query<{ id: string; seq: string }[]>(
           `INSERT INTO whatsapp_messages(account_id,conversation_id,provider_id,direction,source,kind,text,status,occurred_at,attachment)
-        VALUES($1,$2,$3,'inbound','customer',$4,'original','received',now(),$5::jsonb) RETURNING id,seq::text`,
+        VALUES($1,$2,$3,'inbound','customer',$4,$5,'received',now(),$6::jsonb) RETURNING id,seq::text`,
           [
             current.accountId,
             current.id,
             providerId,
             kind,
+            text,
             attachment ? JSON.stringify(attachment) : null,
           ],
         );
         return row;
       };
-      const original = await insert('text', null, 'page-projection-original');
+      const original = await insert(
+        'text',
+        null,
+        'page-projection-original',
+        'Superseded itinerary',
+      );
       await h.db.query(
         `INSERT INTO whatsapp_events(account_id,event_key,payload,kind,state,message_id) VALUES($1,'page-history',$2::jsonb,'history_import','done',$3)`,
         [
@@ -1556,6 +1563,36 @@ async function main() {
         (await one(unlinked.seq)).presentation.targetMessageId,
         null,
       );
+      const search = (keyword: string) =>
+        '/whatsapp/conversations?keyword=' + encodeURIComponent(keyword);
+      await h.page(manager, search('EDITED across'), [current.id]);
+      await h.page(manager, search('Superseded itinerary'), []);
+      await h.page(manager, search('wamid.page-original'), []);
+      await h.page(manager, search('unrelated'), [current.id], 1);
+      await insert('edit', {
+        edit: {
+          original_message_id: 'page-projection-original',
+          message: { text: { body: 'Updated itinerary' } },
+        },
+      });
+      await h.page(manager, search('edited across'), []);
+      await h.page(manager, search('updated itinerary'), [current.id]);
+      await h.db.query(
+        `INSERT INTO whatsapp_messages(account_id,conversation_id,direction,source,kind,text,status,occurred_at)
+         VALUES ($1,$2,'outbound','mobile','text','丽江 50%_Off','sent',now()-interval '1 day')`,
+        [current.accountId, current.id],
+      );
+      await insert('reply', { text: '选择接机', payload: 'opaque-key' });
+      const history = search('丽江 50%_off');
+      await h.page(manager, history, [current.id]);
+      await h.page(manager, history + '&state=archived', []);
+      await h.page(manager, search('50%Off'), []);
+      await h.page(manager, search('选择接机'), [current.id]);
+      await h.page(manager, search('opaque-key'), []);
+      await h.page(manager, search('synthetic inquiry') + '&state=archived', [
+        c.id,
+      ]);
+      await h.page(b, history, []);
     },
   );
   await check(
