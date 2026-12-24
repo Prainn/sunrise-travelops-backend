@@ -56,8 +56,8 @@ const query = z
 const base =
   reviewsSql +
   `,
- cfg AS (SELECT installed_at,cutover FROM website_assistant_settings),
- raw AS (
+ cfg AS (SELECT installed_at,cutover FROM website_assistant_settings WHERE id=1),
+ raw AS NOT MATERIALIZED (
  SELECT id,started_at,user_id,session_id,turn_id,feature,step,model,outcome,retry,elapsed_ms,context_tokens,
  (usage->>'input')::numeric input,(usage->>'output')::numeric output,(usage->>'total')::numeric tokens,(usage->>'cacheHit')::numeric hits,(usage->>'estimatedCost')::numeric cost
  FROM website_ai_calls,cfg WHERE CASE
@@ -85,6 +85,30 @@ const sums = `count(*)::int records,count(id)::int calls,count(DISTINCT day)::in
  count(*) FILTER(WHERE outcome IN ('success','completed'))::float8/nullif(count(*) FILTER(WHERE outcome NOT IN ('running','unknown')),0) "successRate",
  avg(elapsed_ms)::float8 "meanMs",percentile_cont(0.95) WITHIN GROUP(ORDER BY elapsed_ms) "p95Ms",max(started_at) "lastAt"`;
 
+// Use the full billing history for the page's sessions, independently of the
+// report filters. Group references separately so they never multiply call costs.
+const sessionPage = `
+ , lifetime AS (
+   SELECT r.session_id, sum(r.cost)::text cost, sum(r.tokens) tokens
+   FROM raw r JOIN page p ON p.k::uuid=r.session_id
+   WHERE r.session_id IS NOT NULL GROUP BY r.session_id
+ ), session_refs AS (
+   SELECT t.session_id,array_agg(DISTINCT ref) refs
+   FROM page p JOIN website_ai_turns t ON t.session_id=p.k::uuid
+   CROSS JOIN LATERAL unnest(t.refs) ref GROUP BY t.session_id
+ ), details AS (
+   SELECT p.k, p.stats || jsonb_build_object(
+     'userId',s.owner_id,'ownerName',coalesce(nullif(trim(u.nickname),''),nullif(u.username,'')),
+     'createdAt',s.created_at,'updatedAt',s.updated_at,
+     'deleted',s.deleted,'archived',s.archived,'continued',s.continued,
+     'readOnly',s.rounds>=100 OR s.tokens>=100000,'originalTokens',s.tokens,
+     'lifetimeRounds',s.rounds,'lifetimeCost',l.cost,'lifetimeTokens',l.tokens,'refs',r.refs
+   ) stats
+   FROM page p JOIN website_ai_sessions s ON s.id=p.k::uuid
+   LEFT JOIN users u ON u.id=s.owner_id
+   LEFT JOIN lifetime l ON l.session_id=s.id
+   LEFT JOIN session_refs r ON r.session_id=s.id
+ )`;
 @Injectable()
 export class Usage {
   constructor(
@@ -147,17 +171,10 @@ export class Usage {
       rows = `SELECT a.k, a.stats || jsonb_build_object('name',coalesce(u.nickname,a.k)) stats
         FROM a LEFT JOIN users u ON u.id::text=a.k`;
     if (q.view === 'sessions')
-      rows = `SELECT a.k,a.stats || jsonb_build_object(
-        'userId',s.owner_id,'ownerName',coalesce(nullif(trim(u.nickname),''),nullif(u.username,'')),
-        'createdAt',s.created_at,'updatedAt',s.updated_at,'deleted',s.deleted,'archived',s.archived,
-        'continued',s.continued,'readOnly',s.rounds>=100 OR s.tokens>=100000,'originalTokens',s.tokens,
-        'lifetimeRounds',s.rounds,'lifetimeCost',(select sum(cost)::text from raw where session_id=s.id),
-        'lifetimeTokens',(select sum(tokens) from raw where session_id=s.id),
-        'refs',(SELECT array_agg(DISTINCT ref) FROM website_ai_turns t,LATERAL unnest(t.refs) ref WHERE t.session_id=s.id)) stats
-        FROM a JOIN website_ai_sessions s ON s.id=a.k::uuid
-        LEFT JOIN users u ON u.id=s.owner_id WHERE ($3::uuid IS NULL OR s.owner_id=$3)`;
+      rows = `SELECT a.k,a.stats FROM a JOIN website_ai_sessions s ON s.id=a.k::uuid
+        WHERE ($3::uuid IS NULL OR s.owner_id=$3)`;
     if (q.view === 'turns')
-      rows = `SELECT a.k,a.stats||jsonb_build_object('sessionId',t.session_id,'seq',t.seq,'refs',t.refs,'startedAt',t.started_at,'finishedAt',t.finished_at) stats FROM a LEFT JOIN website_ai_turns t ON t.id::text=a.k`;
+      rows = `SELECT a.k,a.stats||jsonb_build_object('sessionId',t.session_id,'seq',t.seq,'refs',t.refs,'startedAt',t.started_at,'finishedAt',t.finished_at) stats FROM a LEFT JOIN website_ai_turns t ON t.id=a.k::uuid`;
     const metric =
       q.sort === 'time'
         ? "coalesce(stats->>'started_at',stats->>'lastAt')"
@@ -166,10 +183,11 @@ export class Usage {
     sql += `, rows AS (${rows}),
       summary AS (SELECT ${sums} FROM filtered),
       page AS (SELECT * FROM rows ORDER BY ${order} LIMIT $9 OFFSET $10)
+      ${q.view === 'sessions' ? sessionPage : ''}
       SELECT (SELECT count(*)::int FROM rows) total,
         (SELECT to_jsonb(summary) FROM summary) summary,
         (SELECT cutover FROM cfg) cutover,
-        coalesce((SELECT jsonb_agg(jsonb_build_object('key',k)||stats ORDER BY ${order}) FROM page),'[]') list`;
+        coalesce((SELECT jsonb_agg(jsonb_build_object('key',k)||stats ORDER BY ${order}) FROM ${q.view === 'sessions' ? 'details' : 'page'}),'[]') list`;
     const [response] = await this.db.query<Record<string, unknown>[]>(sql, [
       ...params,
       ...pageParams,

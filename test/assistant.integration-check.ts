@@ -635,6 +635,78 @@ async function main() {
       assert.equal(usage.summary.tokens, calls * 100 + 200);
       assert(!JSON.stringify(usage).includes('测试客人'));
     }
+    // Lifetime figures span the whole session, even on a filtered page.
+    const primary = await h.call(a, 'POST', base + '/sessions', {}, 201);
+    const otherSession = await h.call(a, 'POST', base + '/sessions', {}, 201);
+    const noUsage = await h.call(a, 'POST', base + '/sessions', {}, 201);
+    for (const [sessionId, model, tokens, cost] of [
+      [primary.id, 'page-test', 30, 0.2],
+      [primary.id, 'other-test', 70, 0.7],
+      [otherSession.id, 'page-test', 10, 0.1],
+    ] as const) {
+      await h.db.query(
+        `INSERT INTO website_ai_calls
+        (id,started_at,session_id,feature,step,model,outcome,retry,elapsed_ms,usage)
+        VALUES ($1,now(),$2,'assistant','answer',$3,'success',0,10,$4)`,
+        [
+          randomUUID(),
+          sessionId,
+          model,
+          { total: tokens, estimatedCost: cost },
+        ],
+      );
+    }
+    await h.db.query(
+      `INSERT INTO website_ai_turns
+      (id,session_id,seq,kind,question,refs,state)
+      VALUES ($1,$2,1,'chat','test',$3,'done'),($4,$2,2,'chat','test',$5,'done')`,
+      [
+        randomUUID(),
+        primary.id,
+        [otherSession.id, noUsage.id],
+        randomUUID(),
+        [otherSession.id],
+      ],
+    );
+    const page = (filter: string) =>
+      h.call<{
+        total: number;
+        summary: { tokens: number };
+        list: {
+          key: string;
+          tokens: number;
+          cost: string;
+          lifetimeCost: string | null;
+          lifetimeTokens: number | null;
+          refs: string[] | null;
+        }[];
+      }>(
+        manager,
+        'GET',
+        base + '/usage?view=sessions&pageSize=1&sort=cost&' + filter,
+      );
+    const filter = 'feature=assistant&model=page-test&page=';
+    const first = await page(filter + '1');
+    assert.equal(first.total, 2);
+    assert.equal(first.summary.tokens, 40);
+    const row = first.list[0];
+    assert.equal(row.key, primary.id);
+    assert.equal(row.tokens, 30);
+    assert.equal(row.cost, '0.2');
+    assert.equal(row.lifetimeTokens, 100);
+    assert.equal(row.lifetimeCost, '0.9');
+    assert.deepEqual(row.refs, [otherSession.id, noUsage.id].sort());
+    const second = await page(filter + '2');
+    assert.equal(second.list[0].key, otherSession.id);
+    assert.equal(second.list[0].lifetimeTokens, 10);
+    assert.equal(second.list[0].refs, null);
+    const beyond = await page(filter + '3');
+    assert.deepEqual(beyond.list, []);
+    assert.equal(beyond.total, 2);
+    assert.equal(beyond.summary.tokens, 40);
+    const empty = await page('sessionId=' + noUsage.id);
+    assert.equal(empty.total, 0);
+    assert.deepEqual(empty.list, []);
     await h.db.query('UPDATE website_ai_sessions SET rounds=99 WHERE id=$1', [
       s.id,
     ]);
