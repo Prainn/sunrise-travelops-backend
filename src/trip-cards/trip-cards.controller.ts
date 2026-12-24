@@ -25,6 +25,7 @@ import {
 } from '../media/media.controller';
 import {
   ManualCard,
+  UpdateManualCard,
   SelectCard,
   CardList,
   SaveCard,
@@ -34,6 +35,7 @@ import {
   ReadGuest,
   ReadGuestImage,
   CardImages,
+  ChangeCityImages,
 } from './card.dto';
 import { TripCardsService } from './trip-cards.service';
 @ApiTags('Trip Cards')
@@ -56,6 +58,27 @@ export class TripCardsController {
   @Permissions('website:config:list')
   images(@Body() b: CardImages, @CurrentUser() u: AuthenticatedUser) {
     return this.service.photos(b.ids, u);
+  }
+  @Post(':id/city-images')
+  @HttpCode(200)
+  @Permissions('website:itinerary:update')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: {
+        ...managementImageUploadOptions.limits,
+        fields: 3,
+        fieldSize: 100,
+      },
+    }),
+  )
+  @ApiConsumes('multipart/form-data')
+  changeCityImages(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: ChangeCityImages,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.service.changeCityImages(id, input, file, u);
   }
   @Post('inquiries/:id/select')
   @HttpCode(200)
@@ -109,6 +132,24 @@ export class TripCardsController {
     @CurrentUser() u: AuthenticatedUser,
   ) {
     return this.service.previewImage(id, imageKey, u);
+  }
+  @Get(':id/manual')
+  @Header('Cache-Control', 'no-store')
+  @Permissions('website:itinerary:update')
+  manualRecord(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.service.manualRecord(id, u);
+  }
+  @Put(':id/manual')
+  @Permissions('website:itinerary:update')
+  updateManual(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: UpdateManualCard,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.service.updateManual(id, input, u);
   }
   @Put(':id')
   @Header('Cache-Control', 'no-store')

@@ -215,7 +215,12 @@ function actionFor(
         label: '手动新建行程卡片',
         resultId: true,
       },
+      updateManual: { category: 'trip-card', label: '编辑手动行程卡片记录' },
       save: { category: 'trip-card', label: '编辑行程卡片' },
+      changeCityImages: {
+        category: 'trip-card',
+        label: '更新行程卡片城市图片',
+      },
       generate: { category: 'trip-card', label: '生成行程卡片文案' },
       publish: {
         category: 'trip-card',
@@ -641,9 +646,21 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
         if (body.previousCardId)
           details.previousCardId = safeId(body.previousCardId);
       }
-      if (['save', 'publish', 'revoke', 'generate'].includes(handler)) {
+      if (
+        [
+          'save',
+          'updateManual',
+          'changeCityImages',
+          'publish',
+          'revoke',
+          'generate',
+        ].includes(handler)
+      ) {
         const version =
-          !error && (handler === 'save' || handler === 'publish')
+          !error &&
+          ['save', 'updateManual', 'changeCityImages', 'publish'].includes(
+            handler,
+          )
             ? item.version
             : body.version;
         if (typeof version === 'number' && Number.isSafeInteger(version))

@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { WebsiteService } from '../website/website.service';
+import { LanguageService } from './language.service';
 import { ReviewMaterials } from './review-materials';
 import { ReviewSettings } from './review-settings.service';
 import { ReviewService } from './review.service';
@@ -9,16 +10,20 @@ import { ReviewService } from './review.service';
 describe('AI review availability', () => {
   const reviewSource = jest.fn();
   const current = jest.fn();
+  const assertManager = jest.fn();
+  const dbQuery = jest.fn().mockResolvedValue([]);
   let service: ReviewService;
+  let languageService: LanguageService;
   beforeAll(async () => {
     const module = await Test.createTestingModule({
       providers: [
         ReviewService,
+        LanguageService,
         {
           provide: DataSource,
           useValue: {
             manager: { query: jest.fn() },
-            query: jest.fn().mockResolvedValue([]),
+            query: dbQuery,
           },
         },
         { provide: WebsiteService, useValue: { reviewSource } },
@@ -28,12 +33,18 @@ describe('AI review availability', () => {
             links: jest.fn().mockResolvedValue({ mail: [], whatsapp: [] }),
           },
         },
-        { provide: ReviewSettings, useValue: { current } },
+        { provide: ReviewSettings, useValue: { current, assertManager } },
       ],
     })
       .useMocker(() => ({}))
       .compile();
     service = module.get(ReviewService);
+    languageService = module.get(LanguageService);
+  });
+
+  beforeEach(() => {
+    dbQuery.mockReset().mockResolvedValue([]);
+    assertManager.mockReset();
   });
 
   function availability({
@@ -121,5 +132,78 @@ describe('AI review availability', () => {
         '当前版本未通过全部行程校验',
       ],
     });
+  });
+
+  it('filters review records by actor nickname, recorded name or username', async () => {
+    dbQuery
+      .mockResolvedValueOnce([{ total: 1 }])
+      .mockResolvedValueOnce([{ id: 'r1' }]);
+    const res = await service.list(
+      { page: 1, pageSize: 20, actor: '  mango  ', status: 'completed' },
+      {} as AuthenticatedUser,
+    );
+    expect(res).toEqual({
+      list: [{ id: 'r1' }],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    });
+    const [countSql, countParams] = dbQuery.mock.calls[0] as [
+      string,
+      unknown[],
+    ];
+    expect(countSql).toContain('LEFT JOIN users au ON au.id=r.actor_id');
+    expect(countSql).toContain('strpos(lower(au.nickname),lower($1))>0');
+    expect(countSql).toContain('strpos(lower(r.actor_name),lower($1))>0');
+    expect(countSql).toContain('strpos(lower(au.username),lower($1))>0');
+    expect(countSql).toContain('r.status=$2');
+    expect(countParams).toEqual(['mango', 'completed']);
+  });
+
+  it('filters language records by status', async () => {
+    dbQuery
+      .mockResolvedValueOnce([{ total: 2 }])
+      .mockResolvedValueOnce([{ id: 'l1' }]);
+    const res = await languageService.list(
+      {
+        page: 2,
+        pageSize: 10,
+        mode: 'translate',
+        status: 'failed',
+        actor: 'mango',
+      },
+      {} as AuthenticatedUser,
+    );
+    expect(res).toEqual({
+      list: [{ id: 'l1' }],
+      total: 2,
+      page: 2,
+      pageSize: 10,
+    });
+    const [countSql, countParams] = dbQuery.mock.calls[0] as [
+      string,
+      unknown[],
+    ];
+    const [listSql, listParams] = dbQuery.mock.calls[1] as [string, unknown[]];
+    expect(countSql).toContain('AND ($2::text IS NULL OR t.status=$2)');
+    expect(countParams).toEqual([
+      'translate',
+      'failed',
+      null,
+      null,
+      'mango',
+      '',
+    ]);
+    expect(listSql).toContain('LIMIT $7 OFFSET $8');
+    expect(listParams).toEqual([
+      'translate',
+      'failed',
+      null,
+      null,
+      'mango',
+      '',
+      10,
+      10,
+    ]);
   });
 });

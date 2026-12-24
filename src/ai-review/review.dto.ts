@@ -63,7 +63,7 @@ export class StandaloneReviewDto {
 export type ReviewView = 'itinerary' | 'management' | 'standalone';
 export class ReviewListDto extends PaginationQueryDto {
   @IsOptional() @IsUUID() itineraryId?: string;
-  @IsOptional() @IsUUID() ownerId?: string;
+  @IsOptional() @IsString() @MaxLength(100) actor?: string;
   @IsOptional() @IsIn(['running', 'completed', 'failed']) status?: string;
   @IsOptional() @IsISO8601() from?: string;
   @IsOptional() @IsISO8601() to?: string;
