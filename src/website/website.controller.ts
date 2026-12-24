@@ -12,6 +12,8 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiQuery,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
@@ -295,6 +297,92 @@ export class WebsiteController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.service.configRecords(group, query, user);
+  }
+  @Get('catalog/:group')
+  @ApiParam({
+    name: 'group',
+    enum: [
+      'cities',
+      'hotels',
+      'attractions',
+      'routes',
+      'places',
+      'journeys',
+      'trains',
+    ],
+  })
+  @ApiQuery({ name: 'businessUnit', required: false, enum: ['website'] })
+  @ApiQuery({ name: 'version', required: false, type: Number })
+  @ApiQuery({ name: 'view', required: false, enum: ['options'] })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'pageSize', required: false, type: Number })
+  @ApiQuery({ name: 'keyword', required: false, type: String })
+  @ApiOkResponse({
+    description:
+      'data 为 {version,page,pageSize,total,list,references}，每项含 record、可选 profile、info 和 warnings。选项仅返回 id/value/label。',
+  })
+  @Permissions('website:config:list')
+  @ApiOperation({
+    summary: '独立站资源资料分页，view=options 只读启用选项，筛选见 API 18.5',
+  })
+  catalog(
+    @Param('group') group: string,
+    @Query() query: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.catalog(group, query, user);
+  }
+  @Get('catalog/:group/:id')
+  @ApiQuery({ name: 'businessUnit', required: false, enum: ['website'] })
+  @ApiQuery({ name: 'version', required: false, type: Number })
+  @ApiQuery({ name: 'view', required: false, enum: ['copy'] })
+  @ApiOkResponse({
+    description:
+      'data 为 {version,item,references}，复制时为 {version,record}，不保存。',
+  })
+  @Permissions('website:config:list')
+  @ApiOperation({ summary: '独立站资源详情，view=copy 生成班次或反向路程草稿' })
+  catalogDetail(
+    @Param('group') group: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: Record<string, unknown>,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.catalog(group, query, user, id);
+  }
+  @Put('catalog/trains/batch')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['version', 'ids'],
+      properties: {
+        version: { type: 'integer', minimum: 0 },
+        ids: {
+          type: 'array',
+          items: { type: 'string', format: 'uuid' },
+          minItems: 1,
+          maxItems: 200,
+          uniqueItems: true,
+        },
+        start: { type: 'string', format: 'date' },
+        end: { type: 'string', format: 'date' },
+        status: { type: 'string', enum: ['enabled', 'disabled'] },
+        pending: { type: 'boolean' },
+      },
+    },
+  })
+  @ApiOkResponse({
+    description: 'data 为 {version,ids,group}，整批共用一个新版本。',
+  })
+  @Permissions('website:config:update')
+  @ApiOperation({ summary: '按同一配置版本批量维护班次日期、待核实和启停状态' })
+  batchTrains(
+    @Body() input: Record<string, unknown>,
+    @Query() query: WebsiteBusinessQuery,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.batchTrains(input, user, query.businessUnit);
   }
   @Post('config/:group')
   @Permissions('website:config:update')

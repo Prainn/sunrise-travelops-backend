@@ -54,7 +54,7 @@ function render(snapshot, unavailable = false) {
     states.push(status);
     card.dataset.status = status;
     card.querySelector('.badge').textContent = `● ${labels[status]}`;
-    card.querySelector('.version').textContent = data.version || '—';
+    card.querySelector('.version').textContent = data.version || '-';
     card.querySelector('.time').textContent = formatTime(name === 'database' ? data.lastMigratedAt : data.lastDeployedAt);
     card.querySelector('.probe-time').textContent = formatTime(data.checkedAt);
   }
@@ -66,7 +66,7 @@ function render(snapshot, unavailable = false) {
     const status = displayStatus(data.status, deploymentStale, 'deployment');
     row.dataset.status = status;
     row.querySelector('.badge').textContent = `● ${labels[status]}`;
-    row.querySelector('.sha').textContent = data.sha?.slice(0, 7) || '—';
+    row.querySelector('.sha').textContent = data.sha?.slice(0, 7) || '-';
     row.querySelector('.stage').textContent = deploymentStale ? '查询数据已过期' : data.failedStage || (status === 'unknown' ? '无法读取流水线' : '');
     row.querySelector('.run-time').textContent = formatTime(data.updatedAt);
     row.querySelector('.query-time').textContent = formatTime(data.checkedAt);

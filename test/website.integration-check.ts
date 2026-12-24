@@ -923,7 +923,43 @@ async function main() {
       authoredConfig.templates[0].name = '  抵达文案模版  ';
       authoredConfig.templates[1].name = '名'.repeat(150);
       let config = await data<WebsiteConfig>(
-        await request('PUT', '/website/config', resource, authoredConfig),
+        await request('PUT', '/website/config', resource, {
+          ...authoredConfig,
+          attractions: authoredConfig.attractions.map((a) => ({
+            ...a,
+            chargeable: false,
+          })),
+        }),
+      );
+      for (const record of authoredConfig.attractions) {
+        const id = randomUUID();
+        const saved = await data<{ version: number }>(
+          await request(
+            'PUT',
+            '/website/config/attractions/' + record.id,
+            resource,
+            {
+              version: config.version,
+              record,
+              profile: {
+                id: record.id,
+                referenceTicketId: id,
+                tickets: [
+                  {
+                    id,
+                    name: '参考价',
+                    pricing: 'fixed',
+                    amount: record.price,
+                  },
+                ],
+              },
+            },
+          ),
+        );
+        config.version = saved.version;
+      }
+      config = await data<WebsiteConfig>(
+        await request('GET', '/website/config', resource),
       );
       assert(config.version > initialConfig.version);
       assert.equal(config.templates[0].name, '抵达文案模版');
