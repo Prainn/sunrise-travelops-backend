@@ -97,6 +97,7 @@ async function main() {
       const step = callContext.getStore()?.step;
       assert(typeof init?.body === 'string');
       assert(!init.body.includes('13800138000'));
+      if (step === 'answer') assert(!init.body.includes(resultId));
       if (general && step === 'answer')
         sawModel = init.body.includes('deepseek-flash');
       calls++;

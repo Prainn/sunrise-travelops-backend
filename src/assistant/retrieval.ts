@@ -102,7 +102,17 @@ export function facts({ config, catalog }: Snapshot, q: Query) {
           verified: !!e?.checkedOn && !e.pending,
           data: {
             city: city.nameZh,
-            description: a.descriptionZh.slice(0, 160),
+            // Free-text introductions may contain stale fares or fee inclusions.
+            description: a.descriptionZh
+              .split(/(?<=[。！？；\n])/u)
+              .filter(
+                (sentence) =>
+                  !/票价|门票|费用|已含|包含|不含|免费|收费|元[起每/／人]|[¥￥]|\d+元|开放时间|营业时间/.test(
+                    sentence,
+                  ),
+              )
+              .join('')
+              .slice(0, 160),
             recommendedMonths: a.recommendedMonths,
             audience: profile?.audience,
             accessibility: profile?.accessibility,

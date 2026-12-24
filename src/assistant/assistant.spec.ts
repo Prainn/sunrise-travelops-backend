@@ -122,7 +122,7 @@ describe('独立站助手边界', () => {
       kind: 'attraction' as const,
       chargeable: true,
       price: '1234.56',
-      descriptionZh: '简述',
+      descriptionZh: '欣赏山景。索道票价已含进山费。',
       descriptionEn: '',
       recommendedMonths: [] as number[],
     });
@@ -154,6 +154,7 @@ describe('独立站助手边界', () => {
     const hits = facts({ config, catalog }, q).results;
     expect(hits.map((x) => x.title)).toEqual(['雪山', '洱海', '古城']);
     expect(JSON.stringify(hits)).not.toContain('1234.56');
+    expect(hits[0].data).toMatchObject({ description: '欣赏山景。' });
     expect(
       facts({ config, catalog }, { ...q, scope: 'resources' }).results,
     ).toHaveLength(0);
