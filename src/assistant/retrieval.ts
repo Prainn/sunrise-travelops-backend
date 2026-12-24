@@ -27,7 +27,14 @@ export const lookup = z
     from: phrase.default(''),
     to: phrase.default(''),
     mode: phrase.default(''),
-    scope: z.enum(['chat', 'resources', 'knowledge', 'both', 'recommend']),
+    scope: z.enum([
+      'identity',
+      'chat',
+      'resources',
+      'knowledge',
+      'both',
+      'recommend',
+    ]),
   })
   .transform((q) => ({
     ...q,

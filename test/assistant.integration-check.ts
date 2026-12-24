@@ -88,7 +88,7 @@ async function main() {
       [JSON.stringify([...cfg.cities, city]), cfg.version],
     );
     let calls = 0;
-    let general = false;
+    let general: 'identity' | 'chat' | undefined;
     let sawModel = false;
     globalThis.fetch = (url, init) => {
       assert(typeof url === 'string');
@@ -104,7 +104,7 @@ async function main() {
       const answer =
         step === 'route'
           ? general
-            ? { scope: 'chat' }
+            ? { scope: general }
             : { scope: 'knowledge', terms: ['避峰'] }
           : step === 'form'
             ? {
@@ -136,7 +136,9 @@ async function main() {
                     },
                   ],
                 }
-              : { answer: '测试完成', citations: [0] };
+              : general
+                ? { answer: '普通交流' }
+                : { answer: '测试完成', citations: [0] };
       return Promise.resolve(
         Response.json({
           usage: {
@@ -255,7 +257,7 @@ async function main() {
     );
     await h.call(manager, 'POST', entry + '/approve', { version: 2 }, 201);
     await h.call(manager, 'POST', entry + '/publish', { version: 3 }, 201);
-    general = true;
+    general = 'identity';
     const conversation = await h.call(a, 'POST', base + '/sessions', {}, 201);
     const ordinary = await h.call<Session>(
       a,
@@ -265,11 +267,24 @@ async function main() {
       201,
     );
     assert.equal(ordinary.turns[0].state, 'done');
+    assert.match(ordinary.turns[0].answer, /deepseek-flash/);
+    assert.equal(calls, 2);
+    general = 'chat';
+    const dialog = await h.call<Session>(
+      a,
+      'POST',
+      base + '/sessions/' + conversation.id + '/turns',
+      { question: '帮我写一句问候', requestId: randomUUID() },
+      201,
+    );
+    assert.equal(dialog.turns[1].state, 'done');
+    assert.equal(dialog.turns[1].answer, '普通交流');
+    assert.deepEqual(dialog.turns[1].metrics, { citations: 0 });
     assert(sawModel);
     assert.deepEqual(ordinary.turns[0].sources, []);
     assert.deepEqual(ordinary.turns[0].metrics, { citations: 0 });
-    assert.equal(calls, 3); // One extraction, then routing and a conversational answer.
-    general = false;
+    assert.equal(calls, 4); // Extraction, model identity, then routing and a conversational answer.
+    general = undefined;
     const s = await h.call(a, 'POST', base + '/sessions', {}, 201),
       session = base + '/sessions/' + s.id;
     await h.call(b, 'GET', session, undefined, 404, 'NOT_FOUND');
@@ -295,7 +310,7 @@ async function main() {
       (await h.call<Session>(a, 'POST', session + '/turns', q, 201)).rounds,
       1,
     );
-    assert.equal(calls, 5);
+    assert.equal(calls, 6);
     assert.equal(
       (await h.db.query<unknown[]>('SELECT id FROM website_inquiries')).length,
       0,

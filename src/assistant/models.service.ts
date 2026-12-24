@@ -55,6 +55,9 @@ export class Models {
       'SELECT * FROM website_assistant_settings WHERE id=1',
     );
   }
+  async chatModel() {
+    return (await this.settings.current()).model;
+  }
   async enabled(feature: 'imports' | 'assistant') {
     const s = await this.current();
     if (!s[feature]) fail('该服务已停用');
@@ -77,7 +80,7 @@ export class Models {
       maskedKey: k ? '••••' + k.slice(-4) : null,
       cutover: s.cutover,
       installedAt: s.installed_at,
-      chatModel: (await this.settings.current()).model,
+      chatModel: await this.chatModel(),
     };
   }
   async save(u: User, value: unknown) {
