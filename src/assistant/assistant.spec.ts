@@ -80,8 +80,7 @@ describe('独立站助手边界', () => {
       evidence: { validTo: '2027-02-28' },
     });
     const q = lookup.parse({
-      resources: true,
-      knowledge: false,
+      scope: 'resources',
       from: 'Alpha',
       to: '乙城',
       dates: ['2027-01-01'],
@@ -94,6 +93,70 @@ describe('独立站助手边界', () => {
       facts({ config, catalog }, { ...q, dates: ['2027-03-01'] }).excluded,
     ).toBe(1);
     expect(similarity([1, 2], [1])).toBe(0);
+  });
+  it('普通聊天跳过两库，按城市推荐同时检索资源和知识', () => {
+    expect(lookup.parse({ scope: 'chat' })).toMatchObject({
+      resources: false,
+      knowledge: false,
+    });
+    const q = lookup.parse({
+      scope: 'recommend',
+      terms: ['Lijiang', '大理'],
+      dates: ['2027-01-15'],
+    });
+    expect(q).toMatchObject({ resources: true, knowledge: true });
+    const cities = ['丽江', '大理', '昆明'].map((nameZh) => ({
+      id: nameZh,
+      nameZh,
+      nameEn: nameZh,
+      status: 'enabled' as const,
+      resourceId: null,
+    }));
+    const spot = (city: number, nameZh: string) => ({
+      ...cities[city],
+      cityId: cities[city].id,
+      nameEn: nameZh,
+      id: nameZh,
+      nameZh,
+      parentId: null,
+      kind: 'attraction' as const,
+      chargeable: true,
+      price: '1234.56',
+      descriptionZh: '简述',
+      descriptionEn: '',
+      recommendedMonths: [] as number[],
+    });
+    const catalog = emptyCatalog();
+    catalog.cities.push({ id: '丽江', aliases: ['Lijiang'] });
+    catalog.attractions.push({
+      id: '过期',
+      evidence: { validTo: '2020-01-01' },
+    });
+    const config = {
+      cities,
+      attractions: [
+        { ...spot(0, '冬季不推荐'), recommendedMonths: [6] },
+        { ...spot(0, '停用'), status: 'disabled' as const },
+        { ...spot(0, '索道'), kind: 'component' as const, parentId: '雪山' },
+        spot(0, '过期'),
+        spot(2, '异地'),
+        spot(0, '雪山'),
+        spot(0, '古城'),
+        spot(1, '洱海'),
+      ],
+      version: 1,
+      hotels: [],
+      routes: [],
+      skeletons: [],
+      patterns: [],
+      templates: [],
+    };
+    const hits = facts({ config, catalog }, q).results;
+    expect(hits.map((x) => x.title)).toEqual(['雪山', '洱海', '古城']);
+    expect(JSON.stringify(hits)).not.toContain('1234.56');
+    expect(
+      facts({ config, catalog }, { ...q, scope: 'resources' }).results,
+    ).toHaveLength(0);
   });
   it.each(['xls', 'xlsx'] as const)(
     '保留 %s 的行号、工作表和合并提示',

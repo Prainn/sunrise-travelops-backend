@@ -20,16 +20,20 @@ export type Citation = {
 };
 type Hit = Citation & { data: unknown };
 const phrase = z.string().max(120);
-export const lookup = z.object({
-  terms: z.array(phrase).max(16).default([]),
-  dates: z.array(z.iso.date()).max(10).default([]),
-  from: phrase.default(''),
-  to: phrase.default(''),
-  mode: phrase.default(''),
-  resources: z.boolean(),
-  knowledge: z.boolean(),
-  clarify: z.string().max(500).default(''),
-});
+export const lookup = z
+  .object({
+    terms: z.array(phrase).max(16).default([]),
+    dates: z.array(z.iso.date()).max(10).default([]),
+    from: phrase.default(''),
+    to: phrase.default(''),
+    mode: phrase.default(''),
+    scope: z.enum(['chat', 'resources', 'knowledge', 'both', 'recommend']),
+  })
+  .transform((q) => ({
+    ...q,
+    resources: ['resources', 'both', 'recommend'].includes(q.scope),
+    knowledge: ['knowledge', 'both', 'recommend'].includes(q.scope),
+  }));
 type Query = z.infer<typeof lookup>;
 type Snapshot = Awaited<ReturnType<WebsiteService['snapshot']>>;
 const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -60,6 +64,58 @@ export function facts({ config, catalog }: Snapshot, q: Query) {
   const cities = config.cities.filter((r) =>
     q.terms.some((t) => matches(r.id, t)),
   );
+  // Interleave cities so the first destination cannot exhaust the evidence budget.
+  const suggestions: Hit[] = [];
+  if (q.scope === 'recommend') {
+    const groups = cities.map((city) => {
+      const options: Hit[] = [];
+      for (const a of config.attractions) {
+        if (
+          a.cityId !== city.id ||
+          !allowed.has(a.id) ||
+          a.kind !== 'attraction'
+        )
+          continue;
+        const profile = catalog.attractions.find((x) => x.id === a.id);
+        const e = profile?.evidence;
+        if (
+          !inPeriod(e, today()) ||
+          !dates.some(
+            (day) =>
+              inPeriod(e, day) &&
+              (!q.dates.length ||
+                !a.recommendedMonths.length ||
+                a.recommendedMonths.includes(Number(day.slice(5, 7)))),
+          )
+        ) {
+          excluded++;
+          continue;
+        }
+        options.push({
+          id: a.id,
+          kind: 'attraction',
+          title: a.nameZh,
+          version: config.version,
+          checkedOn: e?.checkedOn,
+          validFrom: e?.validFrom,
+          validTo: e?.validTo,
+          verified: !!e?.checkedOn && !e.pending,
+          data: {
+            city: city.nameZh,
+            description: a.descriptionZh.slice(0, 160),
+            recommendedMonths: a.recommendedMonths,
+            audience: profile?.audience,
+            accessibility: profile?.accessibility,
+            seasonLimits: profile?.seasonLimits,
+          },
+        });
+      }
+      return options;
+    });
+    for (let i = 0; i < 12 && suggestions.length < 12; i++) {
+      for (const group of groups) if (group[i]) suggestions.push(group[i]);
+    }
+  }
   for (const day of dates) {
     const add = (
       kind: string,
@@ -253,6 +309,8 @@ export function facts({ config, catalog }: Snapshot, q: Query) {
         );
     }
   }
+  const exact = new Set(results.map((hit) => hit.id));
+  results.push(...suggestions.filter((hit) => !exact.has(hit.id)));
   return { results, excluded };
 }
 export function similarity(a: number[], b: number[]) {
@@ -298,7 +356,7 @@ export class Retrieval {
             : excluded
               ? 'inapplicable'
               : 'empty';
-          hits.push(...results.slice(0, 8));
+          hits.push(...results.slice(0, q.scope === 'recommend' ? 12 : 8));
         }
       } catch {
         status.resources = 'failed';

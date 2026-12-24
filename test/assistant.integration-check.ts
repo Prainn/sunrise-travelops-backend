@@ -18,7 +18,12 @@ type Session = {
   id: string;
   version: number;
   rounds: number;
-  turns: { answer: string; state: string }[];
+  turns: {
+    answer: string;
+    state: string;
+    sources: unknown[];
+    metrics: Record<string, unknown>;
+  }[];
 };
 async function main() {
   try {
@@ -83,6 +88,8 @@ async function main() {
       [JSON.stringify([...cfg.cities, city]), cfg.version],
     );
     let calls = 0;
+    let general = false;
+    let sawModel = false;
     globalThis.fetch = (url, init) => {
       assert(typeof url === 'string');
       if (url.startsWith(h.url)) return real(url, init);
@@ -90,10 +97,14 @@ async function main() {
       const step = callContext.getStore()?.step;
       assert(typeof init?.body === 'string');
       assert(!init.body.includes('13800138000'));
+      if (general && step === 'answer')
+        sawModel = init.body.includes('deepseek-flash');
       calls++;
       const answer =
         step === 'route'
-          ? { resources: false, knowledge: true, terms: ['避峰'] }
+          ? general
+            ? { scope: 'chat' }
+            : { scope: 'knowledge', terms: ['避峰'] }
           : step === 'form'
             ? {
                 country: '马来西亚',
@@ -243,6 +254,21 @@ async function main() {
     );
     await h.call(manager, 'POST', entry + '/approve', { version: 2 }, 201);
     await h.call(manager, 'POST', entry + '/publish', { version: 3 }, 201);
+    general = true;
+    const conversation = await h.call(a, 'POST', base + '/sessions', {}, 201);
+    const ordinary = await h.call<Session>(
+      a,
+      'POST',
+      base + '/sessions/' + conversation.id + '/turns',
+      { question: '你是什么模型', requestId: randomUUID() },
+      201,
+    );
+    assert.equal(ordinary.turns[0].state, 'done');
+    assert(sawModel);
+    assert.deepEqual(ordinary.turns[0].sources, []);
+    assert.deepEqual(ordinary.turns[0].metrics, { citations: 0 });
+    assert.equal(calls, 3); // One extraction, then routing and a conversational answer.
+    general = false;
     const s = await h.call(a, 'POST', base + '/sessions', {}, 201),
       session = base + '/sessions/' + s.id;
     await h.call(b, 'GET', session, undefined, 404, 'NOT_FOUND');
@@ -268,7 +294,7 @@ async function main() {
       (await h.call<Session>(a, 'POST', session + '/turns', q, 201)).rounds,
       1,
     );
-    assert.equal(calls, 3);
+    assert.equal(calls, 5);
     assert.equal(
       (await h.db.query<unknown[]>('SELECT id FROM website_inquiries')).length,
       0,
