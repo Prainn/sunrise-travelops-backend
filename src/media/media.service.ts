@@ -38,6 +38,8 @@ const ACTIVE_GALLERY_PHOTOS = `SELECT asset_id FROM trip_card_images
   CROSS JOIN LATERAL (
     SELECT value AS asset_id FROM jsonb_each_text(c.draft->'cityUploads')
     UNION SELECT value FROM jsonb_each_text(c.publication->'cityUploads')
+    UNION SELECT value FROM jsonb_each_text(c.draft->'visitUploads')
+    UNION SELECT value FROM jsonb_each_text(c.publication->'visitUploads')
   ) upload
   UNION ALL SELECT photo.asset_id FROM website_vehicle_photos photo
   JOIN website_vehicles vehicle ON vehicle.id=photo.vehicle_id

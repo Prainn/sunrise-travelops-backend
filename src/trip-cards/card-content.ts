@@ -12,6 +12,9 @@ export interface Draft {
   images: Images;
   // Only card-specific uploads are tracked here. Resource images stay in trip_card_images.
   cityUploads?: Record<string, string>;
+  visitUploads?: Record<string, string>;
+  // Manually created cards have no website_items rows to resolve the event IDs.
+  visitAttractionIds?: Record<string, string>;
 }
 export interface Publication extends Draft {
   english: CardContent;
@@ -231,30 +234,76 @@ export async function withCardPhotos(
   return { content, images };
 }
 
-export async function refreshCityPhotos(
+export function visitIds(content: CardContent) {
+  return new Set(
+    content.days.flatMap((day) =>
+      day.events
+        .filter((event) => event.kind === 'visit')
+        .map((event) => event.id),
+    ),
+  );
+}
+
+export function replaceContent(draft: Draft, content: CardContent) {
+  validateStructure(content, draft.content);
+  const visits = visitIds(content);
+  const cities = new Set(content.cities.map((city) => city.id));
+  for (const key of Object.keys(draft.images))
+    if (!cities.has(key) && !visits.has(key)) delete draft.images[key];
+  for (const map of [draft.visitUploads, draft.visitAttractionIds]) {
+    if (map)
+      for (const key of Object.keys(map)) if (!visits.has(key)) delete map[key];
+  }
+  draft.content = content;
+}
+
+async function visitSources(
+  m: EntityManager,
+  draft: Draft,
+  itineraryId: string | null,
+) {
+  if (!itineraryId) return draft.visitAttractionIds ?? {};
+  const rows = await m.query<{ id: string; attraction_id: string }[]>(
+    'SELECT i.id,i.attraction_id FROM website_items i JOIN website_days d ON d.id=i.day_id WHERE d.itinerary_id=$1 AND i.appears AND i.attraction_id IS NOT NULL',
+    [itineraryId],
+  );
+  return Object.fromEntries(rows.map((row) => [row.id, row.attraction_id]));
+}
+
+export async function refreshCardPhotos(
   m: EntityManager,
   media: MediaConfig,
   draft: Draft,
   config: WebsiteConfig,
+  kind: 'city' | 'visit',
+  itineraryId: string | null,
   resetId?: string,
 ) {
-  const targets = draft.content.cities.filter(({ id }) =>
-    resetId ? id === resetId : !draft.cityUploads?.[id],
-  );
+  const uploads = kind === 'city' ? draft.cityUploads : draft.visitUploads;
+  const targets =
+    kind === 'city'
+      ? draft.content.cities.map((city) => city.id)
+      : [...visitIds(draft.content)];
+  const sources =
+    kind === 'visit' ? await visitSources(m, draft, itineraryId) : null;
   const resources = new Map(
-    config.cities
-      .filter((city) => city.status === 'enabled')
-      .map((city) => [city.id, city.imageId]),
+    (kind === 'city' ? config.cities : config.attractions)
+      .filter((item) => item.status === 'enabled')
+      .map((item) => [item.id, item.imageId]),
   );
-  const ids = targets.flatMap(({ id }) => resources.get(id) || []);
+  const assets = new Map<string, string | null | undefined>();
+  for (const id of targets) {
+    if (resetId ? id !== resetId : uploads?.[id]) continue;
+    assets.set(id, resources.get(sources ? sources[id] : id));
+  }
+  const ids = [...assets.values()].flatMap((asset) => asset || []);
   const urls = await photoUrls(m, media, ids);
   let count = 0;
-  for (const { id } of targets) {
-    const asset = resources.get(id);
+  for (const [id, asset] of assets) {
     const url = asset && urls[asset];
     if (resetId) {
       if (asset && !url) invalid('资源库图片暂不可用，请稍后重试');
-      delete draft.cityUploads?.[id];
+      delete uploads?.[id];
       if (!url) delete draft.images[id];
     } else if (!url || url === draft.images[id]) continue;
     if (url) draft.images[id] = url;
@@ -272,8 +321,14 @@ export function validateStructure(next: CardContent, old: CardContent) {
     )
   )
     invalid('请保留原行程的城市和服务日');
+  const eventIds = new Set(next.cities.map((city) => city.id));
   let previous = '';
   next.days.forEach((d, i) => {
+    for (const event of d.events) {
+      if (eventIds.has(event.id))
+        invalid('第' + (i + 1) + '天的行程安排编号重复');
+      eventIds.add(event.id);
+    }
     const before = old.days[i];
     if (
       d.id !== before.id ||
