@@ -36,8 +36,17 @@ import {
   ReadGuestImage,
   CardImages,
   ChangeCityImages,
+  ChangeVisitImages,
 } from './card.dto';
 import { TripCardsService } from './trip-cards.service';
+const CardImageUpload = FileInterceptor('file', {
+  limits: {
+    ...managementImageUploadOptions.limits,
+    fields: 3,
+    fieldSize: 100,
+  },
+});
+
 @ApiTags('Trip Cards')
 @ApiBearerAuth()
 @Controller('website/trip-cards')
@@ -62,15 +71,7 @@ export class TripCardsController {
   @Post(':id/city-images')
   @HttpCode(200)
   @Permissions('website:itinerary:update')
-  @UseInterceptors(
-    FileInterceptor('file', {
-      limits: {
-        ...managementImageUploadOptions.limits,
-        fields: 3,
-        fieldSize: 100,
-      },
-    }),
-  )
+  @UseInterceptors(CardImageUpload)
   @ApiConsumes('multipart/form-data')
   changeCityImages(
     @Param('id', ParseUUIDPipe) id: string,
@@ -78,7 +79,27 @@ export class TripCardsController {
     @UploadedFile() file: Express.Multer.File | undefined,
     @CurrentUser() u: AuthenticatedUser,
   ) {
-    return this.service.changeCityImages(id, input, file, u);
+    return this.service.changeImages(id, 'city', input.cityId, input, file, u);
+  }
+  @Post(':id/visit-images')
+  @HttpCode(200)
+  @Permissions('website:itinerary:update')
+  @UseInterceptors(CardImageUpload)
+  @ApiConsumes('multipart/form-data')
+  changeVisitImages(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() input: ChangeVisitImages,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @CurrentUser() u: AuthenticatedUser,
+  ) {
+    return this.service.changeImages(
+      id,
+      'visit',
+      input.eventId,
+      input,
+      file,
+      u,
+    );
   }
   @Post('inquiries/:id/select')
   @HttpCode(200)

@@ -594,6 +594,189 @@ async function verifyCityImages(h: IsolationHarness, root: Actor) {
   );
   assert(!JSON.stringify(logs).includes('audit-private-city'));
   assert(!JSON.stringify(logs).includes('media.example.test'));
+
+  // The same attraction on two days has two independently editable photos.
+  const attractionId = randomUUID();
+  const setAttraction = (imageId: string | null, status = 'enabled') =>
+    h.db.query(
+      `UPDATE website_config_versions v SET config=jsonb_set(v.config,'{attractions}',$1::jsonb)
+       FROM website_config_current c WHERE c.business_unit='website' AND c.version=v.version`,
+      [
+        JSON.stringify([
+          {
+            id: attractionId,
+            cityId,
+            nameZh: '测试景点',
+            descriptionZh: '',
+            status,
+            imageId,
+          },
+        ]),
+      ],
+    );
+  await setAttraction(null);
+  const card = await h.call(
+    actor,
+    'POST',
+    base,
+    {
+      requestId: randomUUID(),
+      ownerId: actor.id,
+      customerName: 'visit',
+      title: 'test',
+      pax: 1,
+      startDate: '2099-01-01',
+      days: [1, 2].map(() => ({
+        cities: [{ id: cityId, name: '昆明' }],
+        attractionIds: [attractionId],
+      })),
+    },
+    201,
+  );
+  const visitPath = base + '/' + card.id;
+  const visitEndpoint = visitPath + '/visit-images';
+  type VisitResult = Result & { customVisitIds: string[] };
+  const visitRead = () =>
+    h.call<VisitResult & { draft: CardContent; link: string | null }>(
+      actor,
+      'GET',
+      visitPath,
+    );
+  const visitForm = (v: number, action: string, eventId?: string) => {
+    const body = form(v, action);
+    if (eventId) body.set('eventId', eventId);
+    return body;
+  };
+  const visitChange = (v: number, action: string, eventId?: string) =>
+    h.call<VisitResult>(
+      actor,
+      'POST',
+      visitEndpoint,
+      visitForm(v, action, eventId),
+    );
+  const initial = await visitRead();
+  const content = initial.draft;
+  const [first, second] = content.days.map((day) => day.events[0].id);
+  const free = randomUUID();
+  const meal = randomUUID();
+  content.days[0].events.push(
+    { ...content.days[0].events[0], id: free },
+    { ...content.days[0].events[0], id: meal, kind: 'meal' },
+  );
+  content.guests = draft.guests;
+  content.summary = 'test';
+  content.cities[0].intro = 'test';
+  for (const day of content.days) day.highlight = 'test';
+  const before = await h.call<VisitResult>(actor, 'PUT', visitPath, {
+    draft: content,
+    version: initial.version,
+  });
+  const v = before.version;
+  const putCount = keys.length;
+  await h.call(
+    other,
+    'POST',
+    visitEndpoint,
+    visitForm(v, 'upload', first),
+    404,
+    'NOT_FOUND',
+  );
+  await h.call(
+    actor,
+    'POST',
+    visitEndpoint,
+    visitForm(v + 1, 'upload', first),
+    409,
+    'CONFLICT',
+  );
+  for (const target of [meal, cityId, randomUUID()])
+    await h.call(
+      actor,
+      'POST',
+      visitEndpoint,
+      visitForm(v, 'upload', target),
+      400,
+      'VALIDATION_ERROR',
+    );
+  assert.equal(keys.length, putCount);
+  const direct = await visitChange(v, 'upload', first);
+  const own = direct.images[first];
+  const fileId = new URL(own).pathname.split('/')[3];
+  assert.deepEqual(
+    await h.db.query('SELECT 1 FROM trip_card_images WHERE asset_id=$1', [
+      fileId,
+    ]),
+    [],
+  );
+  assert.deepEqual(direct.customVisitIds, [first]);
+  await setAttraction(photo.imageId);
+  const batch = await visitChange(direct.version, 'sync');
+  assert.equal(batch.updatedCount, 1);
+  assert.deepEqual(batch.images, { [first]: own, [second]: photo.url });
+  assert.equal(
+    (await visitChange(batch.version, 'sync')).version,
+    batch.version,
+  );
+  await setAttraction(next.imageId, 'disabled');
+  assert.equal((await visitChange(batch.version, 'sync')).updatedCount, 0);
+  await setAttraction(next.imageId);
+  const replaced = await visitChange(batch.version, 'sync');
+  assert.deepEqual(replaced.images, { [first]: own, [second]: next.url });
+  await h.call(
+    actor,
+    'POST',
+    visitPath + '/publish',
+    { version: replaced.version },
+    202,
+  );
+  let visitLink: string | null = null;
+  for (let i = 0; i < 50 && !visitLink; i++) {
+    visitLink = (await visitRead()).link;
+    if (!visitLink) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert(visitLink);
+  const reset = await visitChange(replaced.version, 'reset', first);
+  assert.deepEqual(reset.images, { [first]: next.url, [second]: next.url });
+  const view = await h.call<VisitResult>(undefined, 'POST', '/my-trip/verify', {
+    token: new URL(visitLink).hash.slice(1),
+    name: 'test',
+  });
+  assert.deepEqual(view.images, replaced.images);
+  assert(
+    !('customVisitIds' in view) && !JSON.stringify(view).includes(attractionId),
+  );
+  const refs = async (file: string) =>
+    (
+      await h.call<{ referenceCount: number }>(
+        root,
+        'GET',
+        '/system/oss/resources/' + file,
+      )
+    ).referenceCount;
+  assert.equal(await refs(fileId), 1);
+  const uploaded = await visitChange(reset.version, 'upload', free);
+  const freeAsset = new URL(uploaded.images[free]).pathname.split('/')[3];
+  assert.equal(await refs(freeAsset), 1);
+  content.days[0].events = content.days[0].events.filter(
+    (event) => event.id !== free,
+  );
+  const trimmed = await h.call<VisitResult>(actor, 'PUT', visitPath, {
+    draft: content,
+    version: uploaded.version,
+  });
+  assert.deepEqual(trimmed.customVisitIds, []);
+  assert.deepEqual(trimmed.images, reset.images);
+  assert.equal(await refs(freeAsset), 0);
+  const visitLogs = await h.db.query<AuditRow[]>(
+    "SELECT * FROM operation_logs WHERE action='更新行程卡片景点图片'",
+  );
+  assert(
+    visitLogs.some(
+      (row) =>
+        row.result === 'success' && detail(row).version === uploaded.version,
+    ),
+  );
+  assert(!JSON.stringify(visitLogs).includes('media.example.test'));
 }
 
 async function main() {

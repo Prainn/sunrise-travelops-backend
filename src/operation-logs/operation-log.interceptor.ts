@@ -217,6 +217,10 @@ function actionFor(
       },
       updateManual: { category: 'trip-card', label: '编辑手动行程卡片记录' },
       save: { category: 'trip-card', label: '编辑行程卡片' },
+      changeVisitImages: {
+        category: 'trip-card',
+        label: '更新行程卡片景点图片',
+      },
       changeCityImages: {
         category: 'trip-card',
         label: '更新行程卡片城市图片',
@@ -652,6 +656,7 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
           'save',
           'updateManual',
           'changeCityImages',
+          'changeVisitImages',
           'publish',
           'revoke',
           'generate',
@@ -659,9 +664,13 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
       ) {
         const version =
           !error &&
-          ['save', 'updateManual', 'changeCityImages', 'publish'].includes(
-            handler,
-          )
+          [
+            'save',
+            'updateManual',
+            'changeCityImages',
+            'changeVisitImages',
+            'publish',
+          ].includes(handler)
             ? item.version
             : body.version;
         if (typeof version === 'number' && Number.isSafeInteger(version))
