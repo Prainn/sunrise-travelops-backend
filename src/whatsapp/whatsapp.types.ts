@@ -36,6 +36,7 @@ export interface Conversation {
 }
 export interface ConversationListItem extends Conversation {
   unreadCount: number;
+  searchSnippet?: string | null;
   lastMessageText: string | null;
   lastMessageMediaType: 'image' | 'pdf' | null;
   lastMessageAt: Date | null;

@@ -133,7 +133,10 @@ async function main() {
   const originalUrl = endpoint(next.id) + '/body?part=original';
   const search = (keyword: string) =>
     '/mail/threads?keyword=' + encodeURIComponent(keyword);
-  await h.page(mango, search('history'), [thread]);
+  const quotedResult = await h.page(mango, search('history'), [thread]);
+  assert.partialDeepStrictEqual(quotedResult.list[0], {
+    searchSnippet: 'history',
+  });
   await h.page(mango, search('first body'), [thread]);
   assert.equal(
     (await h.call<{ body: string }>(mango, 'GET', originalUrl)).body,
@@ -157,6 +160,12 @@ async function main() {
     'Second body',
   );
   const afterQuote = await get();
+  const hidden = await h.call<{ firstMatch: unknown }>(
+    mango,
+    'GET',
+    '/mail/threads/' + thread + '?keyword=history',
+  );
+  assert.equal(hidden.firstMatch, null);
   await h.page(mango, search('history'), []);
   await h.page(mango, search('first body'), [thread]);
   assert.equal(afterQuote.messages.length, 2);

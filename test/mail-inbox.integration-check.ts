@@ -339,7 +339,9 @@ async function main() {
           canCreateLedger: boolean;
         }
       >(actor, 'GET', path);
-    const original = (await detail()).messages;
+    const initialDetail = await detail();
+    assert.ok(!('firstMatch' in initialDetail));
+    const original = initialDetail.messages;
     assert.equal(original.length, 2);
     const source = original.find((msg) => msg.body === 'Body second')!;
     const firstMessage = original.find((msg) => msg.bodyDeferred)!;
@@ -347,6 +349,33 @@ async function main() {
     assert.equal(firstMessage.body, firstText.slice(0, 160).trimEnd() + '…');
     assert(!JSON.stringify(original).includes('Final stop'));
     assert.equal(JSON.stringify(original).includes('On 5 Nov 2026'), false);
+    const searchDetail = (keyword: string, actor = mgr) =>
+      h.call<{
+        firstMatch?: { sourceMessageId: string; quotePosition?: number } | null;
+        messages: ReturnType<typeof mailDetailMessages>;
+      }>(actor, 'GET', path + '?keyword=' + encodeURIComponent(keyword));
+    const firstHit = { sourceMessageId: firstMessage.id };
+    assert.deepEqual((await searchDetail(' body ')).firstMatch, firstHit);
+    const longHit = await searchDetail('FINAL STOP');
+    assert.deepEqual(longHit.firstMatch, firstHit);
+    assert.deepEqual(longHit.messages, original);
+    assert.deepEqual((await searchDetail('earlier TURN')).firstMatch, {
+      ...firstHit,
+      quotePosition: 1,
+    });
+    assert.deepEqual((await searchDetail('Body second')).firstMatch, {
+      sourceMessageId: source.id,
+    });
+    assert.equal((await searchDetail('Fina_ stop')).firstMatch, null);
+    assert.equal((await searchDetail('  ')).firstMatch, undefined);
+    await h.call(
+      mgr,
+      'GET',
+      path + '?keyword=' + 'a'.repeat(201),
+      undefined,
+      400,
+      'VALIDATION_ERROR',
+    );
     const bodyPath = (id: string, part: string) =>
       path + '/messages/' + id + '/body?part=' + part;
     const readBody = (id: string, part: string) =>
@@ -480,7 +509,15 @@ async function main() {
       search('Earlier outbound message') + '&archiveStatus=archived',
       [archiveTarget.id],
     );
-    await h.page(mgr, search('Final STOP'), [thread.id]);
+    assert.ok(!('searchSnippet' in filtered.list[0]));
+    const tail = await h.page(mgr, search('Final STOP'), [thread.id]);
+    assert.partialDeepStrictEqual(tail.list[0], {
+      searchSnippet: '…' + firstText.slice(-18),
+    });
+    const repeated = await h.page(mgr, search('Long itinerary'), [thread.id]);
+    assert.partialDeepStrictEqual(repeated.list[0], {
+      searchSnippet: '…' + firstText.slice(3, 89) + '…',
+    });
     await h.page(
       mgr,
       search('final stop') + '&mailbox=another@example.test',
@@ -850,8 +887,15 @@ async function main() {
     });
     await h.call(alice, 'PUT', draftPath, draftInput, 409, 'CONFLICT');
     assert.equal((await open()).body, draftInput.body);
-    await h.page(alice, search('Quote ready'), [thread.id]);
+    const ownDraft = await h.page(alice, search('Quote ready'), [thread.id]);
+    assert.partialDeepStrictEqual(ownDraft.list[0], {
+      searchSnippet: draftInput.body.slice(0, 75) + '…',
+    });
     await h.page(mgr, search('Quote ready'), []);
+    assert.deepEqual((await searchDetail('Quote ready', alice)).firstMatch, {
+      sourceMessageId: draft.id,
+    });
+    assert.equal((await searchDetail('Quote ready')).firstMatch, null);
     assert.deepEqual((await open()).replyContent, replyContent);
     const png = await sharp({
       create: { width: 2, height: 2, channels: 3, background: 'red' },

@@ -273,6 +273,15 @@ async function main() {
       assert.equal(list.total, 1);
       assert.equal(list.list[0].name, 'Agent name');
       assert.equal(list.list[0].title, 'Agent name');
+      const byHandle = await h.page(
+        owner,
+        '/whatsapp/conversations?keyword=HISTORICAL_HANDLE',
+        [ids.conversation],
+      );
+      assert.partialDeepStrictEqual(byHandle.list[0], {
+        title: 'Agent name',
+        searchSnippet: '@historical_handle',
+      });
       const detail = await h.call<{
         name: string;
         title: string;
