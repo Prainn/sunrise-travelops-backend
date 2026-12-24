@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { OperationLogsService } from '../src/operation-logs/operation-logs.service';
 import { OperationLogEntity } from '../src/operation-logs/operation-log.entity';
 import assert from 'node:assert/strict';
+import { ConfigService } from '@nestjs/config';
+import sharp from 'sharp';
+import { MediaStorage } from '../src/media/media.storage';
 import { randomUUID } from 'node:crypto';
 import { AuditOperationOutcomes1796256018000 } from '../src/migrations/1796256018000-AuditOperationOutcomes';
 import { CardAI } from '../src/trip-cards/card-ai';
@@ -146,7 +149,10 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
     draft: CardContent;
     version: number;
   }>(actor, 'GET', path);
-  draft.guests = [{ id: randomUUID(), name: 'audit-private-guest' }];
+  draft.guests = [
+    { id: randomUUID(), name: 'Audit Private Guest' },
+    { id: randomUUID(), name: 'Other Traveller' },
+  ];
   draft.cities[0].intro = 'audit-private-intro';
   draft.summary = 'audit-private-summary';
   draft.days[0].highlight = 'audit-private-highlight';
@@ -170,7 +176,12 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
   }
   assert(link, 'Published card must have a guest link');
   const token = new URL(link).hash.slice(1);
-  type GuestView = { session: string; zh: { summary: string }; en: unknown };
+  type GuestView = {
+    session: string;
+    guestName: string;
+    zh: { summary: string };
+    en: unknown;
+  };
   const guest = (
     credentials: { name: string } | { session: string },
     status = 200,
@@ -185,14 +196,83 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
       code,
       false,
     );
-  const visitor = { name: draft.guests[0].name };
+  const visitor = { name: 'audit   private GUEST' };
   const verified = await guest(visitor);
+  assert.equal(verified.guestName, draft.guests[0].name);
+  assert(!JSON.stringify(verified).includes(draft.guests[1].name));
+  const second = await guest({ name: draft.guests[1].name });
+  assert.equal(second.guestName, draft.guests[1].name);
+  assert(!JSON.stringify(second).includes(verified.guestName));
   const session = { session: verified.session };
   const refreshed = await guest(session);
   assert.equal(refreshed.zh.summary, draft.summary);
   assert.deepEqual(refreshed, verified);
   await guest({ session: randomUUID() }, 403, 'AUTH_FORBIDDEN');
-  await h.call(actor, 'POST', path + '/revoke', { version: saved.version });
+  const manual = path + '/manual';
+  const record = await h.call<{
+    version: number;
+    customerName: string;
+    canChangeOwner: boolean;
+    canChangeOperator: boolean;
+  }>(actor, 'GET', manual);
+  assert.equal(record.customerName, 'audit-private-name');
+  assert.equal(record.canChangeOwner, false);
+  assert.equal(record.canChangeOperator, true);
+  const other = await h.actor('website');
+  await h.call(other, 'GET', manual, undefined, 404, 'NOT_FOUND');
+  const basics = {
+    version: record.version,
+    ownerId: actor.id,
+    operatorId: other.id,
+    customerName: 'audit-private-new',
+    title: draft.title,
+    pax: 2,
+    startDate: '2099-01-01',
+  };
+  const updated = await h.call(actor, 'PUT', manual, basics);
+  const internal = await h.call<{
+    status: string;
+    link: string;
+    operatorId: string;
+    pax: number;
+    draft: CardContent;
+  }>(actor, 'GET', path);
+  assert.equal(internal.status, 'published');
+  assert.equal(internal.link, link);
+  assert.equal(internal.operatorId, other.id);
+  assert.equal(internal.pax, 2);
+  assert.deepEqual(internal.draft, draft);
+  await h.call(actor, 'PUT', manual, basics, 409, 'CONFLICT');
+  await h.call(
+    other,
+    'PUT',
+    manual,
+    { ...basics, version: updated.version, ownerId: other.id },
+    403,
+    'AUTH_FORBIDDEN',
+  );
+  const moved = await h.call(actor, 'PUT', manual, {
+    ...basics,
+    operatorId: undefined,
+    version: updated.version,
+    title: 'audit-private-changed',
+    startDate: '2099-01-04',
+  });
+  const after = await h.call<{
+    status: string;
+    link: string;
+    operatorId: string | null;
+    draft: CardContent;
+  }>(actor, 'GET', path);
+  assert.equal(after.status, 'draft');
+  assert.equal(after.link, link);
+  assert.equal(after.operatorId, null);
+  assert.equal(after.draft.days[0].date, '2099-01-04');
+  assert.deepEqual(after.draft.guests, draft.guests);
+  assert.deepEqual(await guest(session), verified);
+  await h.call(other, 'GET', manual, undefined, 404, 'NOT_FOUND');
+  await h.call(actor, 'POST', path + '/revoke', { version: moved.version });
+  await h.call(actor, 'GET', manual, undefined, 409, 'CONFLICT');
   await guest(session, 404, 'NOT_FOUND');
   await guest(visitor, 404, 'NOT_FOUND');
   const result = await h.call<{ list: AuditRow[]; total: number }>(
@@ -200,11 +280,15 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
     'GET',
     '/system/operation-logs?category=trip-card&scope=website',
   );
-  assert.equal(result.total, 5);
+  assert.equal(result.total, 9);
   assert.deepEqual(
     result.list.map((row) => [row.action, row.result]),
     [
       ['撤销行程卡片', 'success'],
+      ['编辑手动行程卡片记录', 'success'],
+      ['编辑手动行程卡片记录', 'denied'],
+      ['编辑手动行程卡片记录', 'failure'],
+      ['编辑手动行程卡片记录', 'success'],
       ['提交发布行程卡片', 'pending'],
       ['提交发布行程卡片', 'failure'],
       ['编辑行程卡片', 'success'],
@@ -213,7 +297,7 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
   );
   assert(result.list.every((row) => detail(row).recordId === id));
   assert(!JSON.stringify(result.list).includes('audit-private'));
-  assert.equal(detail(result.list[1]).version, saved.version);
+  assert.equal(detail(result.list[1]).version, moved.version);
 
   const client = {
     eventId: randomUUID(),
@@ -259,6 +343,257 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
   assert.equal(denied.total, 1);
   assert.equal(denied.list[0].result, 'denied');
   assert.equal(detail(denied.list[0]).recordId, id);
+}
+
+async function verifyCityImages(h: IsolationHarness, root: Actor) {
+  const actor = await h.actor('website');
+  const other = await h.actor('website');
+  const config = h.get(ConfigService);
+  config.set('OSS_MEDIA_ENABLED', 'true');
+  config.set('OSS_MEDIA_ENVIRONMENT', 'dev');
+  config.set('OSS_MEDIA_SOCKET', '/synthetic.sock');
+  config.set('OSS_MEDIA_PUBLIC_ORIGIN', 'https://media.example.test');
+  const keys: string[] = [];
+  h.get(MediaStorage).put = (key) => {
+    keys.push(key);
+    return Promise.resolve({ etag: 'synthetic' });
+  };
+  const image = await sharp({
+    create: { width: 32, height: 32, channels: 3, background: '#0088ff' },
+  })
+    .png()
+    .toBuffer();
+  const base = '/website/trip-cards';
+  const cityId = randomUUID();
+  const setLibrary = (imageId: string | null) =>
+    h.db.query(
+      `UPDATE website_config_versions v SET config=jsonb_set(v.config,'{cities}',$1::jsonb)
+       FROM website_config_current c WHERE c.business_unit='website' AND c.version=v.version`,
+      [
+        JSON.stringify([
+          { id: cityId, nameZh: '昆明', status: 'enabled', imageId },
+        ]),
+      ],
+    );
+  await setLibrary(null);
+  const { id } = await h.call(
+    actor,
+    'POST',
+    base,
+    {
+      requestId: randomUUID(),
+      ownerId: actor.id,
+      customerName: 'test',
+      title: 'test',
+      pax: 1,
+      startDate: '2099-01-01',
+      days: [
+        {
+          cities: [
+            { id: cityId, name: '昆明' },
+            { id: null, name: '同名手填' },
+          ],
+          attractionIds: [],
+        },
+      ],
+    },
+    201,
+  );
+  const path = base + '/' + id;
+  const endpoint = path + '/city-images';
+  type Result = {
+    version: number;
+    images: Record<string, string>;
+    customCityIds: string[];
+    updatedCount: number;
+  };
+  const read = () =>
+    h.call<Result & { draft: CardContent; link: string | null }>(
+      actor,
+      'GET',
+      path,
+    );
+  const form = (version: number, action: string, city?: string) => {
+    const data = new FormData();
+    data.set('version', String(version));
+    data.set('action', action);
+    if (city) data.set('cityId', city);
+    if (action === 'upload')
+      data.set(
+        'file',
+        new Blob([new Uint8Array(image)], { type: 'image/png' }),
+        'audit-private-city.png',
+      );
+    return data;
+  };
+  const { draft, version } = await read();
+  const manual = draft.cities[1].id;
+  await h.call(
+    other,
+    'POST',
+    endpoint,
+    form(version, 'upload', cityId),
+    404,
+    'NOT_FOUND',
+  );
+  await h.call(
+    actor,
+    'POST',
+    endpoint,
+    form(version, 'upload', randomUUID()),
+    400,
+    'VALIDATION_ERROR',
+  );
+  await h.call(
+    actor,
+    'POST',
+    endpoint,
+    form(version + 1, 'upload', cityId),
+    409,
+    'CONFLICT',
+  );
+  assert.equal(keys.length, 0);
+  const change = (v: number, action: string, city?: string) =>
+    h.call<Result>(actor, 'POST', endpoint, form(v, action, city));
+  const custom = await change(version, 'upload', cityId);
+  assert.deepEqual(custom.customCityIds, [cityId]);
+  assert(keys.some((key) => key.endsWith('/thumbnail.webp')));
+  const asset = new URL(custom.images[cityId]).pathname.split('/')[3];
+  assert.deepEqual(
+    await h.db.query('SELECT 1 FROM trip_card_images WHERE asset_id=$1', [
+      asset,
+    ]),
+    [],
+  );
+  const library = new FormData();
+  library.set(
+    'file',
+    new Blob([new Uint8Array(image)], { type: 'image/png' }),
+    'resource.png',
+  );
+  const photo = await h.call<{ imageId: string; url: string }>(
+    root,
+    'POST',
+    base + '/images',
+    library,
+    201,
+  );
+  await setLibrary(photo.imageId);
+  draft.guests = [{ id: randomUUID(), name: 'test' }];
+  draft.summary = '测试';
+  draft.days[0].highlight = '测试';
+  for (const city of draft.cities) city.intro = '测试';
+  const saved = await h.call<Result>(actor, 'PUT', path, {
+    draft,
+    version: custom.version,
+  });
+  assert.deepEqual(saved.customCityIds, [cityId]);
+  const unchanged = await change(saved.version, 'sync');
+  assert.deepEqual(unchanged.images, custom.images);
+  assert.equal(unchanged.updatedCount, 0);
+  assert.equal(unchanged.version, saved.version);
+  await h.call(
+    actor,
+    'POST',
+    path + '/publish',
+    { version: saved.version },
+    202,
+  );
+  let link: string | null = null;
+  for (let i = 0; i < 50 && !link; i++) {
+    link = (await read()).link;
+    if (!link) await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert(link);
+  const restored = await change(saved.version, 'reset', cityId);
+  assert.deepEqual(restored.images, { [cityId]: photo.url });
+  assert.deepEqual(restored.customCityIds, []);
+  const token = new URL(link).hash.slice(1);
+  const guest = await h.call<{ images: Result['images']; session: string }>(
+    undefined,
+    'POST',
+    '/my-trip/verify',
+    {
+      token,
+      name: 'test',
+    },
+  );
+  assert.deepEqual(guest.images, custom.images);
+  assert(!('customCityIds' in guest));
+  const ossPath = '/system/oss/resources/' + asset;
+  const item = await h.call<{ referenceCount: number; version: number }>(
+    root,
+    'GET',
+    ossPath,
+  );
+  assert.equal(item.referenceCount, 1);
+  await h.call(
+    root,
+    'DELETE',
+    ossPath + '?version=' + item.version,
+    undefined,
+    409,
+    'CONFLICT',
+  );
+  const manualPhoto = await change(restored.version, 'upload', manual);
+  const cleared = await change(manualPhoto.version, 'reset', manual);
+  assert(!cleared.images[manual]);
+  const next = await h.call<{ imageId: string; url: string }>(
+    root,
+    'POST',
+    base + '/images',
+    library,
+    201,
+  );
+  await setLibrary(next.imageId);
+  const synced = await change(cleared.version, 'sync');
+  assert.equal(synced.updatedCount, 1);
+  assert.deepEqual(synced.images, { [cityId]: next.url });
+  await setLibrary(null);
+  assert.deepEqual(
+    (await change(synced.version, 'sync')).images,
+    synced.images,
+  );
+  await h.call(
+    actor,
+    'POST',
+    path + '/publish',
+    { version: synced.version },
+    202,
+  );
+  for (let i = 0; i < 50; i++) {
+    const state = await h.call<{ publishedVersion: number; link: string }>(
+      actor,
+      'GET',
+      path,
+    );
+    assert.equal(state.link, link);
+    if (state.publishedVersion === synced.version) break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const refreshed = await h.call<{ images: Result['images'] }>(
+    undefined,
+    'POST',
+    '/my-trip/read',
+    { token, session: guest.session },
+  );
+  assert.deepEqual(refreshed.images, synced.images);
+  assert.equal(
+    (await h.call<{ referenceCount: number }>(root, 'GET', ossPath))
+      .referenceCount,
+    0,
+  );
+  const logs = await h.db.query<AuditRow[]>(
+    "SELECT * FROM operation_logs WHERE action='更新行程卡片城市图片'",
+  );
+  assert(
+    logs.some(
+      (row) =>
+        row.result === 'success' && detail(row).version === synced.version,
+    ),
+  );
+  assert(!JSON.stringify(logs).includes('audit-private-city'));
+  assert(!JSON.stringify(logs).includes('media.example.test'));
 }
 
 async function main() {
@@ -557,6 +892,7 @@ async function main() {
     assert.equal(jobs.length, 0);
     await verifyOtherJobs(h, account, user);
     await verifyTripCardLogs(h, admin);
+    await verifyCityImages(h, root);
     const durableId = randomUUID(),
       happenedAt = new Date('2026-11-01T12:00:00Z');
     await h.db

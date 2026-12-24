@@ -281,11 +281,13 @@ export class LanguageService {
     const where = `FROM website_language_tasks t
       LEFT JOIN users u ON u.id=t.actor_id
       WHERE ($1::text IS NULL OR t.mode=$1)
-      AND ($2::timestamptz IS NULL OR t.created_at >= $2) AND ($3::timestamptz IS NULL OR t.created_at < $3)
-      AND (strpos(lower(u.nickname),lower($4))>0 OR strpos(lower(t.actor_name),lower($4))>0 OR strpos(lower(t.username),lower($4))>0)
-      AND (strpos(lower(t.input),lower($5))>0 OR strpos(lower(t.result),lower($5))>0)`;
+      AND ($2::text IS NULL OR t.status=$2)
+      AND ($3::timestamptz IS NULL OR t.created_at >= $3) AND ($4::timestamptz IS NULL OR t.created_at < $4)
+      AND (strpos(lower(u.nickname),lower($5))>0 OR strpos(lower(t.actor_name),lower($5))>0 OR strpos(lower(t.username),lower($5))>0)
+      AND (strpos(lower(t.input),lower($6))>0 OR strpos(lower(t.result),lower($6))>0)`;
     const values = [
       q.mode ?? null,
+      q.status ?? null,
       q.from ?? null,
       q.to ?? null,
       q.actor?.trim() ?? '',
@@ -299,7 +301,7 @@ export class LanguageService {
       `SELECT t.id,t.created_at AS "createdAt",COALESCE(NULLIF(btrim(u.nickname),''),t.actor_name) AS "actorName",
        t.username,t.mode,t.direction,t.source_language AS "sourceLanguage",t.input,t.result,t.model,t.status,t.usage,t.failure,
          CASE WHEN t.status='failed' THEN t.failure_detail END AS "failureDetail" ${where}
-      ORDER BY t.created_at DESC,t.id DESC LIMIT $6 OFFSET $7`,
+      ORDER BY t.created_at DESC,t.id DESC LIMIT $7 OFFSET $8`,
       [...values, q.pageSize, (q.page - 1) * q.pageSize],
     );
     return { list, total, page: q.page, pageSize: q.pageSize };

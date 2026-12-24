@@ -24,6 +24,11 @@ import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 export class CardVersion {
   @IsInt() @Min(1) version: number;
 }
+export class ChangeCityImages {
+  @Type(() => Number) @IsInt() @Min(1) version: number;
+  @IsIn(['upload', 'sync', 'reset']) action: 'upload' | 'sync' | 'reset';
+  @IsOptional() @IsUUID() cityId?: string;
+}
 export class SelectCard {
   @IsUUID() itineraryId: string;
   @ValidateIf((_: unknown, v: unknown) => v !== null) @IsUUID() previousCardId:
@@ -202,13 +207,24 @@ class ManualDay {
   @IsOptional() @IsUUID() hotelId?: string;
 }
 
-export class ManualCard {
-  @IsUUID() requestId: string;
+class ManualBasics {
   @IsString() @MaxLength(150) @Matches(/\S/u) customerName: string;
   @IsString() @MaxLength(300) @Matches(/\S/u) title: string;
   @IsInt() @Min(1) @Max(500) pax: number;
   @IsUUID() ownerId: string;
   @IsOptional() @IsUUID() operatorId?: string;
+}
+
+export class UpdateManualCard extends ManualBasics {
+  @IsInt() @Min(1) version: number;
+  @ValidateIf((_: unknown, value: unknown) => value !== null)
+  @IsDateString({ strict: true })
+  @Matches(/^[1-9]\d{3}-\d\d-\d\d$/)
+  startDate: string | null;
+}
+
+export class ManualCard extends ManualBasics {
+  @IsUUID() requestId: string;
   @IsDateString({ strict: true })
   @Matches(/^[1-9]\d{3}-\d\d-\d\d$/)
   startDate: string;

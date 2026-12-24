@@ -1,5 +1,5 @@
 import { CardAI } from './card-ai';
-import { fromManual } from './manual-card';
+import { fromManual, shiftManualDates } from './manual-card';
 import type { ManualCard } from './card.dto';
 import type { WebsiteConfig } from '../website/website.types';
 import type { MediaConfig } from '../media/media.config';
@@ -353,6 +353,23 @@ describe('card retranslation', () => {
 });
 
 describe('manual trip cards', () => {
+  it('moves only dated service days and keeps gaps, guest assignments and events', () => {
+    const [first] = contents().days;
+    const days = [
+      first,
+      { ...first, date: null },
+      { ...first, date: '2027-01-04' },
+    ];
+    const before = structuredClone(days);
+    shiftManualDates(days, '2028-02-28');
+    expect(days.map((d) => d.date)).toEqual(['2028-02-28', null, '2028-03-02']);
+    shiftManualDates(days, '2027-01-01');
+    expect(days).toEqual(before);
+    expect(() => shiftManualDates(days, '9999-12-31')).toThrow('结束日期');
+    expect(() =>
+      shiftManualDates([{ ...first, date: null }], '2027-01-01'),
+    ).toThrow('服务日期');
+  });
   const input: ManualCard = {
     requestId: 'request',
     title: '云南之旅',

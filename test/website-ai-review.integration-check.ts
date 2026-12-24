@@ -485,12 +485,16 @@ async function main() {
     );
     assert.equal(old.prompt, s.prompt);
     assert.equal(old.model, s.model);
+    const [{ username: ownerUsername }] = await h.db.query<
+      { username: string }[]
+    >('SELECT username FROM users WHERE id=$1', [owner.id]);
     assert.equal(
       (
         await h.call<{ total: number }>(
           manager,
           'GET',
-          '/website/ai-reviews?status=completed&ownerId=' + owner.id,
+          '/website/ai-reviews?status=completed&actor=' +
+            encodeURIComponent(ownerUsername),
         )
       ).total,
       1,
@@ -575,15 +579,20 @@ async function main() {
     await h.db.query("UPDATE users SET nickname='新计调' WHERE id=$1", [
       owner.id,
     ]);
+    const [{ username: otherUsername }] = await h.db.query<
+      { username: string }[]
+    >('SELECT username FROM users WHERE id=$1', [other.id]);
     type Names = { id: string; actorName: string; ownerName: string };
-    const current = await h.call<{ list: Names[] }>(
-      manager,
-      'GET',
-      '/website/ai-reviews?ownerId=' + owner.id,
-    );
-    const row = current.list.find((item) => item.id === r.id);
-    assert.equal(row?.ownerName, '新计调');
-    assert.equal(row.actorName, '新发起人');
+    for (const actor of ['新发起人', '原发起人', otherUsername]) {
+      const current = await h.call<{ list: Names[] }>(
+        manager,
+        'GET',
+        '/website/ai-reviews?actor=' + encodeURIComponent(actor),
+      );
+      const row = current.list.find((item) => item.id === r.id);
+      assert.equal(row?.ownerName, '新计调');
+      assert.equal(row?.actorName, '新发起人');
+    }
     await h.db.query('UPDATE users SET deleted_at=now() WHERE id=$1', [
       other.id,
     ]);

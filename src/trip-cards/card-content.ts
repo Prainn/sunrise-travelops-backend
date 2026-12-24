@@ -10,6 +10,8 @@ export type Images = Record<string, string>;
 export interface Draft {
   content: CardContent;
   images: Images;
+  // Only card-specific uploads are tracked here. Resource images stay in trip_card_images.
+  cityUploads?: Record<string, string>;
 }
 export interface Publication extends Draft {
   english: CardContent;
@@ -227,6 +229,38 @@ export async function withCardPhotos(
   for (const [id, asset] of Object.entries(assets))
     if (urls[asset]) images[id] = urls[asset];
   return { content, images };
+}
+
+export async function refreshCityPhotos(
+  m: EntityManager,
+  media: MediaConfig,
+  draft: Draft,
+  config: WebsiteConfig,
+  resetId?: string,
+) {
+  const targets = draft.content.cities.filter(({ id }) =>
+    resetId ? id === resetId : !draft.cityUploads?.[id],
+  );
+  const resources = new Map(
+    config.cities
+      .filter((city) => city.status === 'enabled')
+      .map((city) => [city.id, city.imageId]),
+  );
+  const ids = targets.flatMap(({ id }) => resources.get(id) || []);
+  const urls = await photoUrls(m, media, ids);
+  let count = 0;
+  for (const { id } of targets) {
+    const asset = resources.get(id);
+    const url = asset && urls[asset];
+    if (resetId) {
+      if (asset && !url) invalid('资源库图片暂不可用，请稍后重试');
+      delete draft.cityUploads?.[id];
+      if (!url) delete draft.images[id];
+    } else if (!url || url === draft.images[id]) continue;
+    if (url) draft.images[id] = url;
+    count++;
+  }
+  return count;
 }
 
 export function validateStructure(next: CardContent, old: CardContent) {
