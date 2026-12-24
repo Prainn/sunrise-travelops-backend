@@ -131,6 +131,10 @@ async function main() {
     [next.id],
   );
   const originalUrl = endpoint(next.id) + '/body?part=original';
+  const search = (keyword: string) =>
+    '/mail/threads?keyword=' + encodeURIComponent(keyword);
+  await h.page(mango, search('history'), [thread]);
+  await h.page(mango, search('first body'), [thread]);
   assert.equal(
     (await h.call<{ body: string }>(mango, 'GET', originalUrl)).body,
     'Second body with history',
@@ -153,6 +157,8 @@ async function main() {
     'Second body',
   );
   const afterQuote = await get();
+  await h.page(mango, search('history'), []);
+  await h.page(mango, search('first body'), [thread]);
   assert.equal(afterQuote.messages.length, 2);
   assert(afterQuote.messages.every((m) => m.quotedHistory.length === 0));
   await h.call(
@@ -187,6 +193,8 @@ async function main() {
     'NOT_FOUND',
   );
   const remain = await get();
+  await h.page(mango, search('first body'), []);
+  await h.page(mango, search('second body'), [thread]);
   assert.deepEqual(
     remain.messages.map((m) => [m.id, m.quotedHistory.length]),
     [[next.id, 0]],
