@@ -14,6 +14,7 @@ export type MailState =
   | 'failed'
   | 'sent';
 export interface MailThread {
+  searchSnippet?: string | null;
   id: string;
   mailbox: string;
   subject: string;

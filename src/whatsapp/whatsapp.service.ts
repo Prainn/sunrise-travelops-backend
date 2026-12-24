@@ -1,3 +1,4 @@
+import { inboxSearchSql } from '../website/inbox-search';
 import {
   lockedVehicle,
   requireGallery,
@@ -113,8 +114,7 @@ function unreadCountSql(conversationId: 'c.id' | '$1') {
 }
 
 // Match the latest text on each bubble, including edits of imported messages.
-function messageMatchSql(pattern: string) {
-  return `EXISTS (
+const searchableMessages = `
     WITH edits AS (
       SELECT DISTINCT ON (coalesce(original.id,e.id)) coalesce(original.id,e.id) AS id,
         CASE WHEN jsonb_typeof(e.attachment#>'{edit,message,text,body}')='string'
@@ -130,14 +130,12 @@ function messageMatchSql(pattern: string) {
       WHERE e.conversation_id=c.id AND (e.kind='edit' OR e.attachment->>'type'='edit')
       ORDER BY coalesce(original.id,e.id),e.occurred_at DESC,e.seq DESC
     )
-    SELECT 1 FROM whatsapp_messages m LEFT JOIN edits ON edits.id=m.id
-    WHERE m.conversation_id=c.id AND (
+    SELECT m.occurred_at,m.seq AS sort_id,0 AS part,
       CASE WHEN edits.id IS NOT NULL THEN edits.body
            WHEN m.kind NOT IN ('reaction','edit') AND m.attachment->>'type' IS DISTINCT FROM 'edit'
-           THEN ${messageTextSql('m')} END
-    ) ILIKE ${pattern}
-  )`;
-}
+           THEN ${messageTextSql('m')} END AS body
+    FROM whatsapp_messages m LEFT JOIN edits ON edits.id=m.id
+    WHERE m.conversation_id=c.id`;
 
 @Injectable()
 export class WhatsappService {
@@ -447,15 +445,26 @@ export class WhatsappService {
     if (query.ownerId) where.push(`c.owner_id=$${params.push(query.ownerId)}`);
     if (query.accountId)
       where.push(`c.account_id=$${params.push(query.accountId)}`);
+    let snippet = '';
     if (query.keyword?.trim()) {
-      const p =
-        '$' +
-        params.push(`%${query.keyword.trim().replace(/[\\%_]/g, '\\$&')}%`);
-      where.push(
-        `(coalesce(p.manual_name,p.name) ILIKE ${p} OR ('@'||p.username) ILIKE ${p}
-          OR p.phone ILIKE ${p} OR p.bsuid ILIKE ${p} OR u.nickname ILIKE ${p}
-          OR ${messageMatchSql(p)})`,
+      const handle = "('@'||p.username)";
+      const search = inboxSearchSql(
+        params,
+        query.keyword.trim(),
+        [
+          'coalesce(p.manual_name,p.name)',
+          handle,
+          'p.phone',
+          'p.bsuid',
+          'u.nickname',
+        ],
+        searchableMessages,
       );
+      where.push(search.filter);
+      // A manual contact name hides the username in the normal list title.
+      snippet = `,coalesce(${search.snippet},
+        CASE WHEN nullif(p.manual_name,'') IS NOT NULL AND ${search.contains(handle)}
+          THEN ${handle} END) AS "searchSnippet"`;
     }
     const unread = unreadCountSql('c.id');
     if (query.unread)
@@ -467,7 +476,7 @@ export class WhatsappService {
     );
     const list = await this.db.query<ConversationListItem[]>(
       `SELECT ${CONVERSATION_COLUMNS},${unread} AS "unreadCount",
-      lm.text AS "lastMessageText",lm.media_type AS "lastMessageMediaType",lm.occurred_at AS "lastMessageAt"
+      lm.text AS "lastMessageText",lm.media_type AS "lastMessageMediaType",lm.occurred_at AS "lastMessageAt"${snippet}
       ${CONVERSATION_FROM}
       LEFT JOIN LATERAL (
         SELECT occurred_at,

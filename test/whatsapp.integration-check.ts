@@ -1565,7 +1565,12 @@ async function main() {
       );
       const search = (keyword: string) =>
         '/whatsapp/conversations?keyword=' + encodeURIComponent(keyword);
-      await h.page(manager, search('EDITED across'), [current.id]);
+      const edited = await h.page(manager, search('EDITED across'), [
+        current.id,
+      ]);
+      assert.partialDeepStrictEqual(edited.list[0], {
+        searchSnippet: 'edited across pages',
+      });
       await h.page(manager, search('Superseded itinerary'), []);
       await h.page(manager, search('wamid.page-original'), []);
       await h.page(manager, search('unrelated'), [current.id], 1);
@@ -1584,11 +1589,28 @@ async function main() {
       );
       await insert('reply', { text: '选择接机', payload: 'opaque-key' });
       const history = search('丽江 50%_off');
-      await h.page(manager, history, [current.id]);
+      const found = await h.page(manager, history, [current.id]);
+      assert.partialDeepStrictEqual(found.list[0], {
+        searchSnippet: '丽江 50%_Off',
+      });
+      assert.partialDeepStrictEqual(found.list[0], {
+        lastMessageText: '选择接机',
+      });
       await h.page(manager, history + '&state=archived', []);
       await h.page(manager, search('50%Off'), []);
-      await h.page(manager, search('选择接机'), [current.id]);
+      const reply = await h.page(manager, search('选择接机'), [current.id]);
+      assert.partialDeepStrictEqual(reply.list[0], {
+        searchSnippet: '选择接机',
+      });
       await h.page(manager, search('opaque-key'), []);
+      await insert('text', null, null, 'Hello, if this works for you');
+      await insert('text', null, null, 'HELLO, IF you prefer');
+      const greetings = await h.page(manager, search(' hello, if '), [
+        current.id,
+      ]);
+      assert.partialDeepStrictEqual(greetings.list[0], {
+        searchSnippet: 'HELLO, IF you prefer',
+      });
       await h.page(manager, search('synthetic inquiry') + '&state=archived', [
         c.id,
       ]);

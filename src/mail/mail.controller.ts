@@ -37,6 +37,7 @@ import {
   BlockSenderDto,
   MailBlacklistQuery,
   MailCustomerNotesDto,
+  MailDetailQuery,
   MailListQuery,
   MailBodyQuery,
   MailVersionDto,
@@ -46,7 +47,7 @@ import {
   UpdateMailRuntimeDto,
   ReadMailDto,
 } from './mail.dto';
-import { mailDetailMessages } from './mail-detail';
+import { firstMailMatch, mailDetailMessages } from './mail-detail';
 import { MailService } from './mail.service';
 import { MailReplies } from './mail.replies';
 import { MailRuntime } from './mail-runtime.service';
@@ -111,6 +112,7 @@ export class MailController {
     return this.mail.blockSender(id, source, body, user);
   }
   @Get('threads')
+  @Header('Cache-Control', 'private, no-store')
   @Permissions('mail:thread:list')
   list(@Query() query: MailListQuery, @CurrentUser() user: AuthenticatedUser) {
     return this.mail.list(query, user);
@@ -138,10 +140,15 @@ export class MailController {
   @Permissions('mail:thread:list')
   async detail(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: MailDetailQuery,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     const detail = await this.mail.detail(id, user);
-    return { ...detail, messages: mailDetailMessages(detail.messages) };
+    return {
+      ...detail,
+      firstMatch: firstMailMatch(detail.messages, query.keyword),
+      messages: mailDetailMessages(detail.messages),
+    };
   }
   @Get('threads/:id/messages/:source/body')
   @Header('Cache-Control', 'private, no-store')

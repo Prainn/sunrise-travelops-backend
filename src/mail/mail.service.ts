@@ -1,3 +1,4 @@
+import { inboxSearchSql } from '../website/inbox-search';
 import { blockThread, lockSender } from './mail-blacklist';
 import { signatureCard } from './mail-signature';
 import {
@@ -186,24 +187,30 @@ export class MailService {
     if (query.view === 'mine')
       filters.push('t.owner_id=$' + params.push(user.id));
     if (query.view === 'unassigned') filters.push('t.owner_id IS NULL');
+    let snippet = '';
     if (query.keyword?.trim()) {
-      const p =
-        '$' +
-        params.push(
-          '%' + query.keyword.trim().replace(/[\\%_]/g, '\\$&') + '%',
-        );
-      // The raw body can still contain quotes removed from the reading view.
       const actor = '$' + params.push(user.id);
-      filters.push(
-        `(t.subject ILIKE ${p} OR coalesce(t.manual_customer_name,t.customer_name) ILIKE ${p}
-          OR t.customer_email ILIKE ${p} OR u.nickname ILIKE ${p}
-          OR EXISTS (
-            SELECT 1 FROM mail_messages m WHERE m.thread_id=t.id AND ${visibleMessageSql(actor)}
-              AND (${currentBody} ILIKE ${p} OR (m.state IN ('received','sent') AND EXISTS (
-                SELECT 1 FROM mail_visible_quotes q WHERE q.message_id=m.id AND q.body ILIKE ${p}
-              )))
-          ))`,
+      // Never use the unsplit raw body to preview a hidden quote.
+      const search = inboxSearchSql(
+        params,
+        query.keyword.trim(),
+        [
+          't.subject',
+          'coalesce(t.manual_customer_name,t.customer_name)',
+          't.customer_email',
+          'u.nickname',
+        ],
+        `SELECT m.occurred_at,m.id AS sort_id,content.part,content.body
+          FROM mail_messages m CROSS JOIN LATERAL (
+            SELECT 0 AS part,${currentBody} AS body
+            UNION ALL
+            SELECT q.position::bigint+1,q.body FROM mail_visible_quotes q
+            WHERE q.message_id=m.id AND m.state IN ('received','sent')
+          ) content
+          WHERE m.thread_id=t.id AND ${visibleMessageSql(actor)}`,
       );
+      filters.push(search.filter);
+      snippet = `,${search.snippet} AS "searchSnippet"`;
     }
     const where = threadFrom + ' WHERE ' + filters.join(' AND ');
     const [{ total }] = await this.db.query<{ total: number }[]>(
@@ -211,7 +218,7 @@ export class MailService {
       params,
     );
     const list = await this.db.query<MailThread[]>(
-      `SELECT ${columns} ${where} ORDER BY t.last_at DESC,t.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      `SELECT ${columns}${snippet} ${where} ORDER BY t.last_at DESC,t.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, query.pageSize, (query.page - 1) * query.pageSize],
     );
     return { list, total, page: query.page, pageSize: query.pageSize };
