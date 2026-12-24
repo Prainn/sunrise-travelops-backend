@@ -286,6 +286,13 @@ export class WebsiteConfigVersionDto {
 }
 export class WebsiteConfigRecordDto extends WebsiteConfigVersionDto {
   @IsObject() record: Record<string, unknown>;
+  @ApiPropertyOptional({
+    description:
+      '独立站城市、酒店、景点或标准段的完整补充资料，含同一 id。省略保留。',
+  })
+  @ValidateIf((_: unknown, v: unknown) => v !== undefined)
+  @IsObject()
+  profile?: Record<string, unknown>;
 }
 export class WebsiteItemDto implements WebsiteItem {
   @IsUUID() id: string;
@@ -706,6 +713,7 @@ export class WebsiteAttractionDto
   resourceId: string | null;
   @IsIn(['attraction', 'component']) kind: 'attraction' | 'component';
   @IsBoolean() chargeable: boolean;
+  @ValidateIf((_: unknown, v: unknown) => v !== undefined)
   @IsString()
   @Matches(/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/)
   price: string;

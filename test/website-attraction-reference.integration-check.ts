@@ -68,18 +68,37 @@ async function main() {
       nameEn: 'Skeleton',
       days: [{ cityId: city.id, patternId: pattern.id }],
     };
-    const config = await h.call<WebsiteConfig>(
+    const initial = await h.call<WebsiteConfig>(
       editor,
       'PUT',
       '/website/config',
       {
         ...base,
         cities: [origin, city, otherStop],
-        attractions: [attraction],
+        attractions: [{ ...attraction, chargeable: false, price: '0.00' }],
         patterns: [pattern],
         skeletons: [skeleton],
       },
     );
+    const ticketId = randomUUID();
+    const updatePrice = (version: number, amount: string) =>
+      h.call<{ version: number }>(
+        editor,
+        'PUT',
+        `/website/config/attractions/${attraction.id}`,
+        {
+          version,
+          record: { ...attraction, price: undefined },
+          profile: {
+            id: attraction.id,
+            referenceTicketId: ticketId,
+            tickets: [
+              { id: ticketId, name: '参考价', pricing: 'fixed', amount },
+            ],
+          },
+        },
+      );
+    const config = await updatePrice(initial.version, attraction.price);
     const [country] = await h.db.query<Array<{ id: string }>>(
       "SELECT i.id FROM system_business_dictionary_items i JOIN system_business_dictionary_types t ON t.id=i.type_id WHERE t.code='country-region' AND i.status='enabled' LIMIT 1",
     );
@@ -192,12 +211,7 @@ async function main() {
         'VALIDATION_ERROR',
       );
     }
-    await h.call(
-      editor,
-      'PUT',
-      `/website/config/attractions/${attraction.id}`,
-      { version: config.version, record: { ...attraction, price: '99.99' } },
-    );
+    await updatePrice(config.version, '99.99');
     const detail = await h.call<WebsiteItineraryResponse>(
       owner,
       'GET',

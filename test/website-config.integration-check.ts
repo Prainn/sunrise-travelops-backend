@@ -191,6 +191,7 @@ async function main() {
       'patterns',
       'skeletons',
     ];
+    const ticketId = randomUUID();
     for (const group of order) {
       const saved = await h.call<{
         version: number;
@@ -200,7 +201,25 @@ async function main() {
         editor,
         'POST',
         `/website/config/${group}`,
-        { version, record: records[group] },
+        {
+          version,
+          record: records[group],
+          profile:
+            group === 'attractions'
+              ? {
+                  id: attraction.id,
+                  referenceTicketId: ticketId,
+                  tickets: [
+                    {
+                      id: ticketId,
+                      name: '参考价',
+                      pricing: 'fixed',
+                      amount: '0.00',
+                    },
+                  ],
+                }
+              : undefined,
+        },
         201,
       );
       assert(saved.version > version);
@@ -226,6 +245,7 @@ async function main() {
         id: randomUUID(),
         mode: 'private_vehicle',
         nameZh: '专车路线',
+        vehicleOptions: [{ vehicleType: '7_seat', durationMinutes: 60 }],
       },
       { ...route, id: randomUUID(), toCityId: cities[2].id },
       { ...route, id: randomUUID(), fromCityId: cities[2].id },
