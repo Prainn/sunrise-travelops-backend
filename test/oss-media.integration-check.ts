@@ -99,6 +99,11 @@ async function main() {
   await pdfMigration.down(runner);
   await new IndependentWebsiteVehicles1796256055000().down(runner);
   await new WebsiteVehiclePhotos1796256054000().down(runner);
+  // The isolated legacy fixture predates trip cards. Restore the FK before testing media access.
+  assert.deepEqual(await runner.query('SELECT 1 FROM trip_card_images'), []);
+  await runner.query(
+    'ALTER TABLE trip_card_images DROP CONSTRAINT trip_card_images_asset_id_fkey',
+  );
   await new AddOssMedia1796256004000().down(runner);
   await runner.release();
   await h.db.query('DELETE FROM migrations WHERE name=ANY($1::text[])', [
@@ -136,6 +141,9 @@ async function main() {
     [ordinaryId],
   );
   assert.equal((await h.db.runMigrations()).length, 6);
+  await h.db.query(
+    'ALTER TABLE trip_card_images ADD FOREIGN KEY (asset_id) REFERENCES oss_resources(id)',
+  );
   assert.equal((await h.db.runMigrations()).length, 0);
   const cid = (
     await h.call<Page<Conversation>>(actor, 'GET', '/whatsapp/conversations')

@@ -568,13 +568,20 @@ export class ReviewService implements OnModuleDestroy {
       terms.push(expression + '$' + params.push(value));
     if (q.keyword) add('r.inquiry_code ILIKE ', '%' + q.keyword + '%');
     if (q.itineraryId) add('r.itinerary_id=', q.itineraryId);
-    if (q.ownerId) add('r.owner_id=', q.ownerId);
+    const actor = q.actor?.trim();
+    if (actor) {
+      const ref = '$' + params.push(actor);
+      terms.push(
+        `(strpos(lower(au.nickname),lower(${ref}))>0 OR strpos(lower(r.actor_name),lower(${ref}))>0 OR strpos(lower(au.username),lower(${ref}))>0)`,
+      );
+    }
     if (q.status) add('r.status=', q.status);
     if (q.from) add('r.created_at>=', q.from);
     if (q.to) add('r.created_at<', q.to);
     return this.page(
       q,
-      ' FROM website_ai_reviews r WHERE ' + terms.join(' AND '),
+      ' FROM website_ai_reviews r LEFT JOIN users au ON au.id=r.actor_id WHERE ' +
+        terms.join(' AND '),
       params,
     );
   }

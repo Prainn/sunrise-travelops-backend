@@ -362,6 +362,10 @@ async function main() {
   assert(!JSON.stringify(rows).includes('isolated-fixture'));
   for (const [filter, n] of [
     ['mode=translate&keyword=你好', 2],
+    ['status=completed', 5],
+    ['status=failed', 1],
+    ['status=running', 0],
+    ['mode=polish&status=failed', 1],
     ['keyword=3 guests', 0],
     ['actor=missing', 0],
     ['from=2099-01-01', 0],

@@ -33,7 +33,13 @@ export interface MediaResource extends MediaCatalogRow {
   version: number;
 }
 
-const ACTIVE_GALLERY_PHOTOS = `SELECT asset_id FROM trip_card_images UNION ALL SELECT photo.asset_id FROM website_vehicle_photos photo
+const ACTIVE_GALLERY_PHOTOS = `SELECT asset_id FROM trip_card_images
+  UNION ALL SELECT upload.asset_id::uuid FROM trip_cards c
+  CROSS JOIN LATERAL (
+    SELECT value AS asset_id FROM jsonb_each_text(c.draft->'cityUploads')
+    UNION SELECT value FROM jsonb_each_text(c.publication->'cityUploads')
+  ) upload
+  UNION ALL SELECT photo.asset_id FROM website_vehicle_photos photo
   JOIN website_vehicles vehicle ON vehicle.id=photo.vehicle_id
   WHERE photo.position IS NOT NULL AND vehicle.deleted_at IS NULL`;
 
@@ -191,8 +197,11 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
               coalesce(p."references",(SELECT count(*)::int FROM whatsapp_messages m
                 WHERE m.attachment->>'mediaAssetId'=p.id::text OR m.id=p.message_id
                OR (m.kind='carousel' AND (m.attachment->'vehicleAssetIds') ? p.id::text))+
-               (SELECT count(*)::int FROM (${ACTIVE_GALLERY_PHOTOS}) v WHERE v.asset_id=p.id)) AS "references"
-       FROM paged p ORDER BY p.created_at DESC,p.id DESC`,
+               coalesce(gallery.n,0)) AS "references"
+       FROM paged p LEFT JOIN (
+         SELECT asset_id,count(*)::int AS n FROM (${ACTIVE_GALLERY_PHOTOS}) v
+         WHERE asset_id IN (SELECT id FROM paged) GROUP BY asset_id
+       ) gallery ON gallery.asset_id=p.id ORDER BY p.created_at DESC,p.id DESC`,
       [...args, query.pageSize, (query.page - 1) * query.pageSize],
     );
     return {
@@ -316,7 +325,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
         chatFail('CONFLICT', '资源已更新，请刷新', 409);
       if (r.state === 'processing') chatFail('CONFLICT', '资源正在处理', 409);
       if (await this.references(r, m))
-        chatFail('CONFLICT', '资源已被消息或车型引用，不能删除', 409);
+        chatFail('CONFLICT', '图片已被消息、车型或行程卡片引用，不能删除', 409);
       await m.query(
         "UPDATE oss_resources SET state='deleting',updated_at=now() WHERE id=$1",
         [id],

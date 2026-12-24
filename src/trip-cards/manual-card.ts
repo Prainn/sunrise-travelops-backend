@@ -20,6 +20,20 @@ export function cardCoordinators(m: EntityManager) {
       AND r.code='COORDINATOR' AND r.is_enabled=true ORDER BY name,id`);
 }
 
+// Preserve gaps between service dates, including days without a date.
+export function shiftManualDates(days: CardDay[], start: string | null) {
+  const first = days[0].date;
+  if (first === start) return;
+  if (!first || !start) invalid('请在编辑卡片中补齐或清空服务日期');
+  const offset = (Date.parse(start) - Date.parse(first)) / 86_400_000;
+  for (const day of days) {
+    if (!day.date) continue;
+    const date = addDays(day.date, offset);
+    if (date.startsWith('+')) invalid('行程结束日期超出范围');
+    day.date = date;
+  }
+}
+
 export async function fromManual(
   m: EntityManager,
   media: MediaConfig,

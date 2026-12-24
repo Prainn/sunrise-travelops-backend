@@ -15,13 +15,15 @@ import { MediaConfig } from '../media/media.config';
 import { MediaService } from '../media/media.service';
 import { cardExportImage } from './card-export-image';
 import { CardAI, CardAiError } from './card-ai';
-import { cardCoordinators, fromManual } from './manual-card';
+import { cardCoordinators, fromManual, shiftManualDates } from './manual-card';
 import { CardReminders, schedule } from './card-reminders';
 import {
   ManualCard,
+  UpdateManualCard,
   SelectCard,
   SaveCard,
   CardList,
+  ChangeCityImages,
   GenerateCard,
   VerifyGuest,
   ReadGuest,
@@ -34,6 +36,7 @@ import {
   issues,
   invalid,
   photoUrls,
+  refreshCityPhotos,
   normalized,
   personal,
   validateStructure,
@@ -53,6 +56,14 @@ c.version,c.published_version AS "publishedVersion",c.published_at AS "published
 (${running}) AS publishing,CASE WHEN c.job_id IS NOT NULL AND NOT (${running}) THEN '发布超时，请重试' ELSE c.failure END AS failure,
 ARRAY(SELECT city->>'name' FROM jsonb_array_elements(c.draft->'content'->'cities') city) AS route`;
 interface Row {
+  inquiryId: string | null;
+  cardCode: string;
+  customerName: string;
+  pax: number | null;
+  ownerId: string;
+  owner: string | null;
+  operatorId: string | null;
+  operator: string | null;
   id: string;
   version: number;
   draft: Draft;
@@ -83,6 +94,20 @@ function check(row: Row, version: number) {
       code: 'CONFLICT',
       message: '卡片已更新或已撤销，请刷新',
     });
+}
+function manualAccess(row: Row, u: AuthenticatedUser) {
+  if (row.inquiryId !== null) invalid('询盘卡片不能修改手动建卡资料');
+  if (row.publishing || row.status === 'expired' || row.status === 'revoked')
+    throw new BusinessException({
+      status: 409,
+      code: 'CONFLICT',
+      message: '卡片正在发布、已到期或已撤销，请刷新列表',
+    });
+  const unrestricted = scope(u) === null;
+  return {
+    canChangeOwner: unrestricted,
+    canChangeOperator: unrestricted || u.id === row.ownerId,
+  };
 }
 @Injectable()
 export class TripCardsService {
@@ -310,6 +335,7 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
       ...meta,
       draft: draft.content,
       images: draft.images,
+      customCityIds: Object.keys(draft.cityUploads ?? {}),
       issues: issues(draft.content),
       link,
       qr: link ? await toDataURL(link, { width: 512 }) : null,
@@ -321,6 +347,154 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
       this.config.getOrThrow<string>('FEISHU_WEB_BASE_URL'),
     ).href;
   }
+  async manualRecord(id: string, u: AuthenticatedUser) {
+    const row = await this.row(id, u);
+    const access = manualAccess(row, u);
+    const coordinators = access.canChangeOperator
+      ? await cardCoordinators(this.db.manager)
+      : [];
+    return {
+      ...access,
+      coordinators,
+      cardCode: row.cardCode,
+      version: row.version,
+      customerName: row.customerName,
+      title: row.draft.content.title,
+      startDate: row.startDate,
+      duration: row.draft.content.days.length,
+      pax: row.pax,
+      ownerId: row.ownerId,
+      owner: row.owner,
+      operatorId: row.operatorId,
+      operator: row.operator,
+    };
+  }
+  async updateManual(
+    id: string,
+    input: UpdateManualCard,
+    u: AuthenticatedUser,
+  ) {
+    return this.db.transaction(async (m) => {
+      const row = await this.row(id, u, m, true);
+      check(row, input.version);
+      const access = manualAccess(row, u);
+      const ownerChanged = input.ownerId !== row.ownerId;
+      const operatorChanged = (input.operatorId ?? null) !== row.operatorId;
+      if (
+        (ownerChanged && !access.canChangeOwner) ||
+        (operatorChanged && !access.canChangeOperator)
+      )
+        throw new BusinessException({
+          status: 403,
+          code: 'AUTH_FORBIDDEN',
+          message: '无权调整该卡片的计调归属',
+        });
+      if (ownerChanged || operatorChanged) {
+        const active = await cardCoordinators(m);
+        for (const target of [
+          ownerChanged && input.ownerId,
+          operatorChanged && input.operatorId,
+        ]) {
+          if (target && !active.some((c) => c.id === target))
+            invalid('请选用有效的独立站计调');
+        }
+      }
+      const content = row.draft.content;
+      const dateChanged = input.startDate !== row.startDate;
+      const changed = dateChanged || content.title !== input.title.trim();
+      content.title = input.title.trim();
+      shiftManualDates(content.days, input.startDate);
+      // Internal edits advance the lock without making unchanged guest content a draft.
+      await m.query(
+        `UPDATE trip_cards SET manual_customer=$2,manual_pax=$3,manual_owner=$4,manual_operator=$5,
+          draft=$6,start_date=$7,end_date=$8,edited_by=$9,version=version+1,
+          published_version=CASE WHEN NOT $10 AND version=published_version THEN version+1 ELSE published_version END,
+          job_id=NULL,failure=CASE WHEN $10 THEN NULL ELSE failure END WHERE id=$1`,
+        [
+          id,
+          input.customerName.trim(),
+          input.pax,
+          input.ownerId,
+          input.operatorId ?? null,
+          JSON.stringify(row.draft),
+          input.startDate,
+          content.days.at(-1)?.date,
+          u.id,
+          changed,
+        ],
+      );
+      if (dateChanged) await schedule(m, id, input.startDate);
+      return { id, version: row.version + 1 };
+    });
+  }
+  async changeCityImages(
+    id: string,
+    input: ChangeCityImages,
+    file: Express.Multer.File | undefined,
+    u: AuthenticatedUser,
+  ) {
+    const { action, cityId, version } = input;
+    const validate = (row: Row) => {
+      check(row, version);
+      if (row.publishing || row.status === 'expired')
+        throw new BusinessException({
+          status: 409,
+          code: 'CONFLICT',
+          message: '卡片正在发布或已到期',
+        });
+      if (
+        action === 'sync'
+          ? cityId !== undefined
+          : !row.draft.content.cities.some((c) => c.id === cityId)
+      )
+        invalid('请核对卡片城市');
+      if (action === 'reset' && !row.draft.cityUploads?.[cityId!])
+        invalid('该城市没有单独上传的图片');
+    };
+    if ((action === 'upload') !== Boolean(file)) invalid('请核对上传文件');
+    // Check access before writing to OSS, then recheck under lock after upload.
+    if (file) {
+      validate(await this.row(id, u));
+      if (!this.media.publicOrigin) invalid('请先配置图片访问地址');
+    }
+    const upload = file
+      ? await this.storage.upload(file.buffer, file.originalname, u)
+      : null;
+    return this.db.transaction(async (m) => {
+      const row = await this.row(id, u, m, true);
+      validate(row);
+      const { draft } = row;
+      let updatedCount = 1;
+      if (upload && cityId) {
+        const [asset] = await m.query<unknown[]>(
+          "SELECT id FROM oss_resources WHERE id=$1 AND state='ready' AND environment=$2 FOR SHARE",
+          [upload.id, this.media.environment],
+        );
+        if (!asset || !upload.originalUrl) invalid('图片不可用，请重新上传');
+        (draft.cityUploads ??= {})[cityId] = upload.id;
+        draft.images[cityId] = upload.originalUrl;
+      } else {
+        updatedCount = await refreshCityPhotos(
+          m,
+          this.media,
+          draft,
+          await this.website.config(m, 'website'),
+          cityId,
+        );
+      }
+      if (updatedCount)
+        await m.query(
+          'UPDATE trip_cards SET draft=$2,edited_by=$3,version=version+1,started=true,job_id=NULL,failure=NULL WHERE id=$1',
+          [id, JSON.stringify(draft), u.id],
+        );
+      return {
+        version: updatedCount ? version + 1 : version,
+        images: draft.images,
+        customCityIds: Object.keys(draft.cityUploads ?? {}),
+        updatedCount,
+      };
+    });
+  }
   async save(id: string, input: SaveCard, u: AuthenticatedUser) {
     await this.db.transaction(async (m) => {
       const row = await this.row(id, u, m, true);
@@ -331,7 +505,7 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
         `UPDATE trip_cards SET draft=$2,edited_by=$3,version=version+1,started=true,start_date=$4,end_date=$5,job_id=NULL,failure=NULL WHERE id=$1`,
         [
           id,
-          JSON.stringify({ content: c, images: row.draft.images }),
+          JSON.stringify({ ...row.draft, content: c }),
           u.id,
           c.days[0].date,
           c.days.at(-1)?.date,
@@ -470,6 +644,7 @@ AND EXISTS(SELECT FROM trip_card_sources o WHERE o.card_id=c.id AND o.active)`;
       )
         return {
           session,
+          guestName: g.name.trim().replace(/\s+/gu, ' '),
           updatedAt: r.published_at,
           images,
           zh: personal(content, g.id),
