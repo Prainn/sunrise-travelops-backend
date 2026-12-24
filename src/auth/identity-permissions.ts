@@ -17,6 +17,16 @@ import {
 } from './permissions';
 import type { CoordinatorDuty } from '../users/coordinator-assignment';
 import { LoginScope } from '../users/user-identity.entity';
+const knowledge = [
+  'website:knowledge:list',
+  'website:knowledge:edit',
+  'website:knowledge:import',
+  'website:knowledge:review',
+  'website:knowledge:publish',
+  'website:knowledge:disable',
+  'website:knowledge:download',
+  'website:knowledge:use',
+];
 const userPermissions = ADMIN_PERMISSIONS.filter((p) =>
   p.startsWith('sys:user:'),
 );
@@ -195,6 +205,7 @@ function rolePermissions(
   if (scope === 'headquarters' && selected.includes('ROOT'))
     return [
       ...ROLE_PERMISSIONS.ROOT,
+      ...knowledge,
       'website:customer:list',
       'website:customer:update',
       'website:ai-review:submit',
@@ -216,6 +227,26 @@ function rolePermissions(
       ...visitPermissions,
     ];
   return [
+    ...(scope === 'website'
+      ? selected.includes('BUSINESS_MANAGER')
+        ? knowledge
+        : [
+            ...(selected.includes('COORDINATOR')
+              ? [
+                  'website:knowledge:list',
+                  'website:knowledge:edit',
+                  'website:knowledge:use',
+                ]
+              : []),
+            ...(selected.includes('RESOURCE_MANAGER')
+              ? [
+                  'website:knowledge:list',
+                  'website:knowledge:edit',
+                  'website:knowledge:import',
+                ]
+              : []),
+          ]
+      : []),
     ...(scope === 'website' &&
     selected.some((role) => ['BUSINESS_MANAGER', 'COORDINATOR'].includes(role))
       ? [
@@ -298,6 +329,7 @@ export function effectiveAccountPermissions(
     return Object.keys(PERMISSION_DEFINITIONS).sort();
   return effectivePermissions(scope, roles, coordinatorDuty).filter(
     (p) =>
+      (!p.startsWith('website:knowledge:') || scope === 'website') &&
       (!p.startsWith('website:customer:') || scope === 'website') &&
       (!p.startsWith('website:ai-review:') ||
         (scope === 'website' &&

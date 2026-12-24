@@ -1,0 +1,410 @@
+import {
+  Controller,
+  Get,
+  Put,
+  Post,
+  Delete,
+  Body,
+  Query,
+  Param,
+  ParseUUIDPipe,
+  UseInterceptors,
+  UploadedFile,
+  Header,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+  ApiTags,
+  ApiOperation,
+} from '@nestjs/swagger';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { Permissions } from '../auth/decorators/permissions.decorator';
+import type { User } from './shared';
+import type { InquiryDocumentFile } from '../inquiries/parse-inquiry-document';
+import { limits } from './files';
+import { Chat } from './chat.service';
+import { Knowledge } from './knowledge.service';
+import { Models } from './models.service';
+import { Usage } from './usage.service';
+import { Forms } from './forms.service';
+import { Imports } from './imports.service';
+const options = {
+  limits: { fileSize: limits.bytes, files: 1, fields: 0 },
+  defParamCharset: 'utf8',
+};
+@ApiTags('独立站知识库与助手')
+@ApiBearerAuth()
+@Controller('website/assistant')
+export class AssistantController {
+  constructor(
+    private chat: Chat,
+    private knowledge: Knowledge,
+    private models: Models,
+    private usage: Usage,
+    private forms: Forms,
+    private imports: Imports,
+  ) {}
+  @Get('settings')
+  @Permissions('website:ai-review:list')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查看助手配置' })
+  settings(@CurrentUser() u: User) {
+    return this.models.view(u);
+  }
+  @Put('settings')
+  @Permissions('website:ai-review:manage')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '修改助手配置' })
+  @ApiBody({ schema: { type: 'object' } })
+  saveSettings(@CurrentUser() u: User, @Body() b: unknown) {
+    return this.models.save(u, b);
+  }
+  @Post('settings/check')
+  @Permissions('website:ai-review:manage')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '检查模型连接' })
+  @ApiBody({ schema: { type: 'object' } })
+  check(@CurrentUser() u: User, @Body() b: unknown) {
+    return this.models.check(u, b);
+  }
+  @Get('usage')
+  @Permissions('website:ai-review:list')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查看用量' })
+  stats(@CurrentUser() u: User, @Query() q: unknown) {
+    return this.usage.list(u, q);
+  }
+  @Get('limits')
+  @Permissions('website:knowledge:list')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查看导入限制' })
+  limits() {
+    return limits;
+  }
+  @Get('entries')
+  @Permissions('website:knowledge:list')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查询知识' })
+  entries(@CurrentUser() u: User, @Query() q: unknown) {
+    return this.knowledge.list(u, q);
+  }
+  @Get('entries/:id/history')
+  @Permissions('website:knowledge:list')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查看知识修订' })
+  history(@CurrentUser() u: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.knowledge.history(u, id);
+  }
+  @Post('entries')
+  @Permissions('website:knowledge:edit')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '新增知识草稿' })
+  @ApiBody({ schema: { type: 'object' } })
+  createEntry(@CurrentUser() u: User, @Body() b: unknown) {
+    return this.knowledge.create(u, b);
+  }
+  @Put('entries/:id')
+  @Permissions('website:knowledge:edit')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '修改知识草稿' })
+  @ApiBody({ schema: { type: 'object' } })
+  editEntry(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.knowledge.change(u, id, 'edit', b);
+  }
+  @Post('entries/:id/submit')
+  @Permissions('website:knowledge:edit')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '提交知识' })
+  @ApiBody({ schema: { type: 'object' } })
+  submitEntry(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.knowledge.change(u, id, 'submit', b);
+  }
+  @Post('entries/:id/approve')
+  @Permissions('website:knowledge:review')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '审核知识' })
+  @ApiBody({ schema: { type: 'object' } })
+  approveEntry(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.knowledge.change(u, id, 'approve', b);
+  }
+  @Post('entries/:id/return')
+  @Permissions('website:knowledge:review')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '退回知识' })
+  @ApiBody({ schema: { type: 'object' } })
+  returnEntry(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.knowledge.change(u, id, 'return', b);
+  }
+  @Post('entries/:id/publish')
+  @Permissions('website:knowledge:publish')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '发布知识' })
+  @ApiBody({ schema: { type: 'object' } })
+  publishEntry(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.knowledge.change(u, id, 'publish', b);
+  }
+  @Post('entries/:id/disable')
+  @Permissions('website:knowledge:disable')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '停用知识' })
+  @ApiBody({ schema: { type: 'object' } })
+  disableEntry(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.knowledge.change(u, id, 'disable', b);
+  }
+  @Post('entries/:id/recheck')
+  @Permissions('website:knowledge:review')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '复核知识' })
+  @ApiBody({ schema: { type: 'object' } })
+  recheckEntry(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.knowledge.change(u, id, 'recheck', b);
+  }
+  @Post('files')
+  @Permissions('website:knowledge:import')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '上传知识资料' })
+  @UseInterceptors(FileInterceptor('file', options))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  upload(@CurrentUser() u: User, @UploadedFile() file: InquiryDocumentFile) {
+    return this.imports.upload(u, file);
+  }
+  @Get('files')
+  @Permissions('website:knowledge:import')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查看资料列表' })
+  files(@Query() q: unknown) {
+    return this.imports.files(q);
+  }
+  @Get('files/:id/parts')
+  @Permissions('website:knowledge:list')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查看来源和候选' })
+  parts(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() q: unknown,
+  ) {
+    return this.imports.parts(u, id, q);
+  }
+  @Get('files/:id/download')
+  @Permissions('website:knowledge:download')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '下载知识原件' })
+  download(@Param('id', ParseUUIDPipe) id: string) {
+    return this.imports.download(id);
+  }
+  @Delete('files/:id')
+  @Permissions('website:knowledge:import', 'website:knowledge:disable')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '移除知识原件' })
+  @ApiBody({ schema: { type: 'object' } })
+  removeFile(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.imports.remove(u, id, b);
+  }
+  @Post('files/:id/extract')
+  @Permissions('website:knowledge:import')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '提取候选' })
+  @ApiBody({ schema: { type: 'object' } })
+  extract(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.imports.extract(u, id, b);
+  }
+  @Post('files/:id/decisions')
+  @Permissions('website:knowledge:review')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '处理候选' })
+  @ApiBody({ schema: { type: 'object' } })
+  decide(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.imports.decide(u, id, b);
+  }
+  @Post('files/:id/resources')
+  @Permissions('website:knowledge:review', 'website:config:update')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '确认资源导入' })
+  @ApiBody({ schema: { type: 'object' } })
+  resources(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.imports.resources(u, id, b);
+  }
+  @Get('sessions')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查询本人会话' })
+  sessions(@CurrentUser() u: User, @Query() q: unknown) {
+    return this.chat.list(u, q);
+  }
+  @Post('sessions')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '新建助手会话' })
+  @ApiBody({ schema: { type: 'object' } })
+  newSession(@CurrentUser() u: User, @Body() b: unknown) {
+    return this.chat.create(u, b);
+  }
+  @Get('sessions/:id')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查看会话' })
+  detail(@CurrentUser() u: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.chat.detail(u, id);
+  }
+  @Put('sessions/:id')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '修改会话' })
+  @ApiBody({ schema: { type: 'object' } })
+  editSession(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.chat.edit(u, id, b);
+  }
+  @Delete('sessions/:id')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '删除会话' })
+  @ApiBody({ schema: { type: 'object' } })
+  removeSession(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.chat.remove(u, id, b);
+  }
+  @Post('sessions/:id/turns')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '发送助手消息' })
+  @ApiBody({ schema: { type: 'object' } })
+  send(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.chat.send(u, id, b);
+  }
+  @Post('sessions/:id/turns/:turn/stop')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '停止等待' })
+  stop(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('turn', ParseUUIDPipe) turn: string,
+  ) {
+    return this.chat.stop(u, id, turn);
+  }
+  @Put('sessions/:id/turns/:turn/feedback')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '反馈助手回答' })
+  @ApiBody({ schema: { type: 'object' } })
+  feedback(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('turn', ParseUUIDPipe) turn: string,
+    @Body() b: unknown,
+  ) {
+    return this.chat.feedback(u, id, turn, b);
+  }
+  @Post('forms')
+  @Permissions(
+    'website:knowledge:use',
+    'website:itinerary:create',
+    'website:inquiry:list',
+  )
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '核对定稿' })
+  @ApiBody({ schema: { type: 'object' } })
+  start(@CurrentUser() u: User, @Body() b: unknown) {
+    return this.forms.start(u, b);
+  }
+  @Get('forms/:id')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查询建单结果' })
+  getForm(@CurrentUser() u: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.forms.get(u, id);
+  }
+  @Put('forms/:id')
+  @Permissions('website:knowledge:use')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '处理建单任务' })
+  @ApiBody({ schema: { type: 'object' } })
+  changeForm(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.forms.change(u, id, b);
+  }
+  @Post('forms/:id/confirm')
+  @Permissions(
+    'website:knowledge:use',
+    'website:itinerary:create',
+    'website:inquiry:list',
+  )
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '确认创建行程' })
+  @ApiBody({ schema: { type: 'object' } })
+  confirm(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() b: unknown,
+  ) {
+    return this.forms.confirm(u, id, b);
+  }
+}

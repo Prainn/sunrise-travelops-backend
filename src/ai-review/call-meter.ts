@@ -1,0 +1,58 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
+import type { DataSource } from 'typeorm';
+export type Call = {
+  userId?: string;
+  feature: string;
+  step?: string;
+  sessionId?: string;
+  turnId?: string;
+  retry?: number;
+  contextTokens?: number;
+};
+export const callContext = new AsyncLocalStorage<Call>();
+export async function measured<T extends { usage: unknown }>(
+  db: DataSource | undefined,
+  model: string,
+  context: Call | undefined,
+  run: () => Promise<T>,
+) {
+  if (!db || !context) return run();
+  const id = randomUUID(),
+    start = new Date();
+  let outcome = 'failure',
+    usage: unknown = null;
+  try {
+    const result = await run();
+    outcome = 'success';
+    usage = result.usage;
+    return result;
+  } catch (e) {
+    if (
+      e instanceof Error &&
+      (e.name === 'TimeoutError' || e.message.includes('超时'))
+    )
+      outcome = 'timeout';
+    throw e;
+  } finally {
+    await db.query(
+      `INSERT INTO website_ai_calls(id,started_at,elapsed_ms,user_id,session_id,turn_id,feature,step,model,outcome,retry,usage,context_tokens)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(id) DO NOTHING`,
+      [
+        id,
+        start,
+        Date.now() - start.getTime(),
+        context.userId,
+        context.sessionId,
+        context.turnId,
+        context.feature,
+        context.step ?? 'generate',
+        model,
+        outcome,
+        context.retry ?? 0,
+        usage,
+        context.contextTokens,
+      ],
+    );
+  }
+}

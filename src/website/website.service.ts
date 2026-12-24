@@ -631,7 +631,7 @@ export class WebsiteService {
     if (this.businessUnit(user, requested) !== 'website')
       fail('AUTH_FORBIDDEN', '仅限独立站资源', HttpStatus.FORBIDDEN);
   }
-  private async snapshot(
+  async snapshot(
     manager: EntityManager,
     businessUnit: WebsiteBusinessUnit,
     version?: number,
@@ -2201,24 +2201,92 @@ export class WebsiteService {
       manager,
     );
   }
+  async assistantPreview(
+    m: EntityManager,
+    input: WebsiteItineraryInput,
+    inquiry: WebsiteInquiryInput,
+    user: AuthenticatedUser,
+  ) {
+    this.permission(user, 'website:itinerary:create');
+    await this.inquiryDestinations(m, inquiry, 'website');
+    return this.preparePlan(
+      m,
+      input,
+      { ...inquiry, businessUnit: 'website' } as WebsiteInquiry,
+      undefined,
+      true,
+    );
+  }
+  async assistantResources(
+    m: EntityManager,
+    version: number,
+    items: {
+      group: string;
+      action: 'create' | 'update';
+      record: Record<string, unknown>;
+      profile?: Record<string, unknown>;
+    }[],
+    user: AuthenticatedUser,
+  ) {
+    this.permission(user, 'website:config:update');
+    this.websiteOnly(user, 'website');
+    const { old, catalog } = await this.lockedConfig(m, 'website', version),
+      next = structuredClone(old),
+      updated = structuredClone(catalog);
+    for (const { group: g, action, record, profile } of items) {
+      if (typeof record.id !== 'string') reject('请指定资源 ID');
+      if (Object.hasOwn(standalone, g)) {
+        if (profile) reject('独立资料没有附加字段');
+        editStandalone(updated, next, g, action, record.id, record);
+        continue;
+      }
+      const group = this.configGroup(g);
+      const value = plainToInstance(configRecordTypes[group], record);
+      const errors = validateSync(value, {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      });
+      if (errors.length) throw createValidationException(errors);
+      const rows: WebsiteConfigRecord[] = next[group],
+        i = rows.findIndex((r) => r.id === value.id);
+      if (action === 'create') {
+        if (i !== -1 || rows.length >= configGroupLimits[group])
+          reject('资源重复或数量已达上限');
+        rows.push(value);
+      } else {
+        if (i < 0) reject('原资源不存在');
+        rows[i] = value;
+      }
+      if (profile) editProfile(updated, group, value.id, profile);
+    }
+    for (const a of updated.attractions)
+      if (
+        a.referenceTicketId !==
+        catalog.attractions.find((r) => r.id === a.id)?.referenceTicketId
+      )
+        reject('导入不能改选行程参考票种');
+    return this.writeConfig(m, next, old, user, 'website', updated, catalog);
+  }
   async createItinerary(
     inquiryId: string,
     input: WebsiteCreateItineraryDto,
     user: AuthenticatedUser,
+    tx?: EntityManager,
   ) {
     this.permission(user, 'website:itinerary:create');
-    return this.db.transaction(async (manager) => {
+    const create = async (manager: EntityManager) => {
       const inquiry = await this.inquiry(inquiryId, user, manager, true);
       await this.mutable(inquiry, manager);
       this.version(inquiry.version, input.inquiryVersion);
       return this.insertItinerary(
         manager,
         inquiryId,
-        await this.preparePlan(manager, input, inquiry),
+        await this.preparePlan(manager, input, inquiry, undefined, Boolean(tx)),
         user,
         'itinerary_created',
       );
-    });
+    };
+    return tx ? create(tx) : this.db.transaction(create);
   }
   private async savePlan(
     manager: EntityManager,

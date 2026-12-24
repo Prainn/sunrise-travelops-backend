@@ -95,6 +95,9 @@ describe('independent website permissions', () => {
       'website:itinerary:download',
       'website:itinerary:list',
       'website:itinerary:update',
+      'website:knowledge:edit',
+      'website:knowledge:list',
+      'website:knowledge:use',
     ]);
     expect(
       effectivePermissions('website', [
@@ -119,10 +122,13 @@ describe('independent website permissions', () => {
     expect(permissions).not.toContain('website:config:update');
   });
 
-  it('restricts website resource managers to website configuration', () => {
+  it('restricts website resource managers to website configuration and knowledge intake', () => {
     expect(websitePermissions('website', ['RESOURCE_MANAGER'])).toEqual([
       'website:config:list',
       'website:config:update',
+      'website:knowledge:edit',
+      'website:knowledge:import',
+      'website:knowledge:list',
     ]);
     expect(effectivePermissions('website', ['RESOURCE_MANAGER'])).toContain(
       'resource:hotel:update',
@@ -156,7 +162,7 @@ describe('independent website permissions', () => {
 
   it('allows root to operate website business and configuration', () => {
     const permissions = websitePermissions('headquarters', ['ROOT']);
-    expect(permissions).toHaveLength(18);
+    expect(permissions).toHaveLength(26);
     expect(permissions).toEqual(
       expect.arrayContaining([
         'website:ai-review:list',
@@ -171,7 +177,7 @@ describe('independent website permissions', () => {
   });
 });
 
-it('linxi roles share website business grants except for AI review access', () => {
+it('linxi roles share website business grants except for independent customer, AI and knowledge access', () => {
   for (const role of ['COORDINATOR', 'BUSINESS_MANAGER', 'RESOURCE_MANAGER']) {
     const website = websitePermissions('website', [role]);
     const reviewPermissions = website.filter((p) =>
@@ -188,6 +194,7 @@ it('linxi roles share website business grants except for AI review access', () =
       website.filter(
         (p) =>
           !p.startsWith('website:ai-review:') &&
+          !p.startsWith('website:knowledge:') &&
           !p.startsWith('website:customer:'),
       ),
     );

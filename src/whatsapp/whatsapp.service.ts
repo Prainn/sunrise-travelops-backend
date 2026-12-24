@@ -1004,9 +1004,10 @@ export class WhatsappService {
     id: string,
     input: CreateChatInquiryDto,
     user: AuthenticatedUser,
+    tx?: EntityManager,
   ) {
     chatPermission(user, 'whatsapp:inquiry:create');
-    return this.db.transaction(async (manager) => {
+    const create = async (manager: EntityManager) => {
       const c = await this.lockCustomerConversation(id, user, manager);
       mutableChat(c);
       if (c.inquiryId) return { inquiryId: c.inquiryId, created: false };
@@ -1054,7 +1055,8 @@ export class WhatsappService {
         reason: 'inquiry',
       });
       return { inquiryId: inquiry.id, created: true };
-    });
+    };
+    return tx ? create(tx) : this.db.transaction(create);
   }
   async enqueue(
     id: string,

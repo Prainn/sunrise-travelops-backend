@@ -1,3 +1,11 @@
+import { Models } from '../assistant/models.service';
+import { Knowledge } from '../assistant/knowledge.service';
+import { Chat } from '../assistant/chat.service';
+import { Forms } from '../assistant/forms.service';
+import { Retrieval } from '../assistant/retrieval';
+import { Imports } from '../assistant/imports.service';
+import { Usage } from '../assistant/usage.service';
+import { AssistantController } from '../assistant/assistant.controller';
 import { WhatsappAssistantController } from './whatsapp-assistant.controller';
 import { ConversationAssistant } from './conversation-assistant.service';
 import { AuthModule } from '../auth/auth.module';
@@ -16,8 +24,19 @@ import { DeepSeek } from './deepseek';
 @Module({
   imports: [AuthModule, WebsiteModule, MailModule, WhatsappModule, MediaModule],
   exports: [DeepSeek, ReviewSettings],
-  controllers: [ReviewController, WhatsappAssistantController],
+  controllers: [
+    AssistantController,
+    ReviewController,
+    WhatsappAssistantController,
+  ],
   providers: [
+    Models,
+    Knowledge,
+    Chat,
+    Forms,
+    Retrieval,
+    Imports,
+    Usage,
     ConversationAssistant,
     LanguageService,
     ReviewMaterials,

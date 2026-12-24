@@ -580,8 +580,9 @@ export class MailService {
     source: string,
     input: CreateChatInquiryDto,
     user: AuthenticatedUser,
+    tx?: EntityManager,
   ) {
-    return this.db.transaction(async (m) => {
+    const create = async (m: EntityManager) => {
       const t = await this.thread(id, user, m, true);
       this.writable(t, user, 'mail:inquiry:create');
       if (!user.permissions.includes('website:inquiry:create'))
@@ -618,7 +619,8 @@ export class MailService {
         [id, created.id, source, input.customerName.trim()],
       );
       return { inquiryId: created.id, created: true };
-    });
+    };
+    return tx ? create(tx) : this.db.transaction(create);
   }
   private async attachment(
     id: string,

@@ -13,7 +13,7 @@ export interface UsageSummary {
 
 // Frozen USD and CNY tariffs from the currency transition. Match the original
 // tariff snapshot, so changes to today's prices cannot revalue older reviews.
-const reviewsSql = `    WITH tariffs(model, usd_hit, usd_miss, usd_output, cny_hit, cny_miss, cny_output) AS (
+export const reviewsSql = `    WITH tariffs(model, usd_hit, usd_miss, usd_output, cny_hit, cny_miss, cny_output) AS (
       VALUES ('deepseek-flash', 0.003, 0.15, 0.60, 0.02, 1, 4),
              ('deepseek-v4-pro', 0.022, 0.66, 1.98, 0.15, 4.5, 13.5)
     ), legacy AS (
@@ -21,7 +21,7 @@ const reviewsSql = `    WITH tariffs(model, usd_hit, usd_miss, usd_output, cny_h
              cny_hit*m AS hit, cny_miss*m AS miss, cny_output*m AS output
       FROM tariffs CROSS JOIN (VALUES (1), (2)) AS tier(m)
     ), valued AS (
-      SELECT r.created_at,(r.usage->>'input')::numeric AS input_tokens,(r.usage->>'output')::numeric AS output_tokens,(r.usage->>'total')::numeric AS tokens, r.usage->>'currency' AS currency,
+      SELECT r.id,r.actor_id,r.model,r.status,r.created_at,(r.usage->>'input')::numeric AS input_tokens,(r.usage->>'output')::numeric AS output_tokens,(r.usage->>'total')::numeric AS tokens, r.usage->>'currency' AS currency,
         CASE r.usage->>'currency'
           WHEN 'CNY' THEN (r.usage->>'estimatedCost')::numeric
           WHEN 'USD' THEN ((r.usage->>'cacheHit')::numeric * l.hit

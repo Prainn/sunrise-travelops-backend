@@ -268,6 +268,38 @@ function actionFor(
     };
     return actions[handler] ?? null;
   }
+  if (controller === 'AssistantController') {
+    const labels: Record<string, string> = {
+      saveSettings: '修改助手配置',
+      check: '检查模型连接',
+      createEntry: '新增知识草稿',
+      editEntry: '修改知识草稿',
+      submitEntry: '提交知识',
+      approveEntry: '审核知识',
+      returnEntry: '退回知识',
+      publishEntry: '发布知识',
+      disableEntry: '停用知识',
+      recheckEntry: '复核知识',
+      upload: '上传知识资料',
+      download: '下载知识原件',
+      removeFile: '移除知识原件',
+      extract: '提取候选',
+      decide: '处理候选',
+      resources: '确认资源导入',
+      newSession: '新建助手会话',
+      editSession: '修改会话',
+      removeSession: '删除会话',
+      send: '发送助手消息',
+      stop: '停止等待',
+      feedback: '反馈助手回答',
+      start: '核对定稿',
+      changeForm: '处理建单任务',
+      confirm: '确认创建行程',
+    };
+    return Object.hasOwn(labels, handler)
+      ? { category: 'ai', label: labels[handler] }
+      : null;
+  }
   if (controller === 'ReviewController') {
     const actions: Record<string, Action> = {
       startLanguage: {
@@ -677,7 +709,11 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
           details.version = version;
       }
     }
-    if (!error && controller === 'ReviewController' && handler === 'check')
+    if (
+      !error &&
+      ['ReviewController', 'AssistantController'].includes(controller) &&
+      handler === 'check'
+    )
       result =
         item.ok === true
           ? 'success'

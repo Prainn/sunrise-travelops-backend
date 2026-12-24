@@ -1,0 +1,115 @@
+import { utils, write } from '@e965/xlsx';
+import { segments } from './files';
+import { capacity, compress } from './chat.service';
+import { fields, merge } from './form-preview';
+import { mask } from './shared';
+import { facts, lookup, similarity } from './retrieval';
+import { emptyCatalog } from '../website/catalog.schema';
+describe('独立站助手边界', () => {
+  it('只在超过 8000 时压缩，任一上限使会话只读', () => {
+    const row = {
+      id: '1',
+      seq: 1,
+      question: 'a'.repeat(16000),
+      answer: '',
+      state: 'done',
+      refs: [],
+      sources: [],
+      attempts: 1,
+      kind: 'chat',
+    };
+    expect(compress([row])).toEqual([]);
+    expect(compress([{ ...row, answer: 'x' }])).toHaveLength(1);
+    expect(capacity({ rounds: 80, tokens: 1 })).toEqual({
+      warning: true,
+      readOnly: false,
+    });
+    expect(capacity({ rounds: 1, tokens: 100000 }).readOnly).toBe(true);
+    expect(capacity({ rounds: 100, tokens: 100 }).readOnly).toBe(true);
+  });
+  it('分段更正保留未修改的日程，费用和展示缺省保持保守', () => {
+    const a = fields.parse({
+      days: [
+        { number: 1, depart: '大理' },
+        { number: 2, end: '丽江' },
+      ],
+    });
+    const b = fields.parse({
+      days: [{ number: 2, end: '大理', visits: [{ name: '测试' }] }],
+    });
+    expect(merge(a, b).days[0]).toEqual(a.days![0]);
+    expect(merge(a, b).days[1].visits[0]).toMatchObject({
+      fee: 'UNKNOWN',
+      show: false,
+    });
+  });
+  it('遮盖联系方式、姓名和证件，保留服务日期', () => {
+    const s = mask(
+      '客户称呼：测试客人，13800138000，test@example.org，护照 E12345678，2027-06-15',
+    );
+    expect(s).not.toMatch(/测试客人|1380|example|12345678/);
+    expect(s).toContain('2027-06-15');
+  });
+  it('英文别名、方向与有效期，向量必须同维度', () => {
+    const catalog = emptyCatalog();
+    const cities = ['甲城', '乙城'].map((nameZh) => ({
+      nameZh,
+      id: nameZh,
+      nameEn: nameZh,
+      status: 'enabled' as const,
+      resourceId: null,
+    }));
+    const config = {
+      cities,
+      version: 1,
+      attractions: [],
+      hotels: [],
+      routes: [],
+      patterns: [],
+      skeletons: [],
+      templates: [],
+    };
+    catalog.cities.push({ id: '甲城', aliases: ['Alpha'] });
+    catalog.journeys.push({
+      id: 'j',
+      status: 'enabled',
+      nameZh: '路程',
+      mode: 'walk',
+      from: { kind: 'city', cityId: '甲城' },
+      to: { kind: 'city', cityId: '乙城' },
+      evidence: { validTo: '2027-02-28' },
+    });
+    const q = lookup.parse({
+      resources: true,
+      knowledge: false,
+      from: 'Alpha',
+      to: '乙城',
+      dates: ['2027-01-01'],
+    });
+    expect(facts({ config, catalog }, q).results).toHaveLength(1);
+    expect(
+      facts({ config, catalog }, { ...q, from: q.to, to: q.from }).results,
+    ).toHaveLength(0);
+    expect(
+      facts({ config, catalog }, { ...q, dates: ['2027-03-01'] }).excluded,
+    ).toBe(1);
+    expect(similarity([1, 2], [1])).toBe(0);
+  });
+  it.each(['xls', 'xlsx'] as const)(
+    '保留 %s 的行号、工作表和合并提示',
+    async (bookType) => {
+      const book = utils.book_new(),
+        sheet = utils.aoa_to_sheet([
+          ['标题', '内容'],
+          ['合并'],
+          ['第三行', 123],
+        ]);
+      sheet['!merges'] = [utils.decode_range('A2:B2')];
+      utils.book_append_sheet(book, sheet, '测试');
+      const buffer = write(book, { bookType, type: 'buffer' }) as Buffer;
+      const data = await segments({ originalname: '资料.' + bookType, buffer });
+      expect(data[1].warning).toContain('合并');
+      expect(data[2].location).toBe('测试!A3:B3');
+    },
+  );
+});
