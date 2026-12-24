@@ -171,6 +171,7 @@ describe('OperationLogInterceptor', () => {
     ['TripCardsController', 'upload', 'trip-card', 'success'],
     ['TripCardsController', 'save', 'trip-card', 'success'],
     ['TripCardsController', 'updateManual', 'trip-card', 'success'],
+    ['TripCardsController', 'changeVisitImages', 'trip-card', 'success'],
     ['TripCardsController', 'changeCityImages', 'trip-card', 'success'],
     ['TripCardsController', 'generate', 'trip-card', 'success'],
     ['TripCardsController', 'publish', 'trip-card', 'pending'],

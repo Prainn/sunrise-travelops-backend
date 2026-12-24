@@ -24,10 +24,15 @@ import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 export class CardVersion {
   @IsInt() @Min(1) version: number;
 }
-export class ChangeCityImages {
+class ImageAction {
   @Type(() => Number) @IsInt() @Min(1) version: number;
   @IsIn(['upload', 'sync', 'reset']) action: 'upload' | 'sync' | 'reset';
+}
+export class ChangeCityImages extends ImageAction {
   @IsOptional() @IsUUID() cityId?: string;
+}
+export class ChangeVisitImages extends ImageAction {
+  @IsOptional() @IsUUID() eventId?: string;
 }
 export class SelectCard {
   @IsUUID() itineraryId: string;

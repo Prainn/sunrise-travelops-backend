@@ -61,6 +61,7 @@ export async function fromManual(
       .filter(Boolean),
   );
   const assets: Images = {};
+  const visitAttractionIds: Record<string, string> = {};
   const custom = new Map<string, string>();
   const route = new Map<string, CardCity>();
   const days = input.days.map((day, index): CardDay => {
@@ -109,6 +110,7 @@ export async function fromManual(
         if (!visit || !cityIds.includes(visit.cityId))
           invalid('请重新选择当日城市下的景点');
         const id = randomUUID();
+        visitAttractionIds[id] = visitId;
         if (visit.imageId) assets[id] = visit.imageId;
         return {
           id,
@@ -126,7 +128,7 @@ export async function fromManual(
     };
   });
   if (route.size > 1000) invalid('行程城市超过上限');
-  return withCardPhotos(
+  const draft = await withCardPhotos(
     m,
     media,
     {
@@ -141,4 +143,5 @@ export async function fromManual(
     },
     assets,
   );
+  return { ...draft, visitAttractionIds };
 }

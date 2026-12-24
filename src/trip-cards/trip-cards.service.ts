@@ -24,6 +24,7 @@ import {
   SaveCard,
   CardList,
   ChangeCityImages,
+  ChangeVisitImages,
   GenerateCard,
   VerifyGuest,
   ReadGuest,
@@ -36,10 +37,11 @@ import {
   issues,
   invalid,
   photoUrls,
-  refreshCityPhotos,
+  refreshCardPhotos,
+  visitIds,
   normalized,
   personal,
-  validateStructure,
+  replaceContent,
 } from './card-content';
 
 const shanghai = "(now() AT TIME ZONE 'Asia/Shanghai')::date";
@@ -56,6 +58,7 @@ c.version,c.published_version AS "publishedVersion",c.published_at AS "published
 (${running}) AS publishing,CASE WHEN c.job_id IS NOT NULL AND NOT (${running}) THEN '发布超时，请重试' ELSE c.failure END AS failure,
 ARRAY(SELECT city->>'name' FROM jsonb_array_elements(c.draft->'content'->'cities') city) AS route`;
 interface Row {
+  itineraryId: string | null;
   inquiryId: string | null;
   cardCode: string;
   customerName: string;
@@ -336,6 +339,7 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
       draft: draft.content,
       images: draft.images,
       customCityIds: Object.keys(draft.cityUploads ?? {}),
+      customVisitIds: Object.keys(draft.visitUploads ?? {}),
       issues: issues(draft.content),
       link,
       qr: link ? await toDataURL(link, { width: 512 }) : null,
@@ -427,13 +431,17 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
       return { id, version: row.version + 1 };
     });
   }
-  async changeCityImages(
+  async changeImages(
     id: string,
-    input: ChangeCityImages,
+    kind: 'city' | 'visit',
+    targetId: string | undefined,
+    input: ChangeCityImages | ChangeVisitImages,
     file: Express.Multer.File | undefined,
     u: AuthenticatedUser,
   ) {
-    const { action, cityId, version } = input;
+    const { action, version } = input;
+    const key = kind === 'city' ? 'cityUploads' : 'visitUploads';
+    const label = kind === 'city' ? '城市' : '景点';
     const validate = (row: Row) => {
       check(row, version);
       if (row.publishing || row.status === 'expired')
@@ -442,14 +450,19 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
           code: 'CONFLICT',
           message: '卡片正在发布或已到期',
         });
-      if (
-        action === 'sync'
-          ? cityId !== undefined
-          : !row.draft.content.cities.some((c) => c.id === cityId)
-      )
-        invalid('请核对卡片城市');
-      if (action === 'reset' && !row.draft.cityUploads?.[cityId!])
-        invalid('该城市没有单独上传的图片');
+      if (action === 'sync') {
+        if (targetId !== undefined) invalid('批量更新无需指定' + label);
+        return;
+      }
+      const content = row.draft.content;
+      if (!targetId) invalid('请选择' + label);
+      const exists =
+        kind === 'city'
+          ? content.cities.some((c) => c.id === targetId)
+          : visitIds(content).has(targetId);
+      if (!exists) invalid('请核对卡片' + label);
+      if (action === 'reset' && !row.draft[key]?.[targetId])
+        invalid('该' + label + '没有单独上传的图片');
     };
     if ((action === 'upload') !== Boolean(file)) invalid('请核对上传文件');
     // Check access before writing to OSS, then recheck under lock after upload.
@@ -465,21 +478,23 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
       validate(row);
       const { draft } = row;
       let updatedCount = 1;
-      if (upload && cityId) {
+      if (upload && targetId) {
         const [asset] = await m.query<unknown[]>(
           "SELECT id FROM oss_resources WHERE id=$1 AND state='ready' AND environment=$2 FOR SHARE",
           [upload.id, this.media.environment],
         );
         if (!asset || !upload.originalUrl) invalid('图片不可用，请重新上传');
-        (draft.cityUploads ??= {})[cityId] = upload.id;
-        draft.images[cityId] = upload.originalUrl;
+        (draft[key] ??= {})[targetId] = upload.id;
+        draft.images[targetId] = upload.originalUrl;
       } else {
-        updatedCount = await refreshCityPhotos(
+        updatedCount = await refreshCardPhotos(
           m,
           this.media,
           draft,
           await this.website.config(m, 'website'),
-          cityId,
+          kind,
+          row.itineraryId,
+          targetId,
         );
       }
       if (updatedCount)
@@ -491,6 +506,7 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
         version: updatedCount ? version + 1 : version,
         images: draft.images,
         customCityIds: Object.keys(draft.cityUploads ?? {}),
+        customVisitIds: Object.keys(draft.visitUploads ?? {}),
         updatedCount,
       };
     });
@@ -500,12 +516,12 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
       const row = await this.row(id, u, m, true);
       check(row, input.version);
       const c = input.draft;
-      validateStructure(c, row.draft.content);
+      replaceContent(row.draft, c);
       await m.query(
         `UPDATE trip_cards SET draft=$2,edited_by=$3,version=version+1,started=true,start_date=$4,end_date=$5,job_id=NULL,failure=NULL WHERE id=$1`,
         [
           id,
-          JSON.stringify({ ...row.draft, content: c }),
+          JSON.stringify(row.draft),
           u.id,
           c.days[0].date,
           c.days.at(-1)?.date,

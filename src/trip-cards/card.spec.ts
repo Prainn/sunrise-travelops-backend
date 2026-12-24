@@ -9,6 +9,7 @@ import {
   normalized,
   personal,
   validateStructure,
+  refreshCardPhotos,
 } from './card-content';
 import type { CardContent } from './card.dto';
 import type { ReviewSettings } from '../ai-review/review-settings.service';
@@ -452,6 +453,52 @@ describe('manual trip cards', () => {
       [event.id]: 'https://example.invalid/stone.jpg',
     });
     expect(content.days[1].lodging).toBe('none');
+  });
+  it('refreshes an adopted visit by source item ID and never by name', async () => {
+    const content = contents();
+    const event = {
+      id: 'source',
+      kind: 'visit',
+      name: '石林',
+      detail: '',
+      address: '',
+      time: '',
+      number: '',
+      feeState: 'INCLUDED',
+      airport: '',
+    };
+    content.days[0].events.push(event, { ...event, id: 'free' });
+    const draft = { content, images: { km: 'existing' } };
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([{ id: 'source', attraction_id: 'stone' }])
+      .mockResolvedValueOnce([{ id: 'visitPhoto', object_key: 'stone.jpg' }]);
+    const manager = { query } as unknown as EntityManager;
+    expect(
+      await refreshCardPhotos(manager, media, draft, resources, 'visit', null),
+    ).toBe(0);
+    expect(query).not.toHaveBeenCalled();
+    expect(
+      await refreshCardPhotos(
+        manager,
+        media,
+        draft,
+        resources,
+        'visit',
+        'plan',
+      ),
+    ).toBe(1);
+    expect(query).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('d.itinerary_id=$1'),
+      ['plan'],
+    );
+    expect(draft.images).toEqual({
+      km: 'existing',
+      source: 'https://example.invalid/stone.jpg',
+    });
+    content.days[0].events.push({ ...event, id: 'km' });
+    expect(() => validateStructure(content, contents())).toThrow();
   });
   it('rejects unlisted cities and resources from other days', async () => {
     const manager = {
