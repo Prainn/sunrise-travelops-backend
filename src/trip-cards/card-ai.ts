@@ -1,7 +1,8 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { recordTripCardUsage } from '../ai-review/review-usage-summary';
-import { DeepSeek } from '../ai-review/deepseek';
+import { businessRules, identifierRules } from '../ai-review/language-output';
+import { DeepSeek, ReviewFailure } from '../ai-review/deepseek';
 import { ReviewSettings } from '../ai-review/review-settings.service';
 import { CardContent, GenerateCard } from './card.dto';
 import { invalid } from './card-content';
@@ -19,32 +20,144 @@ function rows(x: unknown, count: number) {
   return x as unknown[];
 }
 export class CardAiError extends Error {}
+const reasons = [
+  '号码遗漏',
+  '号码不符',
+  '日期不符',
+  '时间不符',
+  '金额或币种不符',
+  '数量或单位不符',
+  '地点或专名不符',
+  '服务范围不符',
+  '条件或承诺改变',
+  '否定含义改变',
+  '漏译',
+  '增译',
+  '语言错误',
+  '含义无法确认',
+];
+const rules =
+  '你正在处理旅行社发给客人的行程卡片。context 和 field 只用于理解上下文，不得加入译文。只以 source 为准，不核实业务真实性。' +
+  '英文版的景点、接送和酒店地址都要译成英文，地名可用通行译名或拼音，入口、路口、楼栋等方位信息不得漏译。保留门牌号和车牌中的原字符。' +
+  '不推断床型。仅写双人间时用 room for two 或 double-occupancy room，原文明确双床或大床时才写具体床型。' +
+  identifierRules +
+  businessRules;
+const translationPrompt =
+  rules +
+  '把每项 source 译成自然英文，保留日期、时间、地点、数值和单位。若提供 previous 和 problem，请根据原文修正上次译文的相应问题。只返回 {"texts":[[1,"英文译文"]]}，每项为[原始数字id,译文]。逐项原样沿用输入的 id，不重新编号。';
+const reviewPrompt =
+  rules +
+  '作为独立译审，逐项对照 source 与 english。核对语言、时间、地点、数字、单位、服务范围及遗漏、增译。允许等值时间表达（如下午两点与2 PM）、惯用地名译法、音译、自然语序和标点差异。不得仅因措辞偏好拒绝。' +
+  '只返回 {"checks":[[1,"通过"],[3,"号码遗漏"]]}。每个输入 id 恰好返回一次，使用原始数字 id，不能重新编号。准确完整才写“通过”，否则选择最具体的一项：' +
+  reasons.join('、') +
+  '。不要返回原文、个人信息或解释。';
+
+interface CardField {
+  id: number;
+  context: string;
+  field: string;
+  source: string;
+  set: (s: string) => void;
+  previous?: string;
+  problem?: string;
+}
+
 function fields(c: CardContent) {
-  const result: { source: string; field: string; set: (s: string) => void }[] =
-    [];
-  function collect<T extends object>(obj: T, keys: (keyof T & string)[]) {
-    for (const field of keys) {
-      const source = obj[field];
+  const result: CardField[] = [];
+  const cities = new Map(c.cities.map((city) => [city.id, city.name]));
+  const kinds: Record<string, string> = {
+    visit: '游览景点',
+    meal: '餐食',
+    transport: '交通接送',
+    service: '服务项目',
+  };
+  function collect<T extends object>(
+    obj: T,
+    context: string,
+    labels: Partial<Record<keyof T, string>>,
+  ) {
+    for (const key in labels) {
+      const source = obj[key];
       if (typeof source === 'string' && source.trim())
         result.push({
+          id: result.length + 1,
+          context,
+          field: labels[key]!,
           source,
-          field,
-          set: (s: string) => Object.assign(obj, { [field]: s }),
+          set: (s: string) => Object.assign(obj, { [key]: s }),
         });
     }
   }
-  collect(c, ['title', 'summary', 'help']);
-  for (const city of c.cities)
-    collect(city, ['name', 'intro', 'seasonal', 'outfit']);
-  for (const d of c.days) {
-    collect(d, ['meetingPoint', 'meetingTime', 'highlight', 'tips']);
-    for (const e of d.events) collect(e, ['name', 'detail', 'address', 'time']);
-    for (const f of d.forecasts) collect(f, ['text']);
+  collect(c, '基本信息', {
+    title: '行程标题',
+    summary: '行程简介',
+    help: '旅行帮助与通用提示',
+  });
+  for (const [i, city] of c.cities.entries())
+    collect(city, `城市第${i + 1}项「${city.name}」`, {
+      name: '城市名称',
+      intro: '城市介绍',
+      seasonal: '当季天气',
+      outfit: '穿衣建议',
+    });
+  for (const [i, d] of c.days.entries()) {
+    const day = `第${i + 1}天${d.date ? '（' + d.date + '）' : ''}`;
+    collect(d, day, {
+      meetingPoint: '集合地点',
+      meetingTime: '集合时间',
+      highlight: '今日亮点',
+      tips: '温馨提示',
+    });
+    for (const [j, e] of d.events.entries())
+      collect(e, `${day} · 第${j + 1}项${kinds[e.kind]}「${e.name}」`, {
+        name: '名称',
+        detail: '说明与备注',
+        address: '地址',
+        time: '时间或时段',
+      });
+    for (const [j, f] of d.forecasts.entries())
+      collect(
+        f,
+        `${day} · 第${j + 1}项天气预报「${cities.get(f.cityId) ?? ''}」`,
+        { text: '已核实天气预报' },
+      );
     if (d.lodging === 'arranged')
-      for (const h of d.hotels)
-        if (h.choice === 'stay') collect(h, ['name', 'address']);
+      for (const [j, h] of d.hotels.entries())
+        if (h.choice === 'stay')
+          collect(h, `${day} · 第${j + 1}家酒店「${h.name}」`, {
+            name: '酒店名称',
+            address: '酒店地址',
+          });
   }
   return result;
+}
+
+// Match sparse retry IDs, never the position chosen by the model.
+function readPairs(
+  out: Record<string, unknown>,
+  batch: CardField[],
+  review: boolean,
+) {
+  if (Object.keys(out).length !== 1) throw Error('unexpected fields');
+  const pairs = rows(out[review ? 'checks' : 'texts'], batch.length);
+  const byId = new Map<number, string>();
+  for (const pair of pairs) {
+    const [id, raw] = rows(pair, 2);
+    const text = value(raw, review ? 30 : 16000);
+    if (
+      typeof id !== 'number' ||
+      byId.has(id) ||
+      text.includes('\0') ||
+      (review && text !== '通过' && !reasons.includes(text))
+    )
+      throw Error('invalid result');
+    byId.set(id, text);
+  }
+  return batch.map(({ id }) => value(byId.get(id), 16000));
+}
+
+function problems(batch: CardField[]) {
+  return batch.map((f) => `${f.context} · ${f.field}：${f.problem}`).join('；');
 }
 @Injectable()
 export class CardAI {
@@ -127,43 +240,74 @@ export class CardAI {
       throw new ServiceUnavailableException('中文内容生成失败，请重试或手填');
     }
   }
+  private async runBatch(
+    batch: CardField[],
+    active: () => Promise<boolean>,
+    english?: string[],
+  ) {
+    if (!(await active()))
+      throw new CardAiError('草稿已更新或发布任务已失效，请重新发布');
+    const input = batch.map(
+      ({ id, context, field, source, previous, problem }, i) => ({
+        id,
+        context,
+        field,
+        source,
+        ...(english ? { english: english[i] } : { previous, problem }),
+      }),
+    );
+    try {
+      const out = await this.ask(
+        english ? reviewPrompt : translationPrompt,
+        input,
+        !!english,
+      );
+      return readPairs(out, batch, !!english);
+    } catch (e) {
+      if (e instanceof CardAiError) throw e;
+      const stage = english ? '英文复核' : '英文翻译';
+      const cause =
+        e instanceof ReviewFailure
+          ? e.message
+          : e instanceof SyntaxError ||
+              (e instanceof Error && e.message === 'incomplete')
+            ? '模型未返回完整结果'
+            : '返回格式异常或处理失败';
+      const last = batch[0].problem
+        ? '。上轮未通过的内容：' + problems(batch)
+        : '';
+      throw new CardAiError(`${stage}未完成（${cause}），请重试${last}`);
+    }
+  }
   async translate(original: CardContent, active: () => Promise<boolean>) {
     const english = structuredClone(original);
     const pending = fields(english);
-    while (pending.length) {
+    // Keep the per-field verdicts within the independent review's token limit.
+    for (let offset = 0; offset < pending.length;) {
       let length = 0;
-      const batch: typeof pending = [];
-      while (pending.length && length < 7500 && batch.length < 120) {
-        const field = pending.shift()!;
+      let batch: CardField[] = [];
+      while (offset < pending.length && length < 7500 && batch.length < 48) {
+        const field = pending[offset++];
         batch.push(field);
         length += field.source.length;
       }
-      const input = batch.map(({ field, source }) => ({ field, source }));
-      if (!(await active())) throw new CardAiError('草稿已更新，请重新发布');
-      let texts: string[];
-      try {
-        const out = await this.ask(
-          '将每一项 source 准确翻译为自然英文，保留数字、单位、日期、时间、专名与服务限制。仅返回 {"texts":["译文"]}，严格保持条数及顺序。',
-          input,
-        );
-        texts = rows(out.texts, input.length).map((t) => value(t, 16000));
-      } catch (e) {
-        if (e instanceof CardAiError) throw e;
-        throw new CardAiError('英文翻译失败或结果不完整，请重试');
+      for (let round = 0; batch.length; round++) {
+        const texts = await this.runBatch(batch, active);
+        const checks = await this.runBatch(batch, active, texts);
+        batch = batch.filter((entry, i) => {
+          if (checks[i] === '通过') {
+            entry.set(texts[i]);
+            return false;
+          }
+          entry.previous = texts[i];
+          entry.problem = checks[i];
+          return true;
+        });
+        if (batch.length && round === 2)
+          throw new CardAiError(
+            '自动重译两轮后英文复核仍未通过。' + problems(batch),
+          );
       }
-      if (!(await active())) throw new CardAiError('草稿已更新，请重新发布');
-      try {
-        const review = await this.ask(
-          '作为独立译审核对所有 source 与 english 的对应关系。逐项复核翻译语言、日期、时间、数字、单位、地点、服务范围、限制、否定含义、遗漏和增译。仅当全部准确完整才返回 {"approved":true}，任何错误、不确定、缺漏均返回 {"approved":false}。',
-          input.map((v, i) => ({ ...v, english: texts[i] })),
-          true,
-        );
-        if (review.approved !== true || Object.keys(review).length !== 1)
-          throw Error('review');
-      } catch {
-        throw new CardAiError('英文复核未通过或未完成，请核对中文后重试');
-      }
-      batch.forEach((entry, i) => entry.set(texts[i]));
     }
     return english;
   }

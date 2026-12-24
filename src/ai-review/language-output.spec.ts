@@ -101,6 +101,15 @@ describe('商务邮件润色', () => {
     expect(() => email('Hello', 'Hello', 'Best', 'Alex')).toThrow('署名');
     expect(() => email('Hello', 'Hello', 'Best,\nAlex')).toThrow('结束语');
   });
+  it('原文署名同时出现在正文和署名字段时仅保留一次', () => {
+    expect(
+      email('Hello.\nBest,\nAlex', 'Hello.\nBest,\nAlex', 'Best', 'Alex'),
+    ).toBe('Hello.\n\nBest,\nAlex');
+    expect(() =>
+      email('Hello.\nBest,\nAlex', 'Best,\nAlex', 'Best', 'Alex'),
+    ).toThrow('正文');
+    expect(languagePrompt(task)).toContain('不从称呼推断姓名');
+  });
   it('普通润色不加邮件结束语', () => {
     expect(
       languageOutput(
@@ -117,6 +126,11 @@ describe('语言助手单位与金额格式', () => {
     (mode) => {
       const generate = languagePrompt({ ...task, mode });
       const review = numberReviewPrompt(mode, 'zh');
+      expect(generate).toContain('待确认不等于已预订');
+      for (const prompt of [generate, review, numberReviewPrompt(mode, 'en')]) {
+        expect(prompt).toContain('前导零');
+        expect(prompt).toContain('司机号码110保留110');
+      }
       for (const prompt of [generate, review]) {
         expect(prompt).toContain('RMB 1,035');
         expect(prompt).toContain('RMB 88');
