@@ -2,6 +2,28 @@ import type { MailReadingMessage } from './mail.types';
 
 const PREVIEW_LENGTH = 160;
 
+// Quotes have already been deduplicated and anchored in reading order.
+// Search the full visible turns before the response trims older bodies.
+export function firstMailMatch(
+  messages: MailReadingMessage[],
+  keyword?: string,
+) {
+  const term = keyword?.trim().toLowerCase();
+  if (!term) return;
+  for (const message of messages) {
+    for (const quote of message.quotedHistory) {
+      if (quote.body.toLowerCase().includes(term))
+        return {
+          sourceMessageId: quote.sourceMessageId,
+          quotePosition: quote.position,
+        };
+    }
+    if ((message.authoredBody ?? message.body).toLowerCase().includes(term))
+      return { sourceMessageId: message.id };
+  }
+  return null;
+}
+
 function preview(body: string): { body: string; bodyDeferred?: true } {
   if (body.length <= PREVIEW_LENGTH) return { body };
   const text = body.replace(/\s+/g, ' ').trim();

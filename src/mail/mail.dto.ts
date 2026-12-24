@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { ReplyTextRun } from './mail-format';
-import { OmitType } from '@nestjs/swagger';
+import { OmitType, PickType } from '@nestjs/swagger';
 import { CustomerNotesDto } from '../whatsapp/whatsapp.dto';
 import {
   IsArray,
@@ -36,6 +36,7 @@ export class MailListQuery extends PaginationQueryDto {
     'all' | 'unassigned' | 'mine';
   @IsOptional() @IsString() @MaxLength(200) declare keyword?: string;
 }
+export class MailDetailQuery extends PickType(MailListQuery, ['keyword']) {}
 export class MailBodyQuery {
   @IsIn(['current', 'original', 'quote']) part:
     'current' | 'original' | 'quote';

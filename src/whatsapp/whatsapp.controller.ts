@@ -144,6 +144,7 @@ export class WhatsappController {
     return this.service.enqueueImageBatch(id, input, user);
   }
   @Get('conversations')
+  @Header('Cache-Control', 'private, no-store')
   @Permissions('whatsapp:conversation:list')
   list(@Query() query: ChatListQuery, @CurrentUser() user: AuthenticatedUser) {
     return this.service.list(query, user);
