@@ -119,18 +119,32 @@ async function main() {
                     {
                       i: 0,
                       items: [
-                        { kind: 'knowledge', title: '避峰', body: '早点出发' },
                         {
-                          kind: 'resource',
-                          title: '测试地点',
-                          body: '公交站点',
-                          target: '测试点',
+                          kind: 'knowledge',
+                          title: '避峰',
+                          body: '早点出发',
+                          evidence: '早点出发',
                         },
+                      ],
+                    },
+                    { i: 1, items: [] },
+                    {
+                      i: 2,
+                      items: [
                         {
-                          kind: 'resource',
-                          title: '站点补充',
-                          body: '另一地点',
-                          target: '另一测试点',
+                          kind: 'conflict',
+                          title: '同日单程票价',
+                          claims: ['单程15元', '单程30元'],
+                        },
+                      ],
+                    },
+                    {
+                      i: 3,
+                      items: [
+                        {
+                          kind: 'conflict',
+                          title: '票价',
+                          claims: ['单程15元', '单程30元'],
                         },
                       ],
                     },
@@ -157,7 +171,13 @@ async function main() {
       );
     };
     const file = new FormData();
-    file.append('file', new Blob(['避峰请早点出发']), 'test.txt');
+    file.append(
+      'file',
+      new Blob([
+        '避峰请早点出发，测试点和另一测试点是公交站。\n接车点在哪里？\n同日票价，甲称单程15元，乙称单程30元。\n单程15元，返程未核。\n缺少模型输出',
+      ]),
+      'test.txt',
+    );
     const upload = await h.call(manager, 'POST', base + '/files', file, 201);
     assert.equal(
       (await h.call(manager, 'POST', base + '/files', file, 201)).id,
@@ -168,11 +188,75 @@ async function main() {
       h.call<{
         list: {
           id: string;
-          candidates: { id: string; version: number; kind: string }[];
+          state: string;
+          warning: string;
+          candidates: {
+            id: string;
+            version: number;
+            kind: string;
+            content: { body: string };
+          }[];
         }[];
       }>(manager, 'GET', path + '/parts');
-    const part = (await parts()).list[0].id;
-    await h.call(manager, 'POST', path + '/extract', { parts: [part] }, 201);
+    const selected = (await parts()).list.map((p) => p.id);
+    const part = selected[0];
+    const extracted = await h.call<{ results: { state: string }[] }>(
+      manager,
+      'POST',
+      path + '/extract',
+      { parts: selected },
+      201,
+    );
+    const after = (await parts()).list;
+    const states = ['done', 'skipped', 'done', 'skipped', 'failed'];
+    assert.deepEqual(
+      extracted.results.map((r) => r.state),
+      states,
+    );
+    assert.deepEqual(
+      after.map((r) => r.state),
+      states,
+    );
+    assert.deepEqual(
+      after.map((r) => r.candidates.map((c) => c.kind)),
+      [['knowledge'], [], ['question'], [], []],
+    );
+    assert.match(after[1].warning, /没有可提取/);
+    assert.equal(after[2].candidates[0].content.body, '单程15元\n单程30元');
+    await h.call(
+      manager,
+      'POST',
+      path + '/extract',
+      { parts: selected.slice(0, 4) },
+      201,
+    );
+    assert.equal(calls, 1);
+    // Resource routing remains available through manual review.
+    await h.call(
+      manager,
+      'POST',
+      path + '/decisions',
+      {
+        action: 'replace',
+        items: [{ id: after[0].candidates[0].id, version: 1 }],
+        values: [
+          { kind: 'knowledge', title: '避峰', body: '早点出发' },
+          {
+            kind: 'resource',
+            title: '测试地点',
+            body: '公交站点',
+            target: '测试点',
+          },
+          {
+            kind: 'resource',
+            title: '站点补充',
+            body: '另一地点',
+            target: '另一测试点',
+          },
+        ],
+      },
+      201,
+    );
     const candidates = (await parts()).list[0].candidates;
     const candidate = candidates.find((c) => c.kind === 'knowledge')!;
     const items = candidates

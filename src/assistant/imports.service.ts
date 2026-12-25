@@ -7,6 +7,11 @@ import type { InquiryDocumentFile } from '../inquiries/parse-inquiry-document';
 import { WebsiteService } from '../website/website.service';
 import { article, Knowledge } from './knowledge.service';
 import { Models } from './models.service';
+import {
+  extractionPrompt,
+  extractionResponse,
+  extractPart,
+} from './extraction';
 import { segments } from './files';
 import {
   audit,
@@ -336,31 +341,28 @@ export class Imports {
       const out = await this.models
         .json(
           { feature: 'knowledge', userId: u.id, step: 'extract' },
-          '按编号逐段分流，可一段多条。输出 {"rows":[{"i":0,"items":[{"kind":"resource|knowledge|question|archive","title":"标题","body":"完整建议","category":"分类","target":"精确资源名","field":"字段","value":"值和单位","conditions":"限制例外或待问对象"}]}]}。明确的开放时间票价路程为 resource，避峰和经验为 knowledge，问题与待核为 question，过期资料为 archive。严禁推测和合并方向。',
+          extractionPrompt,
           active.map((r, i) => ({ i, text: r.body })),
-          z.object({
-            rows: z.array(
-              z.object({ i: z.int(), items: z.array(suggestion).max(30) }),
-            ),
-          }),
+          extractionResponse,
         )
         .catch(() => null);
       for (const [i, p] of active.entries()) {
-        const items = out?.rows.find((r) => r.i === i)?.items ?? [];
-        for (const item of items)
+        const items = extractPart(out, i, p.body);
+        for (const item of items ?? [])
           await m.query(
             'INSERT INTO website_kb_candidates(part_id,kind,content,config_version) VALUES($1,$2,$3,$4)',
-            [p.id, item.kind, item, config.version],
+            [p.id, item.kind, suggestion.parse(item), config.version],
           );
-        const state = items.length ? 'done' : 'failed';
-        await m.query('UPDATE website_kb_parts SET state=$2 WHERE id=$1', [
-          p.id,
-          state,
-        ]);
+        const state = !items ? 'failed' : items.length ? 'done' : 'skipped';
+        const warning = state === 'skipped' ? '没有可提取的知识或事实冲突' : '';
+        await m.query(
+          'UPDATE website_kb_parts SET state=$2, warning=$3 WHERE id=$1',
+          [p.id, state, warning],
+        );
         results.push({
           id: p.id,
           state,
-          reason: items.length ? '' : '提取未完成，请缩小选区后重试',
+          reason: state === 'failed' ? '提取未完成，请缩小选区后重试' : warning,
         });
       }
       return { id, results };
