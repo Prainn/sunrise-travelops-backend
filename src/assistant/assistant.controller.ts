@@ -32,6 +32,31 @@ import { Models } from './models.service';
 import { Usage, usageFeatures } from './usage.service';
 import { Forms } from './forms.service';
 import { Imports } from './imports.service';
+const batchBody = () =>
+  ApiBody({
+    schema: {
+      type: 'object',
+      required: ['items'],
+      additionalProperties: false,
+      properties: {
+        items: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          description: '条目编号不可重复',
+          items: {
+            type: 'object',
+            required: ['id', 'version'],
+            additionalProperties: false,
+            properties: {
+              id: { type: 'string', format: 'uuid' },
+              version: { type: 'integer', minimum: 1 },
+            },
+          },
+        },
+      },
+    },
+  });
 const options = {
   limits: { fileSize: limits.bytes, files: 1, fields: 0 },
   defParamCharset: 'utf8',
@@ -125,6 +150,30 @@ export class AssistantController {
     @Body() b: unknown,
   ) {
     return this.knowledge.change(u, id, 'edit', b);
+  }
+  @Post('entries/batch-submit')
+  @Permissions('website:knowledge:edit')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '批量提交知识' })
+  @batchBody()
+  batchSubmit(@CurrentUser() u: User, @Body() b: unknown) {
+    return this.knowledge.batch(u, 'submit', b);
+  }
+  @Post('entries/batch-approve')
+  @Permissions('website:knowledge:review')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '批量审核知识' })
+  @batchBody()
+  batchApprove(@CurrentUser() u: User, @Body() b: unknown) {
+    return this.knowledge.batch(u, 'approve', b);
+  }
+  @Post('entries/batch-publish')
+  @Permissions('website:knowledge:publish')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '批量发布知识' })
+  @batchBody()
+  batchPublish(@CurrentUser() u: User, @Body() b: unknown) {
+    return this.knowledge.batch(u, 'publish', b);
   }
   @Post('entries/:id/submit')
   @Permissions('website:knowledge:edit')

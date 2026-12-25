@@ -56,6 +56,56 @@ export const actions = {
   disable: 'disable',
   recheck: 'review',
 } as const;
+const allowed: Record<string, string[]> = {
+  edit: [
+    'draft',
+    'returned',
+    'review',
+    'disabled',
+    'published',
+    'submitted',
+    'approved',
+  ],
+  submit: ['draft', 'returned', 'review'],
+  approve: ['submitted'],
+  return: ['submitted', 'approved'],
+  publish: ['approved'],
+  disable: [
+    'published',
+    'approved',
+    'submitted',
+    'draft',
+    'returned',
+    'review',
+  ],
+  recheck: ['published', 'disabled', 'review'],
+};
+const nextState = {
+  edit: 'draft',
+  submit: 'submitted',
+  approve: 'approved',
+  return: 'returned',
+  publish: 'published',
+  disable: 'disabled',
+  recheck: 'review',
+} as const;
+
+type BatchAction = 'submit' | 'approve' | 'publish';
+const batchInput = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({ id: uuid.transform((id) => id.toLowerCase()), version }),
+    )
+    .min(1)
+    .max(100)
+    .refine(
+      (items) => new Set(items.map((item) => item.id)).size === items.length,
+    ),
+});
+function validForPublish(a: Article, day: string) {
+  return Boolean(a.checkedOn && (!a.validTo || a.validTo >= day));
+}
+
 function canViewReview(u: Pick<User, 'permissions'>) {
   return ['review', 'publish', 'disable'].some((a) =>
     u.permissions.includes('website:knowledge:' + a),
@@ -83,10 +133,13 @@ export class Knowledge {
     const live = q.view === 'live';
     const entries = live
       ? `SELECT *, 'published' as state FROM (${liveEntries}) e WHERE coalesce((content->>'validFrom')::date,'-infinity') <= (now() at time zone 'Asia/Shanghai')::date`
-      : `SELECT e.id,e.version,e.owner_id,e.reason,e.published,e.updated_at,coalesce(e.draft,h.content) content,
+      : `SELECT e.id,e.version,e.owner_id,e.reason,e.published,e.updated_at,
+          ${q.view === 'review' ? "(SELECT max(r.created_at) FROM website_kb_history r WHERE r.entry_id=e.id AND r.action='submit') AS submitted_at," : ''}
+          coalesce(e.draft,h.content) content,
           EXISTS (SELECT 1 FROM jsonb_array_elements_text(coalesce(e.draft,h.content)->'parts') source(id)
                   WHERE NOT EXISTS (SELECT 1 FROM website_kb_parts p WHERE p.id=source.id::uuid AND p.body IS NOT NULL)) AS "sourceMissing",
-          case when h.content->>'validTo'<$3 AND e.draft IS NULL THEN 'review' ELSE e.state END state FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published WHERE ($4::uuid IS NULL OR e.owner_id=$4)`;
+          case when h.content->>'validTo'<$3 AND e.draft IS NULL THEN 'review' ELSE e.state END state FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published WHERE ($4::uuid IS NULL OR e.owner_id=$4)
+          ${q.view === 'review' ? "AND e.state <> 'draft'" : ''}`;
     return queryPage<{ id: string; state: string; content: Article }>(
       this.db,
       q,
@@ -98,7 +151,12 @@ export class Knowledge {
         q.keyword || null,
         ...(live ? [] : [today(), q.view === 'mine' ? u.id : null]),
       ],
-      live ? 'id' : 'updated_at DESC,id',
+      // Approval must not move the reviewed rows off the current page.
+      q.view === 'review'
+        ? 'submitted_at DESC NULLS LAST,id'
+        : live
+          ? 'id'
+          : 'updated_at DESC,id',
     );
   }
   // Resolve only the visible page. A reader without draft access may still
@@ -169,6 +227,112 @@ export class Knowledge {
     );
     return e;
   }
+  async batch(u: User, action: BatchAction, input: unknown) {
+    requireAction(u, 'website:knowledge:' + actions[action]);
+    const { items } = read(batchInput, input);
+    const failed: { id: string; message: string }[] = [];
+    const saved = await this.db.transaction(async (m) => {
+      // Lock in a consistent order across overlapping requests. Only read the owner's drafts on submit.
+      const rows = await m.query<(Entry & { reviewDay: string })[]>(
+        `SELECT e.id,e.version,e.state,coalesce(e.draft,h.content) AS draft,
+                to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS "reviewDay"
+         FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published
+         WHERE e.id=ANY($1::uuid[]) AND ($2::uuid IS NULL OR e.owner_id=$2)
+         ORDER BY e.id FOR UPDATE OF e`,
+        [items.map((i) => i.id), action === 'submit' ? u.id : null],
+      );
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      const parts = rows.flatMap((row) => row.draft?.parts ?? []);
+      const available = new Set(
+        parts.length
+          ? (
+              await m.query<{ id: string }[]>(
+                'SELECT id FROM website_kb_parts WHERE id=ANY($1::uuid[]) AND body IS NOT NULL ORDER BY id FOR SHARE',
+                [parts],
+              )
+            ).map((p) => p.id)
+          : [],
+      );
+      const changes: { id: string; version: number; content: Article }[] = [];
+      for (const { id, version } of items) {
+        const row = byId.get(id);
+        const draft = row?.draft;
+        if (!row) failed.push({ id, message: '记录不存在或已不可访问' });
+        else if (row.version !== version)
+          failed.push({ id, message: '内容已变化，请重新核对' });
+        else if (!draft || !allowed[action].includes(row.state))
+          failed.push({ id, message: '当前状态不能进行此操作' });
+        else if (action === 'publish' && !validForPublish(draft, row.reviewDay))
+          failed.push({ id, message: '请先重新核实有效期及核实日' });
+        else {
+          const ids = draft.parts.map((part) => part.toLowerCase());
+          if (
+            new Set(ids).size !== ids.length ||
+            ids.some((part) => !available.has(part))
+          ) {
+            failed.push({ id, message: '来源已移除或重复，请重新核实' });
+            continue;
+          }
+          const content =
+            action === 'approve'
+              ? { ...draft, checkedOn: row.reviewDay }
+              : draft;
+          changes.push({ id, version, content });
+        }
+      }
+      if (!changes.length) return changes;
+      const history = await m.query<{ entry_id: string }[]>(
+        `WITH changed AS (
+          UPDATE website_kb_entries e SET state=$2,version=e.version+1,reason='',updated_at=now(),
+            published=CASE WHEN $3='publish' THEN e.version+1 ELSE e.published END,
+            draft=CASE WHEN $3='publish' THEN NULL ELSE v.content END
+          FROM jsonb_to_recordset($1::jsonb) AS v(id uuid,version int,content jsonb)
+          WHERE e.id=v.id AND e.version=v.version RETURNING e.id,e.version,v.content
+        ) INSERT INTO website_kb_history(entry_id,version,action,actor,content)
+          SELECT id,version,$3,$4,content FROM changed RETURNING entry_id`,
+        [JSON.stringify(changes), nextState[action], action, u.id],
+      );
+      if (history.length !== changes.length) fail('内容已变化，请重新核对');
+      return changes;
+    });
+    const pending =
+      action === 'publish' && saved.length
+        ? await this.indexPublished(saved)
+        : 0;
+    return { completed: saved.length, failed, pending };
+  }
+
+  private async indexPublished(
+    rows: { id: string; version: number; content: Article }[],
+  ) {
+    // Publication has committed. A slow or unavailable embedding service must not trigger a repeat write.
+    const settings = await this.models.current().catch(() => null);
+    if (!settings) return rows.length;
+    if (!settings.vectors) return 0;
+    const deadline = Date.now() + 35000;
+    const queue = rows.values();
+    let pending = rows.length;
+    const worker = async () => {
+      while (Date.now() < deadline) {
+        const row = queue.next().value;
+        if (!row) return;
+        try {
+          await this.models.index(
+            settings,
+            row.id,
+            row.version + 1,
+            indexText(row.content),
+          );
+          pending--;
+        } catch {
+          // Report unindexed revisions in the response.
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, rows.length) }, worker));
+    return pending;
+  }
+
   async change(
     u: User,
     id: string,
@@ -206,30 +370,6 @@ export class Knowledge {
         : null;
       let draft = r.draft ?? last,
         published = r.published;
-      const allowed: Record<string, string[]> = {
-        edit: [
-          'draft',
-          'returned',
-          'review',
-          'disabled',
-          'published',
-          'submitted',
-          'approved',
-        ],
-        submit: ['draft', 'returned', 'review'],
-        approve: ['submitted'],
-        return: ['submitted', 'approved'],
-        publish: ['approved'],
-        disable: [
-          'published',
-          'approved',
-          'submitted',
-          'draft',
-          'returned',
-          'review',
-        ],
-        recheck: ['published', 'disabled', 'review'],
-      };
       if (!allowed[action].includes(r.state) || !draft)
         fail('当前状态不能进行此操作');
       if (action === 'edit') {
@@ -248,20 +388,11 @@ export class Knowledge {
       if (action === 'return' && !q.reason.trim()) fail('请填写退回原因', 400);
       if (action === 'disable' || action === 'recheck') published = null;
       if (action === 'publish') {
-        if (!draft.checkedOn || (draft.validTo && draft.validTo < today()))
+        if (!validForPublish(draft, r.reviewDay))
           fail('请先重新核实有效期及核实日');
         await this.sources(m, draft);
         published = r.version + 1;
       }
-      const state = {
-        edit: 'draft',
-        submit: 'submitted',
-        approve: 'approved',
-        return: 'returned',
-        publish: 'published',
-        disable: 'disabled',
-        recheck: 'review',
-      }[action];
       await m.query(
         'INSERT INTO website_kb_history(entry_id,version,action,actor,content) VALUES ($1,$2,$3,$4,$5)',
         [id, r.version + 1, action, u.id, draft],
@@ -269,7 +400,13 @@ export class Knowledge {
       return one<Entry>(
         m,
         'WITH saved AS (UPDATE website_kb_entries SET state=$2,version=version+1,published=$3,draft=$4,reason=$5,updated_at=now() WHERE id=$1 RETURNING *) SELECT * FROM saved',
-        [id, state, published, action === 'publish' ? null : draft, q.reason],
+        [
+          id,
+          nextState[action],
+          published,
+          action === 'publish' ? null : draft,
+          q.reason,
+        ],
       );
     });
     if (action === 'publish') {

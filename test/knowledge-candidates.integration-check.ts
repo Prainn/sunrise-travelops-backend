@@ -378,6 +378,18 @@ async function main() {
         )
       ).list.find((x) => x.id === entryId)?.sourceMissing;
     assert.equal(await missing(), true);
+    const batch = await h.call<{
+      completed: number;
+      failed: { message: string }[];
+    }>(
+      manager,
+      'POST',
+      '/website/assistant/entries/batch-submit',
+      { items: [{ id: entryId, version: 10 }] },
+      201,
+    );
+    assert.equal(batch.completed, 0);
+    assert.match(batch.failed[0].message, /来源已移除/);
     await h.call(
       manager,
       'POST',
@@ -408,8 +420,10 @@ async function main() {
       version: 10,
       content: { ...content, source: 'new.txt', parts: [newPart] },
     });
-    assert.equal(await missing(), false);
+    // Saving a replacement source returns the entry to the owner's drafts.
+    assert.equal(await missing(), undefined);
     await change('submit', 11);
+    assert.equal(await missing(), false);
     await change('approve', 12);
     await change('publish', 13);
     await h.call(manager, 'DELETE', '/website/assistant/files/' + newFile, {

@@ -274,6 +274,9 @@ function actionFor(
       check: '检查模型连接',
       createEntry: '新增知识草稿',
       editEntry: '修改知识草稿',
+      batchSubmit: '批量提交知识',
+      batchApprove: '批量审核知识',
+      batchPublish: '批量发布知识',
       submitEntry: '提交知识',
       approveEntry: '审核知识',
       returnEntry: '退回知识',
@@ -719,6 +722,18 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
           : item.ok === false
             ? 'failure'
             : 'unknown';
+    if (
+      controller === 'AssistantController' &&
+      ['batchSubmit', 'batchApprove', 'batchPublish'].includes(handler)
+    ) {
+      if (Array.isArray(body.items)) details.total = body.items.length;
+      if (!error && Array.isArray(item.failed)) {
+        details.completed = item.completed;
+        details.failed = item.failed.length;
+        details.pending = item.pending;
+        if (item.completed === 0) result = 'failure';
+      }
+    }
     if (controller === 'WhatsappAssistantController' && handler === 'translate')
       details.messageId = safeId(params.messageId);
     if (

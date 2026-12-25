@@ -44,6 +44,128 @@ type UsageRow = UsageMetrics & {
   actorName?: string | null;
   ownerName?: string | null;
 };
+async function checkBatches(owner: Actor, manager: Actor, other: Actor) {
+  const url = base + '/entries';
+  const article = {
+    title: '批量测试',
+    category: '测试',
+    body: '测试',
+    source: '测试',
+  };
+  const create = (actor: Actor) => h.call(actor, 'POST', url, article, 201);
+  const first = await create(owner),
+    second = await create(owner),
+    foreign = await create(other);
+  const items = [first, second].map(({ id }) => ({ id, version: 1 }));
+  const queue = (filter = '') =>
+    h.call<{
+      total: number;
+      list: { id: string; state: string; content: { checkedOn?: string } }[];
+    }>(
+      manager,
+      'GET',
+      url +
+        '?view=review&keyword=' +
+        encodeURIComponent(article.title) +
+        filter,
+    );
+  assert.equal((await queue()).total, 0);
+  assert.equal((await queue('&state=draft')).total, 0);
+  const submit = url + '/batch-submit';
+  for (const bad of [
+    [],
+    [items[0], items[0]],
+    Array.from({ length: 101 }, () => ({ id: randomUUID(), version: 1 })),
+    [{ ...items[0], content: article }],
+  ]) {
+    await h.call(
+      owner,
+      'POST',
+      submit,
+      { items: bad },
+      400,
+      'VALIDATION_ERROR',
+    );
+  }
+  type Result = {
+    completed: number;
+    pending: number;
+    failed: { id: string; message: string }[];
+  };
+  const submitted = await h.call<Result>(
+    owner,
+    'POST',
+    submit,
+    { items: [...items, { id: foreign.id, version: 1 }] },
+    201,
+  );
+  assert.equal(submitted.completed, 2);
+  assert.deepEqual(
+    submitted.failed.map((f) => f.id),
+    [foreign.id],
+  );
+  const before = await queue();
+  assert.equal(before.total, 2);
+  assert(before.list.every((r) => r.state === 'submitted'));
+  const approve = url + '/batch-approve';
+  const input = { items: [items[0], { id: second.id, version: 2 }] };
+  await h.call(owner, 'POST', approve, input, 403, 'AUTH_FORBIDDEN');
+  const approved = await h.call<Result>(manager, 'POST', approve, input, 201);
+  assert.equal(approved.completed, 1);
+  assert.deepEqual(
+    approved.failed.map((f) => f.id),
+    [first.id],
+  );
+  assert.equal(
+    (await h.call<Result>(manager, 'POST', approve, input, 201)).completed,
+    0,
+  );
+  const after = await queue();
+  assert.deepEqual(
+    after.list.map((r) => r.id),
+    before.list.map((r) => r.id),
+  );
+  assert.equal((await queue('&state=submitted')).total, 1);
+  const checked = after.list.find((r) => r.id === second.id);
+  assert.equal(checked?.state, 'approved');
+  assert.match(checked?.content.checkedOn ?? '', /^\d{4}-\d{2}-\d{2}$/);
+  const published = await h.call<Result>(
+    manager,
+    'POST',
+    url + '/batch-publish',
+    {
+      items: [
+        { id: first.id, version: 2 },
+        { id: second.id, version: 3 },
+      ],
+    },
+    201,
+  );
+  assert.equal(published.completed, 1);
+  assert.equal(published.pending, 0);
+  assert.deepEqual(
+    published.failed.map((f) => f.id),
+    [first.id],
+  );
+  assert.equal((await queue('&state=published')).total, 1);
+  await h.call(
+    manager,
+    'POST',
+    url + '/' + first.id + '/return',
+    { version: 2, reason: '测试' },
+    201,
+  );
+  assert.equal((await queue('&state=returned')).total, 1);
+  const history = await h.call<{ action: string }[]>(
+    manager,
+    'GET',
+    url + '/' + second.id + '/history',
+  );
+  assert.deepEqual(
+    history.map((r) => r.action),
+    ['publish', 'approve', 'submit', 'create'],
+  );
+}
 async function checkHistory(a: Actor) {
   const actor = await h.call<AuthenticatedUser>(a, 'GET', '/auth/me');
   const sid = randomUUID(),
@@ -1020,6 +1142,7 @@ async function main() {
     assert.match(reviewed.draft.checkedOn ?? '', /^\d{4}-\d{2}-\d{2}$/);
     await h.call(manager, 'POST', blankPath + '/publish', { version: 3 }, 201);
     await checkUsage(manager, a, b);
+    await checkBatches(a, manager, b);
     await checkHistory(a);
     general = 'chat';
     const [mail] = await h.db.query<{ id: string; messageId: string }[]>(
