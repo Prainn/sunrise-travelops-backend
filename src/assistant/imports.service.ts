@@ -52,6 +52,8 @@ const selected = z.strictObject({ id: uuid, version });
 type Candidate = {
   id: string;
   part_id: string;
+  result_id: string | null;
+  knowledgeState?: string;
   kind: string;
   version: number;
   state: string;
@@ -177,7 +179,8 @@ export class Imports {
          SELECT jsonb_agg(c ORDER BY c.id) FROM website_kb_candidates c
          WHERE c.part_id=p.id AND p.body IS NOT NULL
            AND c.state IN ('pending','ignored','drafted','saved')
-           AND ($2::text IS NULL OR c.kind=$2)
+           AND ($2::text IS NULL OR
+             CASE WHEN c.state='drafted' THEN 'knowledge' ELSE c.kind END=$2)
        ),'[]') candidates
        FROM website_kb_parts p WHERE file_id=$1 AND ($3::text IS NULL OR p.state=$3)
        ORDER BY ordinal`,
@@ -187,6 +190,19 @@ export class Imports {
       rows.filter((r) => !q.kind || r.candidates.length),
       q,
     );
+    const ids = new Set<string>();
+    for (const row of page.list) {
+      // A merged entry is shown once per source part, never across parts.
+      const seen = new Set<string>();
+      row.candidates = row.candidates.filter((c) => {
+        if (c.state !== 'drafted' || !c.result_id) return true;
+        if (seen.has(c.result_id)) return false;
+        seen.add(c.result_id);
+        ids.add(c.result_id);
+        return true;
+      });
+    }
+    const linked = await this.knowledge.forCandidates(u, [...ids]);
     const current = u.permissions.includes('website:config:list')
       ? await this.site.snapshot(this.db.manager, 'website')
       : null;
@@ -195,6 +211,27 @@ export class Imports {
       if (row.body) row.body = mask(row.body);
       row.location = mask(row.location);
       for (const c of row.candidates) {
+        if (c.state === 'drafted') {
+          c.kind = 'knowledge';
+          const entry = c.result_id && linked.get(c.result_id);
+          if (entry && entry.content?.title && entry.content.body) {
+            const { title, body, conditions, category } = entry.content;
+            c.knowledgeState = entry.state;
+            c.content = {
+              kind: 'knowledge',
+              title,
+              body,
+              conditions,
+              category,
+              target: '',
+              field: '',
+              value: '',
+            };
+          } else {
+            c.content.kind = 'knowledge';
+          }
+          continue;
+        }
         if (!current || !row.body || c.kind !== 'resource') continue;
         if (!previous.has(c.config_version))
           previous.set(

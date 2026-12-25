@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { IsolationHarness } from './business-isolation.harness';
 
+import { Knowledge } from '../src/assistant/knowledge.service';
+import { today } from '../src/website/catalog.schema';
+
 const h = new IsolationHarness({}, { aiReview: true, operationAudit: true });
 const file = randomUUID(),
   part = randomUUID(),
@@ -13,7 +16,9 @@ type Candidate = {
   version: number;
   config_version: number;
   kind: string;
-  content: { title: string; value?: string };
+  result_id: string;
+  knowledgeState?: string;
+  content: { title: string; body: string; value?: string; conditions?: string };
 };
 
 async function seed() {
@@ -150,6 +155,91 @@ async function main() {
       final.find((c) => c.content.title === '人工忽略')?.state,
       'ignored',
     );
+    const entryId = final.find((c) => c.id === children[1].id)!.result_id;
+    const entry = '/website/assistant/entries/' + entryId;
+    const linked = async (filter = '') =>
+      (await parts(filter)).list
+        .flatMap((p) => p.candidates)
+        .filter((c) => c.result_id === entryId);
+    const check = async (state: string) => {
+      const items = await linked('?kind=knowledge');
+      assert.equal(items.length, 1);
+      assert.equal(items[0].kind, 'knowledge');
+      assert.equal(items[0].knowledgeState, state);
+      return items[0].content;
+    };
+    const change = (action: string, version: number) =>
+      h.call(
+        manager,
+        'POST',
+        entry + '/' + action,
+        { version, reason: '核对' },
+        201,
+      );
+    const reader = {
+      id: randomUUID(),
+      permissions: ['website:knowledge:list', 'website:knowledge:import'],
+    };
+    const visible = async () =>
+      (await h.get(Knowledge).forCandidates(reader, [entryId])).get(entryId);
+    assert.equal((await check('draft')).title, '步行提示');
+    assert.equal((await linked('?kind=question')).length, 0);
+    assert.equal(await visible(), undefined);
+    await change('submit', 1);
+    await check('submitted');
+    await change('return', 2);
+    await check('returned');
+    const content = {
+      title: '最新步行提示',
+      body: '现场核对后已确认',
+      category: '经验',
+      conditions: '晴天',
+      source: '测试',
+      parts: [part],
+    };
+    await h.call(manager, 'PUT', entry, { version: 3, content });
+    await change('submit', 4);
+    await change('approve', 5);
+    await check('approved');
+    await change('publish', 6);
+    // Two candidates from this source were merged into one entry.
+    await h.db.query(
+      `INSERT INTO website_kb_candidates(part_id,kind,content,state,config_version,result_id)
+      VALUES($1,'knowledge','{"title":"旧建议"}','drafted',$2,$3)`,
+      [part, current.config_version, entryId],
+    );
+    const published = await check('published');
+    assert.equal(published.title, content.title);
+    assert.equal(published.body, content.body);
+    assert.equal(published.conditions, content.conditions);
+    assert.equal((await visible())?.content.checkedOn, today());
+    await h.db.query(
+      "UPDATE website_kb_history SET content=content || jsonb_build_object('validTo','2000-01-01') WHERE entry_id=$1 AND version=7",
+      [entryId],
+    );
+    await check('review');
+    assert.equal(await visible(), undefined);
+    await h.db.query(
+      "UPDATE website_kb_history SET content=content-'validTo' WHERE entry_id=$1 AND version=7",
+      [entryId],
+    );
+    await h.call(manager, 'PUT', entry, {
+      version: 7,
+      content: { ...content, body: '未发布修订' },
+    });
+    assert.equal((await check('draft')).body, '未发布修订');
+    assert.equal((await visible())?.content.body, content.body);
+    await change('disable', 8);
+    await check('disabled');
+    assert.equal(await visible(), undefined);
+    await change('recheck', 9);
+    await check('review');
+    const [original] = await h.db.query<{ kind: string; body: string }[]>(
+      "SELECT kind,content->>'body' AS body FROM website_kb_candidates WHERE id=$1",
+      [children[1].id],
+    );
+    assert.equal(original.kind, 'question');
+    assert.equal(original.body, '待核实');
     const hidden = await h.db.query<{ state: string }[]>(
       `SELECT state FROM website_kb_candidates
       WHERE part_id=$1 AND state IN ('split','legacy_ignored') ORDER BY state`,

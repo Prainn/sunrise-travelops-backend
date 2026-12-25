@@ -56,6 +56,12 @@ export const actions = {
   disable: 'disable',
   recheck: 'review',
 } as const;
+function canViewReview(u: Pick<User, 'permissions'>) {
+  return ['review', 'publish', 'disable'].some((a) =>
+    u.permissions.includes('website:knowledge:' + a),
+  );
+}
+
 @Injectable()
 export class Knowledge {
   constructor(
@@ -72,13 +78,7 @@ export class Knowledge {
       }),
       input,
     );
-    if (
-      q.view === 'review' &&
-      !['review', 'publish', 'disable'].some((a) =>
-        u.permissions.includes('website:knowledge:' + a),
-      )
-    )
-      fail('没有审核权限', 403);
+    if (q.view === 'review' && !canViewReview(u)) fail('没有审核权限', 403);
     if (q.view === 'mine') requireAction(u, 'website:knowledge:edit');
     const rows = await this.db.query<
       { id: string; state: string; content: Article }[]
@@ -99,6 +99,37 @@ export class Knowledge {
       ),
       q,
     );
+  }
+  // Resolve only the visible page. A reader without draft access may still
+  // see a previous published version while an editor revises the entry.
+  async forCandidates(u: Pick<User, 'id' | 'permissions'>, ids: string[]) {
+    type Visible = { id: string; state: string; content: Article };
+    if (!ids.length) return new Map<string, Visible>();
+    const entries = await this.db.query<Visible[]>(
+      `WITH versions AS (
+         SELECT e.id, e.state, e.draft, h.content AS published,
+                ($2::boolean OR e.owner_id IS NOT DISTINCT FROM $3::uuid) AS can_read_draft
+         FROM website_kb_entries e
+         LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published
+         WHERE e.id=ANY($1::uuid[])
+       )
+       SELECT id, CASE
+           WHEN NOT can_read_draft THEN 'published'
+           WHEN draft IS NULL AND published->>'validTo'<$4 THEN 'review'
+           ELSE state END AS state,
+         CASE WHEN can_read_draft THEN coalesce(draft,published) ELSE published END AS content
+       FROM versions
+       WHERE can_read_draft OR (published IS NOT NULL
+         AND coalesce(published->>'validFrom','')<=$4
+         AND coalesce(published->>'validTo','9999-12-31')>=$4)`,
+      [
+        ids,
+        canViewReview(u),
+        u.permissions.includes('website:knowledge:edit') ? u.id : null,
+        today(),
+      ],
+    );
+    return new Map(entries.map((e) => [e.id, e]));
   }
   async history(u: User, id: string) {
     const e = await one<Entry>(
@@ -153,9 +184,11 @@ export class Knowledge {
       input,
     );
     const e = await this.db.transaction(async (m) => {
-      const r = await one<Entry>(
+      // Use the same transaction timestamp as website_kb_history.created_at.
+      const r = await one<Entry & { reviewDay: string }>(
         m,
-        'SELECT * FROM website_kb_entries WHERE id=$1 FOR UPDATE',
+        `SELECT *, to_char(now() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS "reviewDay"
+         FROM website_kb_entries WHERE id=$1 FOR UPDATE`,
         [id],
       );
       checkVersion(r.version, q.version);
@@ -204,6 +237,7 @@ export class Knowledge {
           requireAction(u, 'website:knowledge:review');
         draft = q.content;
       }
+      if (action === 'approve') draft = { ...draft, checkedOn: r.reviewDay };
       if (action === 'return' && !q.reason.trim()) fail('请填写退回原因', 400);
       if (action === 'disable' || action === 'recheck') published = null;
       if (action === 'publish') {
