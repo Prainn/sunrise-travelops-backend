@@ -214,7 +214,7 @@ export async function digestParts(
       })[]
     >(
       `SELECT d.id AS job,d.kind,d.recipient_id AS recipient,l.business_unit AS "businessUnit",l.operator_id AS "operatorId",
-       l.loss,l.reviewed_at AS "reviewedAt",l.operated,l.proposal_sent AS "proposalSent",l.order_status AS "orderStatus"
+       l.loss,l.reviewed_at AS "reviewedAt",l.operated,l.order_status AS "orderStatus"
        FROM feishu_ledger_notifications d JOIN direct_ledgers l ON l.id=d.ledger_id
        WHERE d.id=ANY($1::uuid[]) AND d.status='pending'`,
       [ledgers],
