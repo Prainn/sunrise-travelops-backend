@@ -27,7 +27,7 @@ describe('inquiry document upload and global error responses', () => {
     app.useLogger(false);
     app.useGlobalFilters(new ApiExceptionFilter());
     app.useGlobalInterceptors(new ResponseInterceptor(new Reflector()));
-    await app.init();
+    await app.listen(0, '127.0.0.1');
     server = app.getHttpServer() as Server;
   });
   afterEach(() => jest.restoreAllMocks());

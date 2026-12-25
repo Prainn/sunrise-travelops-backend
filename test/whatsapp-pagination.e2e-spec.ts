@@ -52,7 +52,7 @@ describe('Standalone WhatsApp pagination without a business database', () => {
       }),
     );
     app.enableCors(createCorsOptions(['https://business.example']));
-    await app.init();
+    await app.listen(0, '127.0.0.1');
   });
   beforeEach(() => {
     jest.clearAllMocks();
