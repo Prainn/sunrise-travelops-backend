@@ -1,3 +1,4 @@
+import { uploadImages } from '../common/batch-upload';
 import { inboxSearchSql } from '../website/inbox-search';
 import {
   lockedVehicle,
@@ -1566,13 +1567,26 @@ export class WhatsappService {
     file: Express.Multer.File,
     user: AuthenticatedUser,
   ) {
+    await this.checkImageUpload(id, user);
+    return this.media.upload(file.buffer, file.originalname, user, id);
+  }
+  async uploadImages(
+    id: string,
+    files: Express.Multer.File[],
+    user: AuthenticatedUser,
+  ) {
+    await this.checkImageUpload(id, user);
+    return uploadImages(files, (file) =>
+      this.media.upload(file.buffer, file.originalname, user, id),
+    );
+  }
+  private async checkImageUpload(id: string, user: AuthenticatedUser) {
     chatPermission(user, 'whatsapp:message:send');
     const c = await this.conversation(id, user);
     mutableChat(c);
     assertWindow(c.lastInboundAt);
     if (c.state !== 'open') chatFail('CONFLICT', '请先重新打开会话', 409);
     // Draft upload does not send or bypass the environment's SEND_ENABLED switch.
-    return this.media.upload(file.buffer, file.originalname, user, id);
   }
   async confirmFailed(id: string, messageId: string, user: AuthenticatedUser) {
     chatPermission(user, 'whatsapp:message:send');

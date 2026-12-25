@@ -7,7 +7,7 @@ import type { TourGuideServiceInputDto } from './tour.dto';
 import { validateServiceDates } from './tour-rules';
 import {
   diagnoseGuide,
-  loadGuideAvailability,
+  loadGuideAvailabilities,
   ConflictConfirmation,
 } from './guide-availability';
 import type { GuideUnavailableReasonResponse } from './tour.dto';
@@ -152,6 +152,24 @@ export async function prepareGuideServices(
         });
     }
   }
+  const checks = inputs.map((input, index) => {
+    try {
+      validateServiceDates(input.serviceStartDate, input.serviceEndDate);
+    } catch {
+      reject('服务开始日期不能晚于结束日期，且必须为真实日期', index, input.id);
+    }
+    const query = {
+      language: input.language,
+      serviceStartDate: input.serviceStartDate,
+      serviceEndDate: input.serviceEndDate,
+      excludeTourId: tourId ?? undefined,
+      otherServices: inputs.filter((_, i) => i !== index),
+      page: 1,
+      pageSize: 1,
+    };
+    return { query, guideId: input.guideId };
+  });
+  const results = await loadGuideAvailabilities(manager, checks);
   const prepared: PreparedService[] = [];
   for (const [index, input] of inputs.entries()) {
     const old = input.id ? byId.get(input.id) : undefined;
@@ -166,11 +184,6 @@ export async function prepareGuideServices(
       old?.guide_id === input.guideId &&
       old.language === input.language &&
       timeUnchanged;
-    try {
-      validateServiceDates(input.serviceStartDate, input.serviceEndDate);
-    } catch {
-      reject('服务开始日期不能晚于结束日期，且必须为真实日期', index, input.id);
-    }
     const guide = byGuide.get(input.guideId);
     let confirmation: PreparedService['confirmation'];
     // Untouched historical rows retain their raw timestamps and do not invent consent.
@@ -184,21 +197,8 @@ export async function prepareGuideServices(
         (!guide || guide.status !== 'enabled' || guide.deleted_at != null)
       )
         reject('导游不可选', index, input.id);
-      const query = {
-        language: input.language,
-        serviceStartDate: input.serviceStartDate,
-        serviceEndDate: input.serviceEndDate,
-        excludeTourId: tourId ?? undefined,
-        otherServices: inputs.filter((_, i) => i !== index),
-        page: 1,
-        pageSize: 1,
-      };
-      const availability = await loadGuideAvailability(
-        manager,
-        query,
-        input.guideId,
-      );
-      const row = availability.rows[0];
+      const query = checks[index].query;
+      const row = results[index].rows[0];
       if (!row) {
         if (!retained) reject('导游不可选', index, input.id);
       } else {

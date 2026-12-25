@@ -478,6 +478,14 @@ async function main() {
         );
         assert(!result.list.some((g) => g.id === g1));
         assert(result.list.some((g) => g.id === g2));
+        const batch = await h.call<(typeof result)[]>(
+          linxi,
+          'POST',
+          '/tours/available-guides/batch',
+          { queries: [query, { ...query, otherServices: [] }] },
+        );
+        assert.deepEqual(batch[0], result);
+        assert(batch[1].list.some((g) => g.id === g1));
         await h.call(
           website,
           'POST',

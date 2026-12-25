@@ -77,6 +77,12 @@ function actionFor(
       )[handler],
       resultId: handler === 'create',
     };
+  if (controller === 'WhatsappController' && handler === 'uploadBatch')
+    return {
+      category: 'business-category',
+      label: '批量上传WhatsApp图片草稿',
+      parentKey: 'id',
+    };
   if (controller === 'WhatsappController' && handler === 'retryEvent')
     return { category: 'system-category', label: '重新处理接收事件' };
   if (
@@ -237,6 +243,10 @@ function actionFor(
   }
   if (controller === 'VehicleGalleryController') {
     const actions: Record<string, Action> = {
+      uploadBatch: {
+        category: 'website-config',
+        label: '批量上传独立站车型照片',
+      },
       upload: {
         category: 'website-config',
         label: '上传独立站车型照片',
@@ -644,6 +654,19 @@ export class OperationLogInterceptor implements CanActivate, NestInterceptor {
         ? 'pending'
         : 'success';
     const details: Record<string, unknown> = {};
+    if (handler === 'uploadBatch' && Array.isArray(value)) {
+      const rows = value as {
+        ok: boolean;
+        value?: { id?: string; assetId?: string };
+      }[];
+      details.total = rows.length;
+      details.failed = rows.filter((row) => !row.ok).length;
+      details.completed = rows.filter((row) => row.ok).length;
+      details.assetIds = rows
+        .filter((row) => row.ok)
+        .map((row) => safeId(row.value?.id ?? row.value?.assetId));
+      if (details.completed === 0) result = 'failure';
+    }
     const parent = action.parentKey ? params[action.parentKey] : undefined;
     if (parent)
       details.parentId = ['dictCode', 'typeCode'].includes(action.parentKey!)

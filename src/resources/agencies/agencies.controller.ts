@@ -38,12 +38,44 @@ import {
   UpdateAgencyDto,
 } from './dto/agency.dto';
 
+import {
+  IsArray,
+  IsInt,
+  ArrayMinSize,
+  ArrayMaxSize,
+  IsUUID,
+  ValidateNested,
+  Min,
+  Max,
+} from 'class-validator';
+import { Type } from 'class-transformer';
+class BranchRange {
+  @IsUUID() parentId: string;
+  @IsInt() @Min(0) @Max(2147483647) offset: number;
+  @IsInt() @Min(1) @Max(1000) limit: number;
+}
+class BranchesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => BranchRange)
+  ranges: BranchRange[];
+}
 @ApiTags('Resources')
 @ApiBearerAuth()
 @ApiCommonErrorResponses()
 @Controller('resources/agencies')
 export class AgenciesController {
   constructor(private readonly service: AgenciesService) {}
+  @Post('branches')
+  @HttpCode(200)
+  @Permissions('resource:agency:list')
+  @ApiOperation({ summary: '批量刷新组团社子级分支' })
+  @ApiSuccessResponse({ description: '按请求顺序返回各分支的 list 和 total' })
+  branches(@Body() body: BranchesDto) {
+    return this.service.branches(body.ranges);
+  }
   @Get()
   @Permissions('resource:agency:list')
   @ApiOperation({ summary: 'List organizing agencies' })

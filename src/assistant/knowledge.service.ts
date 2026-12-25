@@ -310,20 +310,22 @@ export class Knowledge {
     if (!settings) return rows.length;
     if (!settings.vectors) return 0;
     const deadline = Date.now() + 35000;
-    const queue = rows.values();
+    const queue = this.models.indexBatches(
+      settings,
+      rows.map((row) => ({
+        id: row.id,
+        version: row.version + 1,
+        body: indexText(row.content),
+      })),
+    );
     let pending = rows.length;
     const worker = async () => {
       while (Date.now() < deadline) {
-        const row = queue.next().value;
-        if (!row) return;
+        const batch = queue.next().value;
+        if (!batch) return;
         try {
-          await this.models.index(
-            settings,
-            row.id,
-            row.version + 1,
-            indexText(row.content),
-          );
-          pending--;
+          await this.models.indexBatch(settings, batch);
+          pending -= batch.length;
         } catch {
           // Report unindexed revisions in the response.
         }
@@ -418,7 +420,9 @@ export class Knowledge {
           [id, e.version],
         );
         const ok = await this.models
-          .index(s, id, e.version, indexText(h.content))
+          .indexBatch(s, [
+            { id, version: e.version, body: indexText(h.content) },
+          ])
           .then(
             () => true,
             () => false,

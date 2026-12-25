@@ -1391,7 +1391,28 @@ export class InquiriesService {
       .skip((query.page - 1) * query.pageSize)
       .take(query.pageSize)
       .getManyAndCount();
+    // Only expose day labels for authorized log targets on this page.
+    const targets = actor.permissions.includes('itinerary:list')
+      ? rows.filter(
+          (row) =>
+            row.targetType === 'itinerary' &&
+            row.changes.some((change) => change.path.endsWith('.dayIds')),
+        )
+      : [];
+    const itineraryDays = targets.length
+      ? await this.db.manager.query<
+          { itineraryId: string; id: string; dayNumber: number; date: string }[]
+        >(
+          `SELECT d.itinerary_id AS "itineraryId",d.id,d.day_number AS "dayNumber",d.date
+       FROM itinerary_days d JOIN itineraries t ON t.id=d.itinerary_id
+       JOIN (SELECT DISTINCT * FROM unnest($1::uuid[],$2::uuid[]) AS r(target,parent)) permitted
+       ON permitted.target=t.id AND permitted.parent=t.inquiry_id
+       WHERE NOT d.is_deleted ORDER BY d.itinerary_id,d.day_number`,
+          [targets.map((r) => r.targetId), targets.map((r) => r.inquiryId)],
+        )
+      : [];
     return {
+      itineraryDays,
       list: rows.map((row) => ({
         id: row.id,
         inquiryId: row.inquiryId,

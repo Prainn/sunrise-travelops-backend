@@ -45,6 +45,7 @@ import {
   TourNumberPreviewDto,
   TourNumberPreviewResponse,
   TourOperatorQueryDto,
+  TourGuideBatchDto,
   TourGuideQueryDto,
   TourGuideSearchResponse,
   TourLanguageQueryDto,
@@ -138,6 +139,17 @@ export class ToursController {
     return this.service.availableGuides(query, user);
   }
 
+  @Post('available-guides/batch')
+  @HttpCode(200)
+  @Permissions('tour:list')
+  @ApiOperation({ summary: '批量查询同一团队各段可用导游' })
+  @ApiSuccessResponse({ type: TourGuideSearchResponse, isArray: true })
+  availableGuideBatch(
+    @Body() body: TourGuideBatchDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.service.availableGuideBatch(body.queries, user);
+  }
   @Get('ratings')
   @Permissions('tour:rating:list')
   ratings(

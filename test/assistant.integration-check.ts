@@ -4,6 +4,7 @@ import { type Actor, IsolationHarness } from './business-isolation.harness';
 import { ReviewSettings } from '../src/ai-review/review-settings.service';
 import { WebsiteService } from '../src/website/website.service';
 import { callContext } from '../src/ai-review/call-meter';
+import { Models } from '../src/assistant/models.service';
 import { Chat } from '../src/assistant/chat.service';
 import type { AuthenticatedUser } from '../src/auth/auth.types';
 import { DataSource } from 'typeorm';
@@ -1144,6 +1145,46 @@ async function main() {
     await checkUsage(manager, a, b);
     await checkBatches(a, manager, b);
     await checkHistory(a);
+    const models = h.get(Models);
+    const config = { ...(await models.current()), workspace: 'ws-test' };
+    const published = await h.db.query<{ id: string; version: number }[]>(
+      'SELECT id,published AS version FROM website_kb_entries WHERE published IS NOT NULL LIMIT 2',
+    );
+    assert.equal(published.length, 2);
+    const previousFetch = globalThis.fetch;
+    let vectorCalls = 0;
+    try {
+      globalThis.fetch = (_url, init) => {
+        vectorCalls++;
+        assert(typeof init?.body === 'string');
+        const payload = JSON.parse(init.body) as { input: string[] };
+        assert.deepEqual(payload.input, ['first', 'second']);
+        return Promise.resolve(
+          Response.json({
+            data: [1, 0].map((index) => ({
+              index,
+              embedding: Array<number>(config.dimensions).fill(index + 1),
+            })),
+            usage: { total_tokens: 2 },
+          }),
+        );
+      };
+      await models.indexBatch(
+        config,
+        published.map((row, i) => ({ ...row, body: i ? 'second' : 'first' })),
+      );
+      assert.equal(vectorCalls, 1);
+      const vectors = await h.db.query<{ id: string; n: number }[]>(
+        'SELECT entry_id AS id,embedding[1] AS n FROM website_kb_vectors WHERE entry_id=ANY($1::uuid[])',
+        [published.map((row) => row.id)],
+      );
+      assert.deepEqual(
+        published.map((row) => vectors.find((v) => v.id === row.id)?.n),
+        [1, 2],
+      );
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
     general = 'chat';
     const [mail] = await h.db.query<{ id: string; messageId: string }[]>(
       `WITH thread AS (

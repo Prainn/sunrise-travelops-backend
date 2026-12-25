@@ -1,7 +1,7 @@
 import { nextBusinessCode } from '../../common/business-code';
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import { ErrorCode } from '../../common/constants/error-code';
 import { PageResult } from '../../common/types/page-result';
 import { HotelEntity } from './hotel.entity';
@@ -65,6 +65,11 @@ export class HotelsService {
       page,
       pageSize: query.pageSize,
     };
+  }
+  async details(ids: string[]) {
+    return (await this.hotels.findBy({ id: In(ids) })).map((item) =>
+      this.toResponse(item),
+    );
   }
   async get(id: string): Promise<HotelResponse> {
     return this.toResponse(

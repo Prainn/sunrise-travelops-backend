@@ -262,6 +262,16 @@ async function checkMixedHotels(owner: Actor, inquiryId: string) {
      VALUES ('HTL-964','四钻测试','Four','昆明',4,400,'roomNight'),
             ('HTL-965','五钻测试','Five','昆明',5,601,'roomNight') RETURNING id,rating`,
   );
+  const details = await h.call<{ id: string }[]>(
+    owner,
+    'POST',
+    '/resources/hotels/details',
+    { ids: hotels.map((hotel) => hotel.id) },
+  );
+  assert.deepEqual(
+    details.map((item) => item.id).sort(),
+    hotels.map((item) => item.id).sort(),
+  );
   const data = draft();
   for (const night of data.dailyPlans) night.overnightDestination = '昆明';
   data.hotelPlans = hotels.map(({ id, rating }) => ({
@@ -287,6 +297,20 @@ async function checkMixedHotels(owner: Actor, inquiryId: string) {
     data,
     201,
   );
+  await h.db.query('UPDATE inquiry_logs SET changes=$2 WHERE target_id=$1', [
+    plan.id,
+    JSON.stringify([
+      { path: 'services.0.dayIds', before: [], after: ['day1'] },
+    ]),
+  ]);
+  const history = await h.call<{
+    itineraryDays: { id: string; itineraryId: string }[];
+  }>(owner, 'GET', '/inquiry-logs?inquiryId=' + inquiryId);
+  assert.deepEqual(
+    history.itineraryDays.map((day) => day.id),
+    plan.dailyPlans.map((day) => day.id),
+  );
+  assert(history.itineraryDays.every((day) => day.itineraryId === plan.id));
   const path = `/itineraries/${plan.id}`;
   assert.deepEqual(
     plan.quote.options.map((option) => option.hotelTier),

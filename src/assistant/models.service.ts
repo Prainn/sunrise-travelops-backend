@@ -33,6 +33,7 @@ type Settings = Omit<z.infer<typeof config>, 'key'> & {
   cutover: Date;
   installed_at: Date;
 };
+type IndexItem = { id: string; version: number; body: string };
 export const liveEntries = `SELECT e.id,h.version,h.content FROM website_kb_entries e JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published
  WHERE coalesce((h.content->>'validTo')::date,'infinity') >= (now() at time zone 'Asia/Shanghai')::date`;
 export function indexText(content: {
@@ -226,6 +227,9 @@ export class Models {
     return parsed.data;
   }
   async embed(s: Settings, value: string, c: Call) {
+    return (await this.embedMany(s, [value], c))[0];
+  }
+  private async embedMany(s: Settings, values: string[], c: Call) {
     const key = this.settings.key(s);
     if (!key || !s.workspace) throw new ReviewFailure('未配置百炼');
     const r = await measured(this.db, s.model, c, async () => {
@@ -245,7 +249,7 @@ export class Models {
           },
           body: JSON.stringify({
             model: s.model,
-            input: mask(value),
+            input: values.map((value) => mask(value)),
             dimensions: s.dimensions,
             encoding_format: 'float',
           }),
@@ -256,15 +260,21 @@ export class Models {
         .object({
           data: z
             .array(
-              z.object({ embedding: z.array(z.number()).length(s.dimensions) }),
+              z.object({
+                index: z.int().nonnegative(),
+                embedding: z.array(z.number()).length(s.dimensions),
+              }),
             )
-            .length(1),
+            .length(values.length),
           usage: z.object({ total_tokens: z.int().nonnegative() }).optional(),
         })
         .parse(await res.json());
+      const ordered = data.data.sort((a, b) => a.index - b.index);
+      if (ordered.some((item, i) => item.index !== i))
+        throw new ReviewFailure('向量序号异常');
       const count = data.usage?.total_tokens;
       return {
-        vector: data.data[0].embedding,
+        vectors: ordered.map((item) => item.embedding),
         usage:
           count === undefined
             ? null
@@ -279,18 +289,46 @@ export class Models {
               },
       };
     });
-    return r.vector;
+    return r.vectors;
   }
-  async index(s: Settings, id: string, revision: number, body: string) {
-    const vector = await this.embed(s, body, {
-      feature: 'knowledge',
-      step: 'index',
-    });
-    await this.db.query(
-      `INSERT INTO website_kb_vectors SELECT $1,$2,$3,$4,$5::real[] WHERE EXISTS (SELECT 1 FROM website_kb_entries WHERE id=$1 AND published=$2) ON CONFLICT DO NOTHING`,
-      [id, revision, s.model, s.dimensions, vector],
+  *indexBatches(s: Settings, rows: IndexItem[]) {
+    const limit = s.model === 'text-embedding-v4' ? 10 : 20;
+    let batch: IndexItem[] = [];
+    let size = 0;
+    for (const item of rows) {
+      const bytes = Buffer.byteLength(item.body);
+      if (batch.length && (batch.length >= limit || size + bytes > 120000)) {
+        yield batch;
+        batch = [];
+        size = 0;
+      }
+      batch.push(item);
+      size += bytes;
+    }
+    if (batch.length) yield batch;
+  }
+  async indexBatch(s: Settings, rows: IndexItem[]) {
+    const vectors = await this.embedMany(
+      s,
+      rows.map((row) => row.body),
+      { feature: 'knowledge', step: 'index' },
     );
-    return vector;
+    await this.db.query(
+      `INSERT INTO website_kb_vectors(entry_id,version,model,dimensions,embedding)
+      SELECT v.id,v.version,$2,$3,v.embedding FROM jsonb_to_recordset($1::jsonb) AS v(id uuid,version int,embedding real[])
+      JOIN website_kb_entries e ON e.id=v.id AND e.published=v.version ON CONFLICT DO NOTHING`,
+      [
+        JSON.stringify(
+          rows.map(({ id, version }, i) => ({
+            id,
+            version,
+            embedding: vectors[i],
+          })),
+        ),
+        s.model,
+        s.dimensions,
+      ],
+    );
   }
   private async reindex(s: Settings) {
     const missing = await this.db.query<
@@ -303,7 +341,12 @@ export class Models {
       `SELECT * FROM (${liveEntries}) e WHERE NOT EXISTS (SELECT 1 FROM website_kb_vectors v WHERE v.entry_id=e.id AND v.version=e.version AND v.model=$1 AND v.dimensions=$2)`,
       [s.model, s.dimensions],
     );
-    for (const row of missing)
-      await this.index(s, row.id, row.version, indexText(row.content));
+    const items = missing.map(({ id, version, content }) => ({
+      id,
+      version,
+      body: indexText(content),
+    }));
+    for (const batch of this.indexBatches(s, items))
+      await this.indexBatch(s, batch);
   }
 }

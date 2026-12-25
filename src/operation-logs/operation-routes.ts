@@ -40,6 +40,7 @@ const mailCommands: Record<string, string> = {
   unblockSender: '解除邮件地址黑名单',
   deleteMessage: '删除邮件',
   attach: '添加邮件附件',
+  attachBatch: '批量添加邮件附件',
   remove: '移除邮件附件',
   send: '发送回复',
   inquiry: '从来信新增询盘',

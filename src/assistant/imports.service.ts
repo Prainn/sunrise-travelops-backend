@@ -16,7 +16,6 @@ import {
 } from './extraction';
 import { segments } from './files';
 import {
-  audit,
   checkVersion,
   fail,
   mask,
@@ -381,16 +380,19 @@ export class Imports {
           });
           continue;
         }
-        for (const item of items ?? [])
-          await m.query(
-            'INSERT INTO website_kb_candidates(part_id,kind,content,config_version) VALUES($1,$2,$3,$4)',
-            [
-              p.id,
-              item.kind,
-              { ...suggestion.parse(item), evidence: item.evidence },
-              config.version,
-            ],
-          );
+        await m.query(
+          `INSERT INTO website_kb_candidates(part_id,kind,content,config_version) SELECT $1,item->>'kind',item,$2 FROM jsonb_array_elements($3::jsonb) item`,
+          [
+            p.id,
+            config.version,
+            JSON.stringify(
+              (items ?? []).map((item) => ({
+                ...suggestion.parse(item),
+                evidence: item.evidence,
+              })),
+            ),
+          ],
+        );
         results.push({
           id: p.id,
           state,
@@ -460,16 +462,19 @@ export class Imports {
                reviewer=$2,updated_at=now() WHERE id=$1`,
             [original.id, u.id],
           );
-          for (const item of q.values)
-            await m.query(
-              'INSERT INTO website_kb_candidates(part_id,kind,content,config_version) VALUES($1,$2,$3,$4)',
-              [
-                original.part_id,
-                item.kind,
-                { ...item, evidence: original.content.evidence },
-                original.config_version,
-              ],
-            );
+          await m.query(
+            `INSERT INTO website_kb_candidates(part_id,kind,content,config_version) SELECT $1,item->>'kind',item,$2 FROM jsonb_array_elements($3::jsonb) item`,
+            [
+              original.part_id,
+              original.config_version,
+              JSON.stringify(
+                q.values.map((item) => ({
+                  ...item,
+                  evidence: original.content.evidence,
+                })),
+              ),
+            ],
+          );
         }
         return { id };
       }
@@ -532,13 +537,24 @@ export class Imports {
         [...merged.values()],
         u,
       );
-      for (const item of q.items) {
-        await m.query(
-          "UPDATE website_kb_candidates SET state='saved',version=version+1,reviewer=$2,result_id=$3,updated_at=now() WHERE id=$1",
-          [item.id, u.id, item.change.record.id],
-        );
-        await audit(m, u, '导入独立站资源', item.id);
-      }
+      await m.query(
+        `WITH saved AS (
+          UPDATE website_kb_candidates c SET state='saved',version=c.version+1,reviewer=$2,result_id=i.target,updated_at=now()
+          FROM jsonb_to_recordset($1::jsonb) AS i(id uuid,target uuid) WHERE c.id=i.id RETURNING c.id)
+        INSERT INTO operation_logs(category,action,success,result,actor_id,actor_name,scope,detail)
+        SELECT 'ai','导入独立站资源',true,'success',$2,$3,$4,jsonb_build_object('recordId',id) FROM saved`,
+        [
+          JSON.stringify(
+            q.items.map((item) => ({
+              id: item.id,
+              target: item.change.record.id,
+            })),
+          ),
+          u.id,
+          u.nickname,
+          u.scope,
+        ],
+      );
       return { id, version: saved.version };
     });
   }

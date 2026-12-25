@@ -339,7 +339,10 @@ export class MailReplies {
     user: AuthenticatedUser,
   ) {
     if (!file?.buffer.length) mailFail('VALIDATION_ERROR', '请选择附件', 400);
-    await this.reply(this.db.manager, thread, id, user);
+    return this.attachMany(thread, id, [file], user);
+  }
+  private async attachmentName(file: Express.Multer.File) {
+    if (!file?.buffer.length) mailFail('VALIDATION_ERROR', '请选择附件', 400);
     let name: string;
     const type = outboundAttachmentType(file.originalname);
     if (!type) mailFail('VALIDATION_ERROR', '仅支持发送 PDF 和图片附件', 400);
@@ -364,16 +367,50 @@ export class MailReplies {
         decoded.replace(/\.[^./\\]+$/, '') + '.' + image.ext,
       );
     }
-    const fileId = randomUUID(),
-      key = mailObjectKey(this.media.environment, thread, fileId);
+    return name;
+  }
+  async attachMany(
+    thread: string,
+    id: string,
+    files: Express.Multer.File[],
+    user: AuthenticatedUser,
+  ) {
+    await this.reply(this.db.manager, thread, id, user);
+    const pending: {
+      fileId: string;
+      key: string;
+      name: string;
+      buffer: Buffer;
+    }[] = [];
+    for (const file of files) {
+      const fileId = randomUUID();
+      pending.push({
+        fileId,
+        key: mailObjectKey(this.media.environment, thread, fileId),
+        name: await this.attachmentName(file),
+        buffer: file.buffer,
+      });
+    }
     try {
       return await this.db.transaction(async (m) => {
         const draft = await this.reply(m, thread, id, user, true);
         this.editable(draft, draft.version);
-        await this.storage.putMail(key, file.buffer, file.buffer.length);
+        for (const file of pending)
+          await this.storage.putMail(file.key, file.buffer, file.buffer.length);
         await m.query(
-          'INSERT INTO mail_attachments(id,message_id,file_name,size_bytes,object_key) VALUES($1,$2,$3,$4,$5)',
-          [fileId, id, name, file.buffer.length, key],
+          `INSERT INTO mail_attachments(id,message_id,file_name,size_bytes,object_key)
+       SELECT f.id,$1,f.name,f.size,f.key FROM jsonb_to_recordset($2::jsonb) AS f(id uuid,name text,size int,key text)`,
+          [
+            id,
+            JSON.stringify(
+              pending.map(({ fileId, name, key, buffer }) => ({
+                id: fileId,
+                name,
+                key,
+                size: buffer.length,
+              })),
+            ),
+          ],
         );
         await m.query(
           'UPDATE mail_messages SET version=version+1,updated_at=now() WHERE id=$1',
@@ -382,12 +419,16 @@ export class MailReplies {
         return this.reply(m, thread, id, user);
       });
     } catch (error) {
-      // A lost commit response may still have attached the file.
-      const [saved] = await this.db.query<{ id: string }[]>(
-        'SELECT id FROM mail_attachments WHERE id=$1',
-        [fileId],
+      // Never remove committed objects when a commit acknowledgement is lost.
+      const saved = await this.db.query<{ id: string }[]>(
+        'SELECT id FROM mail_attachments WHERE id=ANY($1::uuid[])',
+        [pending.map((f) => f.fileId)],
       );
-      if (!saved) await this.storage.remove([key]).catch(() => undefined);
+      const orphaned = pending
+        .filter((f) => !saved.some((row) => row.id === f.fileId))
+        .map((f) => f.key);
+      if (orphaned.length)
+        await this.storage.remove(orphaned).catch(() => undefined);
       throw error;
     }
   }

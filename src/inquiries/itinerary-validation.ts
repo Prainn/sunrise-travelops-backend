@@ -6,7 +6,7 @@ import {
 } from './vehicle-pax-pricing';
 import { ResourceStatus } from '../resources/common/resource.constants';
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { EntityManager, In } from 'typeorm';
+import { EntityManager, FindOptionsWhere, In } from 'typeorm';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { CityEntity } from '../resources/cities/city.entity';
 import { HotelEntity } from '../resources/hotels/hotel.entity';
@@ -87,12 +87,12 @@ export class ItineraryValidation {
     }
   }
 
-  private async validateDailyItem(
-    manager: EntityManager,
+  private validateDailyItem(
+    resource: RestaurantEntity | AttractionEntity | undefined,
     item: ItineraryInput['dailyPlans'][number]['items'][number],
     oldItem: ItineraryInput['dailyPlans'][number]['items'][number] | undefined,
     checkReason: boolean,
-  ): Promise<void> {
+  ): void {
     if (oldItem)
       Object.assign(item, {
         resourceName: oldItem.resourceName,
@@ -104,11 +104,6 @@ export class ItineraryValidation {
       });
     else {
       const isRestaurant = item.type === 'restaurant';
-      const resource = await manager.findOne<
-        RestaurantEntity | AttractionEntity
-      >(isRestaurant ? RestaurantEntity : AttractionEntity, {
-        where: { id: item.resourceId! },
-      });
       if (
         !resource ||
         resource.deletedAt ||
@@ -268,10 +263,34 @@ export class ItineraryValidation {
           invalid('餐食安排与行程餐次不符，请重新选择');
       }
     });
-    for (const item of [
+    const dailyItems = [
       ...plan.dailyPlans,
       ...(plan.deletedDays ?? []).map((entry) => entry.day),
-    ].flatMap((day) => day.items)) {
+    ].flatMap((day) => day.items);
+    async function resources<T extends { id: string }>(
+      entity: new () => T,
+      ids: string[],
+    ) {
+      const records = ids.length
+        ? await manager.find(entity, {
+            where: { id: In([...new Set(ids)]) } as FindOptionsWhere<T>,
+          })
+        : [];
+      return new Map(records.map((row) => [row.id.toLowerCase(), row]));
+    }
+    const restaurants = await resources(
+      RestaurantEntity,
+      dailyItems.flatMap((item) =>
+        item.type === 'restaurant' && item.resourceId ? [item.resourceId] : [],
+      ),
+    );
+    const attractions = await resources(
+      AttractionEntity,
+      dailyItems.flatMap((item) =>
+        item.type === 'attraction' && item.resourceId ? [item.resourceId] : [],
+      ),
+    );
+    for (const item of dailyItems) {
       if (item.unitCost !== null) item.unitCost = roundMoney(item.unitCost);
       if (item.type === 'restaurant' && !item.mealSlot)
         invalid('请选择餐食对应的餐次');
@@ -308,7 +327,15 @@ export class ItineraryValidation {
           old,
           checkReason,
         );
-      } else await this.validateDailyItem(manager, item, old, checkReason);
+      } else
+        this.validateDailyItem(
+          (item.type === 'restaurant' ? restaurants : attractions).get(
+            item.resourceId?.toLowerCase() ?? '',
+          ),
+          item,
+          old,
+          checkReason,
+        );
       if (
         item.unit === 'table' &&
         item.tableCount == null &&
@@ -341,6 +368,10 @@ export class ItineraryValidation {
                 item.quantity,
               );
     }
+    const hotels = await resources(
+      HotelEntity,
+      plan.hotelPlans.flatMap((g) => g.hotels.map((h) => h.hotelId)),
+    );
     for (const group of plan.hotelPlans) {
       // One hotel per tier and active overnight day; days of one city may differ.
       unique(group.hotels.map((h) => h.dayId ?? ''));
@@ -373,9 +404,7 @@ export class ItineraryValidation {
                 : roundMoney(selection.unitCost),
           });
         else {
-          const hotel = await manager.findOneBy(HotelEntity, {
-            id: selection.hotelId,
-          });
+          const hotel = hotels.get(selection.hotelId.toLowerCase());
           if (
             !hotel ||
             hotel.status !== ResourceStatus.Enabled ||
@@ -422,6 +451,16 @@ export class ItineraryValidation {
       group.hotels.sort((a, b) => dayIndex(a) - dayIndex(b));
     }
     const itineraryEndDate = dateAt(plan.startDate, plannedDays - 1);
+    const transports = await resources(
+      TransportEntity,
+      plan.vehiclePlans.flatMap((g) =>
+        g.arrangements.flatMap((a) =>
+          (a.paxPrices ?? []).flatMap((p) =>
+            (p.vehicles ?? []).map((v) => v.vehicleId),
+          ),
+        ),
+      ),
+    );
     for (const group of plan.vehiclePlans) {
       unique(group.arrangements.map((a) => a.id));
       const old = previous?.vehiclePlans.find((p) => p.tier === group.tier);
@@ -488,9 +527,7 @@ export class ItineraryValidation {
               vehicle.vehicleName = known.vehicleName;
               vehicle.seats = known.seats;
             } else {
-              const resource = await manager.findOneBy(TransportEntity, {
-                id: vehicle.vehicleId,
-              });
+              const resource = transports.get(vehicle.vehicleId.toLowerCase());
               if (
                 !resource ||
                 resource.status !== ResourceStatus.Enabled ||
@@ -517,6 +554,10 @@ export class ItineraryValidation {
         }
       }
     }
+    const guides = await resources(
+      GuideEntity,
+      plan.guidePlans.map((g) => g.guideId),
+    );
     for (const guide of plan.guidePlans) {
       if (!plan.destinations.includes(guide.destination))
         invalid('导游服务城市须属于本行程目的地');
@@ -530,9 +571,7 @@ export class ItineraryValidation {
           referenceBasis: old.referenceBasis ?? 'unknown',
         });
       else {
-        const resource = await manager.findOneBy(GuideEntity, {
-          id: guide.guideId,
-        });
+        const resource = guides.get(guide.guideId.toLowerCase());
         if (!resource || resource.status !== ResourceStatus.Enabled)
           invalid('所选导游服务不可用，请重新选择');
         Object.assign(guide, {

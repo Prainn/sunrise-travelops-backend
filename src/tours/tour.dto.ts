@@ -1,6 +1,8 @@
 import { Transform, Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import {
+  ArrayMinSize,
+  ArrayMaxSize,
   IsBoolean,
   IsArray,
   IsDefined,
@@ -312,6 +314,14 @@ export class TourGuideQueryDto extends GuideServiceTimeDto {
   otherServices?: GuideBusyInputDto[];
 }
 
+export class TourGuideBatchDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => TourGuideQueryDto)
+  queries: TourGuideQueryDto[];
+}
 export class TourGuideOptionResponse {
   @ApiProperty({ format: 'uuid' }) id: string;
   @ApiProperty() code: string;

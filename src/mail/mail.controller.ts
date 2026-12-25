@@ -1,3 +1,4 @@
+import { BatchUpload, checkBatch } from '../common/batch-upload';
 import {
   BusinessCandidateQuery,
   LinkBusinessDto,
@@ -15,6 +16,7 @@ import {
   Query,
   StreamableFile,
   UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -278,6 +280,18 @@ export class MailController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.replies.attachVehicle(id, draft, input, user);
+  }
+  @Post('threads/:id/drafts/:draft/attachments/batch')
+  @Permissions('mail:message:send')
+  @BatchUpload()
+  attachBatch(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('draft', ParseUUIDPipe) draft: string,
+    @UploadedFiles() files: Express.Multer.File[],
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    checkBatch(files);
+    return this.replies.attachMany(id, draft, files, user);
   }
   @Post('threads/:id/drafts/:draft/attachments')
   @Permissions('mail:message:send')

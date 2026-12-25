@@ -29,14 +29,22 @@ export async function loadWebsiteDetails(
   manager: EntityManager,
   itineraryId: string,
 ) {
-  const days = await manager.query<DayRow[]>(
-    `SELECT d.id,day_number AS "dayNumber",COALESCE(r.internal_remark,'') AS "internalRemark",
+  return (await loadWebsiteDetailsBatch(manager, [itineraryId]))[0];
+}
+
+export async function loadWebsiteDetailsBatch(
+  manager: EntityManager,
+  ids: string[],
+) {
+  if (!ids.length) return [];
+  const days = await manager.query<(DayRow & { itineraryId: string })[]>(
+    `SELECT d.itinerary_id AS "itineraryId",d.id,day_number AS "dayNumber",COALESCE(r.internal_remark,'') AS "internalRemark",
     COALESCE(depart_city_id::text,'') AS "departCityId",COALESCE(end_city_id::text,'') AS "endCityId",overnight_city_id AS "overnightCityId",
     ARRAY(SELECT v.city_id FROM website_day_via_cities v WHERE v.itinerary_id=d.itinerary_id AND v.day_id=d.id ORDER BY v.position) AS "viaCityIds",
     guide_language AS "guideLanguage",event_order AS "eventOrder",is_deleted AS "isDeleted",original_date AS "originalDate" FROM website_days d
     LEFT JOIN website_day_internal_remarks r ON r.itinerary_id=d.itinerary_id AND r.day_id=d.id
-    WHERE d.itinerary_id=$1 ORDER BY day_number`,
-    [itineraryId],
+    WHERE d.itinerary_id=ANY($1::uuid[]) ORDER BY day_number`,
+    [ids],
   );
   const dayIds = days.map((d) => d.id);
   // Transactional managers share one PostgreSQL connection; read sequentially.
@@ -76,64 +84,53 @@ export async function loadWebsiteDetails(
       ) AS value FROM website_services WHERE day_id=ANY($1::uuid[]) ORDER BY position`,
     [dayIds],
   );
-  const vehiclePrices = await manager.query<WebsiteVehiclePrice[]>(
-    `SELECT NULLIF(vehicle_type,'') AS "vehicleType",NULLIF(hotel_tier,'') AS "hotelTier",unit_price::text AS "unitPrice"
-     FROM website_quotation_prices WHERE itinerary_id=$1 ORDER BY hotel_tier,CASE vehicle_type
+  const prices = await manager.query<
+    (WebsiteVehiclePrice & { itineraryId: string })[]
+  >(
+    `SELECT itinerary_id AS "itineraryId",NULLIF(vehicle_type,'') AS "vehicleType",NULLIF(hotel_tier,'') AS "hotelTier",unit_price::text AS "unitPrice"
+     FROM website_quotation_prices WHERE itinerary_id=ANY($1::uuid[]) ORDER BY hotel_tier,CASE vehicle_type
        WHEN '5_seat' THEN 1 WHEN '7_seat' THEN 2 WHEN '9_seat' THEN 3 WHEN '14_seat' THEN 4 WHEN '18_seat' THEN 5 ELSE 6 END,vehicle_type`,
-    [itineraryId],
+    [ids],
   );
   const priceComponents = await manager.query<
     (WebsitePriceComponent & {
+      itineraryId: string;
       vehicleType: string | null;
       hotelTier: string | null;
     })[]
   >(
-    `SELECT NULLIF(vehicle_type,'') AS "vehicleType",NULLIF(hotel_tier,'') AS "hotelTier",category,unit_price::text AS "unitPrice",show_in_pdf AS "showInPdf"
-     FROM website_quotation_price_components WHERE itinerary_id=$1 ORDER BY category`,
-    [itineraryId],
+    `SELECT itinerary_id AS "itineraryId",NULLIF(vehicle_type,'') AS "vehicleType",NULLIF(hotel_tier,'') AS "hotelTier",category,unit_price::text AS "unitPrice",show_in_pdf AS "showInPdf"
+     FROM website_quotation_price_components WHERE itinerary_id=ANY($1::uuid[]) ORDER BY category`,
+    [ids],
   );
-  for (const price of vehiclePrices)
-    price.priceComponents = priceComponents
-      .filter(
-        (row) =>
-          row.vehicleType === price.vehicleType &&
-          row.hotelTier === price.hotelTier,
-      )
-      .map(({ category, unitPrice, showInPdf }) => ({
-        category,
-        unitPrice,
-        showInPdf,
-      }));
   const nightlyComponents = await manager.query<
-    (WebsitePriceComponent & { vehicleType: string | null })[]
+    (WebsitePriceComponent & {
+      itineraryId: string;
+      vehicleType: string | null;
+    })[]
   >(
-    `SELECT NULLIF(vehicle_type,'') AS "vehicleType",category,unit_price::text AS "unitPrice",show_in_pdf AS "showInPdf"
-     FROM website_nightly_price_components WHERE itinerary_id=$1 ORDER BY vehicle_type,category`,
-    [itineraryId],
+    `SELECT itinerary_id AS "itineraryId",NULLIF(vehicle_type,'') AS "vehicleType",category,unit_price::text AS "unitPrice",show_in_pdf AS "showInPdf"
+     FROM website_nightly_price_components WHERE itinerary_id=ANY($1::uuid[]) ORDER BY vehicle_type,category`,
+    [ids],
   );
-  const nightlyGroups = new Map<string | null, WebsitePriceComponent[]>();
-  for (const { vehicleType, ...component } of nightlyComponents) {
-    const group = nightlyGroups.get(vehicleType) ?? [];
-    group.push(component);
-    nightlyGroups.set(vehicleType, group);
+  function groupBy<T>(rows: T[], key: (v: T) => string) {
+    const out = new Map<string, T[]>();
+    for (const row of rows) {
+      const k = key(row);
+      const list = out.get(k) ?? [];
+      list.push(row);
+      out.set(k, list);
+    }
+    return out;
   }
-  const nightlyVehiclePrices = [...nightlyGroups].map(([vehicleType, group]) =>
-    normalizeVehiclePrice({
-      vehicleType,
-      hotelTier: null,
-      unitPrice: null as string | null,
-      priceComponents: WEBSITE_PRICE_CATEGORIES.map(
-        (category) =>
-          group.find((c) => c.category === category) ?? {
-            category,
-            unitPrice: null,
-            showInPdf: false,
-          },
-      ),
-    }),
-  );
-  const forDay = <T>(rows: DetailRow<T>[], id: string) =>
-    rows.filter((r) => r.dayId === id).map((r) => r.value);
+  const byDay = <T>(rows: DetailRow<T>[]) => groupBy(rows, (row) => row.dayId);
+  const dailyItems = byDay(items),
+    dailyLegs = byDay(legs),
+    dailyHotels = byDay(hotels),
+    dailyMeals = byDay(meals),
+    dailyServices = byDay(services);
+  const forDay = <T>(groups: Map<string, DetailRow<T>[]>, id: string) =>
+    groups.get(id)?.map((row) => row.value) ?? [];
   const readDay = (day: DayRow): WebsiteDay => ({
     id: day.id,
     dayNumber: day.dayNumber,
@@ -144,27 +141,79 @@ export async function loadWebsiteDetails(
     overnightCityId: day.overnightCityId,
     guideLanguage: day.guideLanguage,
     eventOrder: day.eventOrder ?? [],
-    items: forDay(items, day.id),
-    legs: forDay(legs, day.id),
-    hotels: forDay(hotels, day.id),
-    meals: forDay(meals, day.id),
-    services: forDay(services, day.id),
+    items: forDay(dailyItems, day.id),
+    legs: forDay(dailyLegs, day.id),
+    hotels: forDay(dailyHotels, day.id),
+    meals: forDay(dailyMeals, day.id),
+    services: forDay(dailyServices, day.id),
   });
-  const activeDays = days.filter((day) => !day.isDeleted).map(readDay);
-  const quotationOptions = websiteQuotationOptions(activeDays);
-  for (const price of vehiclePrices) {
-    price.includesDriver = quotationOptions.includesDriver;
-    price.includesGuide = quotationOptions.includesGuide;
+  function group<T extends { itineraryId: string }>(rows: T[]) {
+    return groupBy(rows, (row) => row.itineraryId);
   }
-  return {
-    days: activeDays,
-    nightlyVehiclePrices,
-    quotationOptions,
-    deletedDays: days
-      .filter((day) => day.isDeleted)
-      .map((day) => ({ day: readDay(day), originalDate: day.originalDate })),
-    vehiclePrices,
-  };
+  const allDays = group(days),
+    allPrices = group(prices),
+    components = group(priceComponents),
+    nightly = group(nightlyComponents);
+  return ids.map((id) => {
+    const days = allDays.get(id) ?? [];
+    const activeDays = days.filter((day) => !day.isDeleted).map(readDay);
+    const quotationOptions = websiteQuotationOptions(activeDays);
+    const vehiclePrices: WebsiteVehiclePrice[] = (allPrices.get(id) ?? []).map(
+      ({ vehicleType, hotelTier, unitPrice }) => ({
+        vehicleType,
+        hotelTier,
+        unitPrice,
+        includesDriver: quotationOptions.includesDriver,
+        includesGuide: quotationOptions.includesGuide,
+      }),
+    );
+    const priceComponents = components.get(id) ?? [];
+    for (const price of vehiclePrices)
+      price.priceComponents = priceComponents
+        .filter(
+          (row) =>
+            row.vehicleType === price.vehicleType &&
+            row.hotelTier === price.hotelTier,
+        )
+        .map(({ category, unitPrice, showInPdf }) => ({
+          category,
+          unitPrice,
+          showInPdf,
+        }));
+    const nightlyGroups = new Map<string | null, WebsitePriceComponent[]>();
+    for (const { vehicleType, category, unitPrice, showInPdf } of nightly.get(
+      id,
+    ) ?? []) {
+      const group = nightlyGroups.get(vehicleType) ?? [];
+      group.push({ category, unitPrice, showInPdf });
+      nightlyGroups.set(vehicleType, group);
+    }
+    const nightlyVehiclePrices = [...nightlyGroups].map(
+      ([vehicleType, group]) =>
+        normalizeVehiclePrice({
+          vehicleType,
+          hotelTier: null,
+          unitPrice: null as string | null,
+          priceComponents: WEBSITE_PRICE_CATEGORIES.map(
+            (category) =>
+              group.find((c) => c.category === category) ?? {
+                category,
+                unitPrice: null,
+                showInPdf: false,
+              },
+          ),
+        }),
+    );
+    return {
+      days: activeDays,
+      nightlyVehiclePrices,
+      quotationOptions,
+      deletedDays: days
+        .filter((day) => day.isDeleted)
+        .map((day) => ({ day: readDay(day), originalDate: day.originalDate })),
+      vehiclePrices,
+    };
+  });
 }
 
 async function insertRows(

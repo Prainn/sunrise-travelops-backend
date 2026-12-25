@@ -91,7 +91,11 @@ import {
   validateWebsiteConfig,
 } from './website-engine';
 import { quotedHotelDays } from './website-nightly-pricing';
-import { loadWebsiteDetails, saveWebsiteDetails } from './website.persistence';
+import {
+  loadWebsiteDetails,
+  loadWebsiteDetailsBatch,
+  saveWebsiteDetails,
+} from './website.persistence';
 import { sameServiceDates, websiteDayDate } from './website-service-dates';
 import { WEBSITE_LOG_ACTIONS } from './website.types';
 import { websiteLogChanges } from './website-log-changes';
@@ -441,6 +445,14 @@ export class WebsiteService {
     return { inquiry, itinerary };
   }
   private readonly immutableConfigCache = new Map<string, WebsiteConfig>();
+  private cacheVersion(key: string, config: WebsiteConfig) {
+    this.immutableConfigCache.delete(key);
+    this.immutableConfigCache.set(key, config);
+    if (this.immutableConfigCache.size > 16) {
+      const oldest = this.immutableConfigCache.keys().next().value;
+      if (oldest !== undefined) this.immutableConfigCache.delete(oldest);
+    }
+  }
   async config(
     manager: EntityManager,
     businessUnit: WebsiteBusinessUnit,
@@ -452,8 +464,7 @@ export class WebsiteService {
     if (cacheable) {
       const hit = this.immutableConfigCache.get(cacheKey);
       if (hit) {
-        this.immutableConfigCache.delete(cacheKey);
-        this.immutableConfigCache.set(cacheKey, hit);
+        this.cacheVersion(cacheKey, hit);
         return hit;
       }
     }
@@ -467,13 +478,7 @@ export class WebsiteService {
       fail('NOT_FOUND', '独立站资源版本不存在', HttpStatus.NOT_FOUND, {
         configVersion: version,
       });
-    if (cacheable) {
-      this.immutableConfigCache.set(cacheKey, rows[0].config);
-      if (this.immutableConfigCache.size > 16) {
-        const oldest = this.immutableConfigCache.keys().next().value;
-        if (oldest !== undefined) this.immutableConfigCache.delete(oldest);
-      }
-    }
+    if (cacheable) this.cacheVersion(cacheKey, rows[0].config);
     return rows[0].config;
   }
   async getConfig(
@@ -1680,18 +1685,45 @@ export class WebsiteService {
       `SELECT ${itineraryColumns} FROM website_itineraries WHERE inquiry_id=$1 ORDER BY created_at DESC,id DESC`,
       [inquiryId],
     );
-    return Promise.all(
-      rows.map(async (row) =>
-        this.itineraryResponse(
-          {
-            ...row,
-            ...(await loadWebsiteDetails(this.db.manager, row.id)),
-          },
-          inquiry,
-          user,
-        ),
-      ),
+    if (!rows.length) return [];
+    const details = await loadWebsiteDetailsBatch(
+      this.db.manager,
+      rows.map((r) => r.id),
     );
+    const versions = [...new Set(rows.map((row) => row.configVersion))];
+    const configs = new Map<number, WebsiteConfig>();
+    const missing = versions.filter((version) => {
+      const cached = this.immutableConfigCache.get(
+        `${inquiry.businessUnit}:${version}`,
+      );
+      if (cached) configs.set(version, cached);
+      return !cached;
+    });
+    if (missing.length) {
+      const snapshots = await this.db.manager.query<
+        { version: number; config: WebsiteConfig }[]
+      >(
+        "SELECT version,config-'catalog' AS config FROM website_config_versions WHERE business_unit=$1 AND version=ANY($2::int[])",
+        [inquiry.businessUnit, missing],
+      );
+      for (const { version, config } of snapshots) {
+        configs.set(version, config);
+        this.cacheVersion(`${inquiry.businessUnit}:${version}`, config);
+      }
+    }
+    return rows.map((row, index) => {
+      const config = configs.get(row.configVersion);
+      if (!config || row.businessUnit !== inquiry.businessUnit)
+        fail('NOT_FOUND', '独立站资源版本不存在', HttpStatus.NOT_FOUND, {
+          configVersion: row.configVersion,
+        });
+      return this.formatItinerary(
+        { ...row, ...details[index] },
+        inquiry,
+        user,
+        config,
+      );
+    });
   }
   async itineraryDetail(id: string, user: AuthenticatedUser) {
     const { inquiry, itinerary } = await this.itinerary(id, user);
@@ -1708,6 +1740,14 @@ export class WebsiteService {
       itinerary.businessUnit,
       itinerary.configVersion,
     );
+    return this.formatItinerary(itinerary, inquiry, user, config);
+  }
+  private formatItinerary(
+    itinerary: WebsiteItinerary,
+    inquiry: WebsiteInquiry,
+    user: AuthenticatedUser,
+    config: WebsiteConfig,
+  ): WebsiteItineraryResponse {
     const mutable =
       itinerary.status === 'draft' &&
       !inquiry.hasActiveTour &&

@@ -7,6 +7,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { WebsiteItineraryDto } from '../src/website/website.dto';
 import {
   loadWebsiteDetails,
+  loadWebsiteDetailsBatch,
   saveWebsiteDetails,
 } from '../src/website/website.persistence';
 import type { WebsiteDay } from '../src/website/website.types';
@@ -91,6 +92,22 @@ async function main() {
       saveWebsiteDetails(manager, planId, [day], []),
     );
     const before = await loadWebsiteDetails(db.manager, planId);
+    const log = db.logger.logQuery.bind(db.logger);
+    let queries = 0;
+    db.logger.logQuery = () => {
+      queries++;
+    };
+    try {
+      const [empty, loaded] = await loadWebsiteDetailsBatch(db.manager, [
+        randomUUID(),
+        planId,
+      ]);
+      assert.deepEqual(loaded, before);
+      assert.equal(empty.days.length, 0);
+      assert.equal(queries, 9);
+    } finally {
+      db.logger.logQuery = log;
+    }
     db.migrations.splice(0, db.migrations.length, ...all);
     assert.equal((await db.runMigrations({ transaction: 'all' })).length, 1);
     assert.deepEqual(await loadWebsiteDetails(db.manager, planId), before);
