@@ -173,7 +173,14 @@ export class Imports {
       id,
     ]);
     const rows = await this.db.query<(Part & { candidates: Candidate[] })[]>(
-      `SELECT p.*,coalesce((SELECT jsonb_agg(c ORDER BY c.id) FROM website_kb_candidates c WHERE c.part_id=p.id AND ($2::text IS NULL OR c.kind=$2)),'[]') candidates FROM website_kb_parts p WHERE file_id=$1 AND ($3::text IS NULL OR p.state=$3) ORDER BY ordinal`,
+      `SELECT p.*,coalesce((
+         SELECT jsonb_agg(c ORDER BY c.id) FROM website_kb_candidates c
+         WHERE c.part_id=p.id AND p.body IS NOT NULL
+           AND c.state IN ('pending','ignored','drafted','saved')
+           AND ($2::text IS NULL OR c.kind=$2)
+       ),'[]') candidates
+       FROM website_kb_parts p WHERE file_id=$1 AND ($3::text IS NULL OR p.state=$3)
+       ORDER BY ordinal`,
       [id, q.kind, q.state],
     );
     const page = pageOf(
@@ -250,7 +257,7 @@ export class Imports {
         [id],
       );
       await m.query(
-        "UPDATE website_kb_candidates SET content='{}',state=CASE WHEN state='saved' THEN state ELSE 'ignored' END WHERE part_id=ANY($1::uuid[])",
+        "UPDATE website_kb_candidates SET content='{}',state=CASE WHEN state='pending' THEN 'removed' ELSE state END WHERE part_id=ANY($1::uuid[])",
         [ids],
       );
       await m.query(
@@ -362,6 +369,29 @@ export class Imports {
     );
     return this.db.transaction(async (m) => {
       const rows = await this.lock(m, id, q.items);
+      if (q.action === 'replace') {
+        const [original] = rows;
+        if (q.values.length === 1) {
+          const [item] = q.values;
+          await m.query(
+            `UPDATE website_kb_candidates SET kind=$2,content=$3,version=version+1,
+               reviewer=$4,updated_at=now() WHERE id=$1`,
+            [original.id, item.kind, item, u.id],
+          );
+        } else {
+          await m.query(
+            `UPDATE website_kb_candidates SET state='split',version=version+1,
+               reviewer=$2,updated_at=now() WHERE id=$1`,
+            [original.id, u.id],
+          );
+          for (const item of q.values)
+            await m.query(
+              'INSERT INTO website_kb_candidates(part_id,kind,content,config_version) VALUES($1,$2,$3,$4)',
+              [original.part_id, item.kind, item, original.config_version],
+            );
+        }
+        return { id };
+      }
       let resultId: string | undefined;
       if (q.action === 'draft') {
         requireAction(u, 'website:knowledge:edit');
@@ -373,15 +403,14 @@ export class Imports {
           )
         ).id;
       }
-      if (q.action === 'replace')
-        for (const item of q.values)
-          await m.query(
-            'INSERT INTO website_kb_candidates(part_id,kind,content,config_version) VALUES($1,$2,$3,$4)',
-            [rows[0].part_id, item.kind, item, rows[0].config_version],
-          );
       await m.query(
         'UPDATE website_kb_candidates SET state=$2,version=version+1,reviewer=$3,result_id=$4,updated_at=now() WHERE id=ANY($1::uuid[])',
-        [rows.map((r) => r.id), resultId ? 'saved' : 'ignored', u.id, resultId],
+        [
+          rows.map((r) => r.id),
+          q.action === 'draft' ? 'drafted' : 'ignored',
+          u.id,
+          resultId,
+        ],
       );
       return { id, resultId };
     });
