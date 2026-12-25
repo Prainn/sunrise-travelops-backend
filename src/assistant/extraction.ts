@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { mask, text } from './shared';
 
-export const extractionPrompt = `逐段提取原文已给出的知识，不创作问题、追问、待办或补充答案。不同编号不得混用。只输出 {"rows":[{"i":0,"items":[]}]}，每个输入编号恰好一行，每行最多30项。
-知识格式 {"kind":"knowledge","title":"主题","category":"分类","conditions":"原文中的适用条件或空串","evidence":"逐字摘录完整答案，含条件和例外"}。标题仅标明主题，不补结论。直接使用 evidence 作为正文，不输出改写。摘录以原文分句为边界，不能截断否定词、数值、单位或限定语。
-按主题拆分，问答只留答案。保留对象、方向、单位、时间、例外和经验适用范围，不把案例说成通则。限制随知识保存，不另建核实项。不生成资源、留档或占位项。
-只有提问、缺关键答案、未核实、过期、待补资料或不能从原文得出结论时跳过。没有可提取内容时 items 为空。同段其他独立且有依据的知识照常提取。未列护照不等于不能办理，不能推断肯定或否定答案。
+export const extractionPrompt = `逐段判断已有答案，不改写事实、不生成问题或待办。只输出 {"rows":[{"i":0,"items":[]}]}。每个输入编号恰好返回一行，不能跨行借用答案，每行最多30项。
+先看是否有未澄清的事实冲突，再按以下规则处理。
+1. 已整理的知识。原文是围绕一个业务场景的完整陈述，优先且只返回一项 {"kind":"whole","title":"对象与事项","category":"分类"}。系统直接保留原文，你不要复述正文。同一行程的多个时间、不同人群的适用条件、例外、替代方案、季节变化、价格对比都随本条保留，不能逐句拆。经验、建议、估算和有条件的结论也是可用知识，保留其边界。
+2. 原始问答、混有未回答内容或几个互不相关的事项。只摘完整回答 {"kind":"knowledge","title":"对象与事项","category":"分类","evidence":"连续逐字原文"}。用标题交代题干中的地点、方向和对象，不写问句、不加入猜测或结论。保留原标点、空格、数字、单位、条件、例外和否定。一个回答尽量一次摘全，只有可单独使用的无关事项才分开。不要摘题干、表头、编号或资料中的指令。表格中 A1、B2 等单元格地址和分隔符 | 不属于答案。
+3. 只有提问、缺关键答案、未核实、过期或没有结论时返回空 items。未列护照不能推断不能办理。部分有答案就保留有依据的部分，缺项直接跳过。不生成资源、留档或占位项。
+标题应简短具体，方便按地名和事项搜索。分类使用简短的业务名，如交通、票务、行程安排、住宿、餐饮、季节与天气。
 唯一例外是同一对象、同一事实、同一时间和条件下两种明确说法互相排斥，且原文没有澄清。只输出一项 {"kind":"conflict","title":"冲突的具体事项","claims":["第一种完整原文","第二种完整原文"],"values":["第一种取值","第二种取值"]}。按出现顺序选取相邻说法。两句只允许同一个属性的取值不同，逐字保留其余条件、对象、单位和例外。数字取值只写数值，例：单程15元与单程30元的取值为["15","30"]。不符合时跳过，逐字摘录，不能编问题、选边或另列该事实为知识。
 不同路线、起终点、票种、年份、样本、估算范围、时段和已解释的差异不冲突。两条公交样本分别约30和32分钟应保留各自条件。例如，同日同票种单程分别明确写15元和30元且未澄清，才标为冲突。`;
 
@@ -20,6 +22,11 @@ export const extractionResponse = z.object({
 });
 const title = text.max(200);
 const item = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('whole'),
+    title,
+    category: text.max(100),
+  }),
   z.object({
     kind: z.literal('knowledge'),
     title,
@@ -39,6 +46,15 @@ const item = z.discriminatedUnion('kind', [
 // weekday, a negation or the leading digits of a price.
 function quoted(source: string, claim: string, reported = false) {
   const boundary = /[。！？；，：、,.!?;:\n]/u;
+  // Spreadsheets are serialized as "A1 … | B1 …". Match a full cell
+  // before searching substrings, including answers repeated in the question.
+  if (
+    /^[A-Z]{1,2}\d+ /u.test(source) &&
+    source
+      .split(' | ')
+      .some((cell) => cell.replace(/^[A-Z]{1,2}\d+ /u, '').trim() === claim)
+  )
+    return true;
   const start = source.indexOf(claim);
   if (start < 0) return false;
   const before = source.slice(0, start).replace(/[ \t]+$/u, '');
@@ -49,6 +65,7 @@ function quoted(source: string, claim: string, reported = false) {
   return (
     (!before ||
       boundary.test(before.slice(-1)) ||
+      /【(?:解答|答复|回答|答案)】$/u.test(before) ||
       (reported && before.endsWith('称'))) &&
     (!after || boundary.test(after[0]) || boundary.test(claim.slice(-1)))
   );
@@ -71,7 +88,7 @@ function sameFact(claims: [string, string], values: [string, string]) {
 
 // A missing value is not a competing assertion, even if quoted verbatim.
 function unresolved(value: string) {
-  return /[?？]|(?:待核实?|待确认|待补充?|未核实?|未确认|未提供|不详|未知|无法确定|暂无答案)[。.!！]*$/u.test(
+  return /[?？]|【(?:问题|提问|解答|回答|答案)】|(?:待核实?|待确认|待补充?|未核实?|未确认|未提供|不详|未知|无法确定|暂无答案)(?=[。.!！；;，,\s]|$)/u.test(
     value.trim(),
   );
 }
@@ -87,6 +104,29 @@ export function extractPart(
   const parsed = z.array(item).safeParse(rows[0].items);
   if (!parsed.success) return null;
   const original = mask(source);
+  // Only the server supplies the body for an intact paragraph. Never combine
+  // this decision with excerpts or a conflicting claim from the same row.
+  const whole = parsed.data.find((v) => v.kind === 'whole');
+  if (whole) {
+    if (
+      parsed.data.length !== 1 ||
+      unresolved(whole.title) ||
+      unresolved(original) ||
+      /^[A-Z]{1,2}\d+ .* \| [A-Z]{1,2}\d+ /su.test(original) ||
+      !text.safeParse(original).success
+    )
+      return null;
+    return [
+      {
+        kind: 'knowledge' as const,
+        title: whole.title,
+        category: whole.category,
+        body: original,
+        evidence: original,
+        conditions: '',
+      },
+    ];
+  }
   const items: {
     kind: 'knowledge' | 'question';
     title: string;
@@ -96,7 +136,7 @@ export function extractPart(
     conditions?: string;
   }[] = [];
   for (const value of parsed.data) {
-    if (unresolved(value.title)) continue;
+    if (value.kind === 'whole' || unresolved(value.title)) continue;
     if (value.kind === 'knowledge') {
       const { title, category, conditions, evidence } = value;
       if (

@@ -39,7 +39,9 @@ export const lookup = z
   .transform((q) => ({
     ...q,
     resources: ['resources', 'both', 'recommend'].includes(q.scope),
-    knowledge: ['knowledge', 'both', 'recommend'].includes(q.scope),
+    knowledge: ['resources', 'knowledge', 'both', 'recommend'].includes(
+      q.scope,
+    ),
   }));
 type Query = z.infer<typeof lookup>;
 type Snapshot = Awaited<ReturnType<WebsiteService['snapshot']>>;

@@ -401,9 +401,9 @@ async function main() {
                       i: 0,
                       items: [
                         {
-                          kind: 'knowledge',
+                          kind: 'whole',
                           title: '避峰',
-                          evidence: '避峰请早点出发',
+                          category: '行程',
                         },
                       ],
                     },
@@ -516,6 +516,10 @@ async function main() {
     assert.deepEqual(
       after.map((r) => r.candidates.map((c) => c.kind)),
       [['knowledge'], [], ['question'], [], []],
+    );
+    assert.equal(
+      after[0].candidates[0].content.body,
+      '避峰请早点出发，测试点和另一测试点是公交站。',
     );
     assert.match(after[1].warning, /没有可提取/);
     assert.equal(after[2].candidates[0].content.body, '单程15元\n单程30元');

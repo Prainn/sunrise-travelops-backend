@@ -97,6 +97,15 @@ describe('独立站助手边界', () => {
     ).toBe(1);
     expect(similarity([1, 2], [1])).toBe(0);
   });
+  it('票务和交通查询同时查已发布的适用知识，纯经验查询保持原范围', () => {
+    expect(lookup.parse({ scope: 'resources', terms: ['交通'] })).toMatchObject(
+      { resources: true, knowledge: true },
+    );
+    expect(lookup.parse({ scope: 'knowledge' })).toMatchObject({
+      resources: false,
+      knowledge: true,
+    });
+  });
   it('普通聊天跳过两库，按城市推荐同时检索资源和知识', () => {
     expect(lookup.parse({ scope: 'chat' })).toMatchObject({
       resources: false,

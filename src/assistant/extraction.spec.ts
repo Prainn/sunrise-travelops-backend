@@ -10,6 +10,60 @@ describe('知识提取', () => {
   };
   const run = (items: unknown[], body = source) =>
     extractPart({ rows: [{ i: 0, items }] }, 0, body);
+  it('同一业务场景整段入候选，忽略模型改写，保留例外和单位', () => {
+    const whole = {
+      kind: 'whole',
+      title: '联游示例',
+      category: '行程',
+      body: '承诺当天完成',
+    };
+    const body = '包车全天约12小时10分，含转场。带低龄儿童宜选一处。';
+    expect(run([whole], body)).toEqual([
+      expect.objectContaining({
+        kind: 'knowledge',
+        body,
+        evidence: body,
+        category: '行程',
+      }),
+    ]);
+    expect(
+      run([whole], '联系人：王先生，时间按现场为准。')?.[0].body,
+    ).not.toContain('王先生');
+    expect(run([whole, answer], body)).toBeNull();
+    for (const s of [
+      source,
+      '接驳待核实。票价20元。',
+      '【问题】集合地点 【回答】古城口',
+      '答案待补',
+    ]) {
+      expect(run([whole], s)).toBeNull();
+    }
+  });
+  it('原始问答只取完整答复，表格的题干不进入正文', () => {
+    const evidence = '大约12公里，徒步3-5小时';
+    const item = { kind: 'knowledge', title: '玉带云游路感通到中和', evidence };
+    expect(run([item], '【问题】走多久 【解答】' + evidence)?.[0].body).toBe(
+      evidence,
+    );
+    expect(
+      run(
+        [{ ...item, evidence: '走多久 【解答】' + evidence }],
+        '【问题】走多久 【解答】' + evidence,
+      ),
+    ).toEqual([]);
+  });
+  it('Excel 用单元格边界核对解答，不能把问题、坐标和解答整行存入', () => {
+    const row =
+      'A18 17 | B18 步道 | C18 感通到中和多少公里 | D18 大约12公里，徒步3-5小时';
+    const evidence = '大约12公里，徒步3-5小时';
+    expect(
+      run([{ kind: 'knowledge', title: '感通到中和徒步', evidence }], row)?.[0]
+        .body,
+    ).toBe(evidence);
+    expect(
+      run([{ kind: 'whole', title: '步道', category: '交通' }], row),
+    ).toBeNull();
+  });
   it('原文问题和适用条件不单列，拒绝以问句、无依据的结论或伪冲突补全', () => {
     expect(
       run([
