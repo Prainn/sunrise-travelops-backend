@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   batch,
   emptyCatalog,
@@ -2265,7 +2266,34 @@ export class WebsiteService {
         catalog.attractions.find((r) => r.id === a.id)?.referenceTicketId
       )
         reject('导入不能改选行程参考票种');
-    return this.writeConfig(m, next, old, user, 'website', updated, catalog);
+    const saved = await this.writeConfig(
+      m,
+      next,
+      old,
+      user,
+      'website',
+      updated,
+      catalog,
+    );
+    // Compare after address and ticket projections. Rejecting here rolls back the whole batch.
+    for (const { group, action, record } of items) {
+      if (action !== 'update') continue;
+      const key = group as keyof Catalog;
+      const current = (config: WebsiteConfig, profiles: Catalog) => [
+        Object.hasOwn(standalone, key)
+          ? null
+          : config[this.configGroup(key)].find((r) => r.id === record.id),
+        profiles[key].find((r) => r.id === record.id),
+      ];
+      if (
+        isDeepStrictEqual(
+          JSON.parse(JSON.stringify(current(old, catalog))),
+          JSON.parse(JSON.stringify(current(saved, updated))),
+        )
+      )
+        reject('资源没有变化，请修改后再导入。保留原值请忽略该候选。');
+    }
+    return saved;
   }
   async createItinerary(
     inquiryId: string,

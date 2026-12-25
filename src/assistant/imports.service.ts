@@ -432,6 +432,8 @@ export class Imports {
       let resultId: string | undefined;
       if (q.action === 'draft') {
         requireAction(u, 'website:knowledge:edit');
+        if (rows.some((c) => c.kind !== 'knowledge' && c.kind !== 'question'))
+          fail('独立站资源和留档内容请先改为知识库或待核实问题，再转草稿', 400);
         resultId = (
           await this.knowledge.create(
             u,

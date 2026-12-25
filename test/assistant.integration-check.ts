@@ -228,6 +228,43 @@ async function main() {
       ).length,
       before.length + 1,
     );
+    const extra = randomUUID();
+    await h.db.query(
+      "INSERT INTO website_kb_candidates(id,part_id,kind,content,config_version) VALUES ($1,$2,'resource','{}',$3)",
+      [extra, part, cfg.version],
+    );
+    const currentCfg = await h
+      .get(WebsiteService)
+      .snapshot(h.db.manager, 'website');
+    const currentPlace = currentCfg.catalog.places.find(
+      (r) => r.id === items[0].change.record.id,
+    )!;
+    const update = {
+      configVersion: currentCfg.config.version,
+      items: [
+        {
+          id: extra,
+          version: 1,
+          change: { group: 'places', action: 'update', record: currentPlace },
+        },
+      ],
+    };
+    await h.call(
+      admin,
+      'POST',
+      path + '/resources',
+      update,
+      400,
+      'VALIDATION_ERROR',
+    );
+    currentPlace.nameEn = 'Changed Station';
+    await h.call(admin, 'POST', path + '/resources', update, 201);
+    assert.equal(
+      (
+        await h.get(WebsiteService).snapshot(h.db.manager, 'website')
+      ).catalog.places.find((r) => r.id === currentPlace.id)?.nameEn,
+      'Changed Station',
+    );
     const { resultId } = await h.call<{ resultId: string }>(
       manager,
       'POST',

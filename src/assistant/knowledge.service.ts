@@ -85,7 +85,10 @@ export class Knowledge {
     >(
       q.view === 'live'
         ? `SELECT *, 'published' as state FROM (${liveEntries}) e WHERE coalesce((content->>'validFrom')::date,'-infinity') <= (now() at time zone 'Asia/Shanghai')::date ORDER BY id`
-        : `SELECT e.id,e.version,e.owner_id,e.reason,e.published,coalesce(e.draft,h.content) content,case when h.content->>'validTo'<$1 AND e.draft IS NULL THEN 'review' ELSE e.state END state FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published WHERE ($2::uuid IS NULL OR e.owner_id=$2) ORDER BY e.updated_at DESC`,
+        : `SELECT e.id,e.version,e.owner_id,e.reason,e.published,coalesce(e.draft,h.content) content,
+          EXISTS (SELECT 1 FROM jsonb_array_elements_text(coalesce(e.draft,h.content)->'parts') source(id)
+                  WHERE NOT EXISTS (SELECT 1 FROM website_kb_parts p WHERE p.id=source.id::uuid AND p.body IS NOT NULL)) AS "sourceMissing",
+          case when h.content->>'validTo'<$1 AND e.draft IS NULL THEN 'review' ELSE e.state END state FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published WHERE ($2::uuid IS NULL OR e.owner_id=$2) ORDER BY e.updated_at DESC`,
       q.view === 'live' ? [] : [today(), q.view === 'mine' ? u.id : null],
     );
     return pageOf(
@@ -233,10 +236,16 @@ export class Knowledge {
         fail('当前状态不能进行此操作');
       if (action === 'edit') {
         if (!q.content) fail('缺少草稿正文', 400);
-        if (JSON.stringify(q.content.parts) !== JSON.stringify(draft.parts))
+        if (JSON.stringify(q.content.parts) !== JSON.stringify(draft.parts)) {
           requireAction(u, 'website:knowledge:review');
+          if (draft.parts.length && !q.content.parts.length)
+            fail('请先选择新的来源片段', 400);
+          await this.sources(m, q.content);
+        }
         draft = q.content;
       }
+      if (action === 'submit' || action === 'approve')
+        await this.sources(m, draft);
       if (action === 'approve') draft = { ...draft, checkedOn: r.reviewDay };
       if (action === 'return' && !q.reason.trim()) fail('请填写退回原因', 400);
       if (action === 'disable' || action === 'recheck') published = null;

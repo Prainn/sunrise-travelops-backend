@@ -73,6 +73,34 @@ async function main() {
     const decide = (body: unknown) =>
       h.call(manager, 'POST', base + '/decisions', body, 201);
     const before = await candidates();
+    for (const kind of ['archive', 'resource']) {
+      const id = randomUUID();
+      await h.db.query(
+        `INSERT INTO website_kb_candidates(id,part_id,kind,content,config_version) VALUES($1,$2,$3,'{}',$4)`,
+        [id, part, kind, before[0].config_version],
+      );
+      await h.call(
+        manager,
+        'POST',
+        base + '/decisions',
+        {
+          action: 'draft',
+          items: [
+            { id, version: 1 },
+            { id: pending, version: 1 },
+          ],
+          content: {
+            title: '混选',
+            category: '知识',
+            source: '文件',
+            body: '不应写入',
+          },
+        },
+        400,
+        'VALIDATION_ERROR',
+      );
+      await h.db.query('DELETE FROM website_kb_candidates WHERE id=$1', [id]);
+    }
     assert.deepEqual(
       before.map((c) => [c.content.title, c.state]).sort(),
       [
@@ -248,6 +276,62 @@ async function main() {
     assert.deepEqual(
       hidden.map((r) => r.state),
       ['legacy_ignored', 'legacy_ignored', 'legacy_ignored', 'split'],
+    );
+    await h.call(manager, 'DELETE', base, { confirm: true });
+    const missing = async () =>
+      (
+        await h.call<{ list: { id: string; sourceMissing: boolean }[] }>(
+          manager,
+          'GET',
+          '/website/assistant/entries?view=review',
+        )
+      ).list.find((x) => x.id === entryId)?.sourceMissing;
+    assert.equal(await missing(), true);
+    await h.call(
+      manager,
+      'POST',
+      entry + '/submit',
+      { version: 10 },
+      409,
+      'CONFLICT',
+    );
+    await h.call(
+      manager,
+      'PUT',
+      entry,
+      { version: 10, content: { ...content, parts: [] } },
+      400,
+      'VALIDATION_ERROR',
+    );
+    const newFile = randomUUID(),
+      newPart = randomUUID();
+    await h.db.query(
+      "INSERT INTO website_kb_files(id,owner_id,digest,filename,original) VALUES($1,$2,'new','new.txt','file')",
+      [newFile, manager.id],
+    );
+    await h.db.query(
+      "INSERT INTO website_kb_parts(id,file_id,ordinal,location,body,warning,state) VALUES ($1,$2,1,'1','updated','','new')",
+      [newPart, newFile],
+    );
+    await h.call(manager, 'PUT', entry, {
+      version: 10,
+      content: { ...content, source: 'new.txt', parts: [newPart] },
+    });
+    assert.equal(await missing(), false);
+    await change('submit', 11);
+    await change('approve', 12);
+    await change('publish', 13);
+    await h.call(manager, 'DELETE', '/website/assistant/files/' + newFile, {
+      confirm: true,
+    });
+    assert.equal(await missing(), true);
+    await h.call(
+      manager,
+      'POST',
+      entry + '/submit',
+      { version: 15 },
+      409,
+      'CONFLICT',
     );
     console.log(
       'Knowledge candidate upgrade and review passed',
