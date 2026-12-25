@@ -1,4 +1,4 @@
-import { extractPart } from './extraction';
+import { extractPart, extractionInput, extractionWarning } from './extraction';
 
 describe('知识提取', () => {
   const source = '何时观赏？往年11月见黄叶。峰值周未核。';
@@ -33,7 +33,7 @@ describe('知识提取', () => {
     for (const s of [
       source,
       '接驳待核实。票价20元。',
-      '【问题】集合地点 【回答】古城口',
+      '【问题】集合地点 【回答】待确认',
       '答案待补',
     ]) {
       expect(run([whole], s)).toBeNull();
@@ -90,6 +90,32 @@ describe('知识提取', () => {
     }
     expect(run([item, answer], q + body)).toBeNull();
     expect(run([{ ...item, start: '含' }], q + body)).toBeNull();
+  });
+  it('先排除明确分隔的题干，整段只保留答复，未答请求不能当事实', () => {
+    const q = '多出的时间吗？给一次行程即可。';
+    const body = '含停留和司机休息，夜间不发车。该方案不准通过。';
+    const whole = { kind: 'whole', title: '用车限制', category: '交通' };
+    const raw = q + ' ' + body;
+    expect(extractionInput(raw, 3)).toEqual({ i: 3, question: q, text: body });
+    expect(run([whole], raw)?.[0].body).toBe(body);
+    expect(run([whole], '哪类客人？ ' + body)?.[0].body).toBe(body);
+    expect(run([whole], '【问题】限制【解答】' + body)?.[0].body).toBe(body);
+    expect(run([whole], '几时到？ 请给时间。')).toBeNull();
+    expect(run([whole], '几时到？ 还有车吗？')).toBeNull();
+    expect(
+      run([{ ...answer, evidence: '给一次行程即可。', conditions: '' }], raw),
+    ).toEqual([]);
+  });
+  it('部分摘录提醒核对，完整回答、空答和冲突不误报遗漏', () => {
+    const raw = '时间含停留吗？ 含停留。不接受夜间发车。';
+    const k = { kind: 'knowledge', body: '含停留。' };
+    expect(extractionWarning(raw, [k])).toContain('部分内容');
+    expect(extractionWarning(raw, [k, { ...k, body: '不接受夜间发车' }])).toBe(
+      '',
+    );
+    expect(extractionWarning(raw, [{ ...k, kind: 'question' }])).toBe('');
+    expect(extractionWarning(raw, [])).toContain('没有可提取');
+    expect(extractionWarning(raw, null)).toBe('');
   });
   it('原文问题和适用条件不单列，拒绝以问句、无依据的结论或伪冲突补全', () => {
     expect(

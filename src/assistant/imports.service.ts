@@ -8,6 +8,8 @@ import { WebsiteService } from '../website/website.service';
 import { article, Knowledge } from './knowledge.service';
 import { Models } from './models.service';
 import {
+  extractionInput,
+  extractionWarning,
   extractionPrompt,
   extractionResponse,
   extractPart,
@@ -356,7 +358,7 @@ export class Imports {
       .json(
         { feature: 'knowledge', userId: u.id, step: 'extract' },
         extractionPrompt,
-        active.map((r, i) => ({ i, text: r.body })),
+        active.map((r, i) => extractionInput(r.body, i)),
         extractionResponse,
       )
       .catch(() => null);
@@ -365,7 +367,7 @@ export class Imports {
       for (const [i, p] of active.entries()) {
         const items = extractPart(out, i, p.body);
         const state = !items ? 'failed' : items.length ? 'done' : 'skipped';
-        const warning = state === 'skipped' ? '没有可提取的知识或事实冲突' : '';
+        const warning = extractionWarning(p.body, items);
         const [, updated] = await m.query<[unknown, number]>(
           `UPDATE website_kb_parts SET state=$2, warning=$3,extraction_started_at=NULL
           WHERE id=$1 AND extraction_started_at=$4 AND body IS NOT NULL AND state IN ('new','failed')`,
