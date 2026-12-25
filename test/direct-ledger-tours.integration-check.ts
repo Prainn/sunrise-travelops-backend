@@ -7,12 +7,14 @@ import { IsolationHarness, RecordRef } from './business-isolation.harness';
 import { DirectLedgersService } from '../src/ledgers/direct-ledgers.service';
 import { LedgerNotificationsService } from '../src/ledgers/ledger-notifications.service';
 import { FeishuService } from '../src/feishu/feishu.service';
+import { digestParts } from '../src/notifications/notification-digest-items';
 import { ToursService } from '../src/tours/tours.service';
 import { AuthenticatedUser } from '../src/auth/auth.types';
 import { effectivePermissions } from '../src/auth/identity-permissions';
 import {
   ConvertDirectLedgerDto,
   CreateDirectLedgerDto,
+  UpdateDirectLedgerDto,
 } from '../src/ledgers/ledger.dto';
 
 type Ledger = RecordRef & {
@@ -299,8 +301,13 @@ async function main() {
           FEISHU_WEB_BASE_URL: 'https://example.test',
         }),
       );
-      sender.sendText = () => {
-        throw new Error('test must never contact Feishu');
+      const sent: string[] = [];
+      sender.sendText = (openId, text, uuid) => {
+        assert.equal(openId, 'ou_ledger_fixture');
+        assert(text.includes('已成团，请处理。'));
+        assert(!text.includes('已发送方案'));
+        sent.push(uuid);
+        return Promise.resolve({ messageId: `fixture-${uuid}` });
       };
       const notifications = new LedgerNotificationsService(h.db, sender);
       const service = new DirectLedgersService(
@@ -392,22 +399,43 @@ async function main() {
         }),
         collectorActor,
       );
-      const reminders = await h.db.query<
-        { kind: string; recipient_id: string }[]
+      const [reminder, ...others] = await h.db.query<
+        { id: string; kind: string; recipient_id: string }[]
       >(
-        'SELECT kind,recipient_id FROM feishu_ledger_notifications WHERE ledger_id=$1',
+        'SELECT id,kind,recipient_id FROM feishu_ledger_notifications WHERE ledger_id=$1',
         [unsent.id],
       );
+      assert.equal(others.length, 0);
+      assert.equal(reminder.kind, 'operate');
+      assert.equal(reminder.recipient_id, operator.id);
+      const parts = await digestParts(h.db.manager, 'ou_ledger_fixture', [
+        {
+          id: reminder.id,
+          type: `${unit}_ledger_operate`,
+          subject_id: unsent.id,
+          occurred_at: new Date(),
+          digest_at: new Date(),
+          digest_id: null,
+          enabled: true,
+          resume: null,
+        },
+      ]);
       assert.deepEqual(
-        reminders,
-        unit === 'website'
-          ? [{ kind: 'operate', recipient_id: operator.id }]
-          : [],
+        parts.map((part) => part.id),
+        [reminder.id],
       );
-      pass(`${unit} 新增已成团且未勾选已发送方案的台账，仅独立站提醒操作计调`);
+      assert.equal(unsent.proposalSent, false);
+      await h.call(
+        operator,
+        'PUT',
+        `/ledgers/direct/${unsent.id}/operation`,
+        { version: unsent.version },
+        409,
+        'DIRECT_LEDGER_OPERATION_PREREQUISITES_NOT_MET',
+      );
+      pass(`${unit} 新增已成团台账未发送方案也提醒指定计调，仍不能标记已操作`);
       // Conversion queues once; supplements and recreation must never enqueue another operation reminder.
-      let notify = await create();
-      const originalVersion = notify.version;
+      let notify = await create({ proposalSent: false });
       notify = (await service.convert(
         notify.id,
         plainToInstance(ConvertDirectLedgerDto, {
@@ -421,8 +449,26 @@ async function main() {
           'SELECT id,kind,status FROM feishu_ledger_notifications WHERE ledger_id=$1 ORDER BY id',
           [notify.id],
         );
-      assert.equal((await jobs()).length, 1);
-      assert.equal((await jobs())[0].kind, 'operate');
+      await notifications.drain();
+      const initialJobs = await jobs();
+      assert.equal(initialJobs.length, 1);
+      assert.equal(initialJobs[0].kind, 'operate');
+      assert.equal(initialJobs[0].status, 'sent');
+      assert.equal(sent.length, 2);
+      assert(sent.includes(String(initialJobs[0].id)));
+      assert.equal(notify.proposalSent, false);
+      const updated = await service.update(
+        notify.id,
+        plainToInstance(UpdateDirectLedgerDto, {
+          ...base,
+          version: notify.version,
+          countryItemId: country.id,
+          orderStatus: 'converted',
+          proposalSent: true,
+        }),
+        collectorActor,
+      );
+      assert.deepEqual(await jobs(), initialJobs);
       await h.call(
         manager,
         'POST',
@@ -440,7 +486,7 @@ async function main() {
       );
       assert.equal(cancelled.orderStatus, 'converted');
       assert.equal(cancelled.tours[0].cancelReason, '客人取消');
-      assert.equal(cancelled.version, originalVersion + 1);
+      assert.equal(cancelled.version, updated.version);
       await h.call(
         manager,
         'POST',
