@@ -24,25 +24,18 @@ export interface LedgerReminderRow extends LedgerReminderData {
   operatorId: string;
   reviewedAt: Date | null;
   operated: boolean;
-  proposalSent: boolean;
   orderStatus: string;
 }
 
 export function reminderKind(
   row?: Pick<
     LedgerReminderRow,
-    | 'businessUnit'
-    | 'operated'
-    | 'loss'
-    | 'reviewedAt'
-    | 'proposalSent'
-    | 'orderStatus'
+    'operated' | 'loss' | 'reviewedAt' | 'orderStatus'
   >,
 ): 'review' | 'operate' | null {
   if (!row || row.operated) return null;
   if (row.loss && !row.reviewedAt) return 'review';
-  if (row.orderStatus !== 'converted') return null;
-  return row.businessUnit === 'website' || row.proposalSent ? 'operate' : null;
+  return row.orderStatus === 'converted' ? 'operate' : null;
 }
 
 @Injectable()
@@ -168,7 +161,7 @@ export class LedgerNotificationsService
         const [row] = await manager.query<LedgerReminderRow[]>(
           `SELECT id,version,business_unit AS "businessUnit",order_no AS "orderNo",${userDisplayNameSql('direct_ledgers.creator_id', 'direct_ledgers.creator_name')} AS "creatorName",
            source,receiving_account_name AS "receivingAccountName",loss_note AS "lossNote",
-           operator_id AS "operatorId",loss,reviewed_at AS "reviewedAt",operated,proposal_sent AS "proposalSent",order_status AS "orderStatus"
+           operator_id AS "operatorId",loss,reviewed_at AS "reviewedAt",operated,order_status AS "orderStatus"
            FROM direct_ledgers WHERE id=$1`,
           [job.ledger_id],
         );

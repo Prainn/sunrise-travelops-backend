@@ -48,7 +48,8 @@ describe('ledger reminders', () => {
       businessUnit: 'linxi',
     });
     expect(operate).toContain('业务部：霖熹');
-    expect(operate).toContain('已发送方案且已成团，请处理。');
+    expect(operate).toContain('已成团，请处理。');
+    expect(operate).not.toContain('已发送方案');
     expect(operate.split('\n')[0]).toBe('【霖熹】操作台账');
     expect(operate).not.toContain('亏损');
   });

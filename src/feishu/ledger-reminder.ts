@@ -36,11 +36,7 @@ export function formatLedgerReminder(
           `亏损备注：${summary(row.lossNote)}`,
         ]
       : []),
-    kind === 'review'
-      ? '请审核这条亏损台账。'
-      : row.businessUnit === 'website'
-        ? '已成团，请处理。'
-        : '已发送方案且已成团，请处理。',
+    kind === 'review' ? '请审核这条亏损台账。' : '已成团，请处理。',
     ...(ledgerUrl ? [`打开台账：${ledgerUrl}`] : []),
   ].join('\n');
 }
