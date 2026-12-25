@@ -172,17 +172,17 @@ describe('API response contract (e2e)', () => {
 
     expect(body).toMatchObject({
       code: 'VALIDATION_ERROR',
-      message: '请求参数校验失败',
+      message: '「unexpected」不允许提交该字段',
       data: null,
       details: {
-        age: ['数值低于下限'],
+        age: ['不能小于 1'],
         unexpected: ['不允许提交该字段'],
       },
       path: '/api/contract/validation',
       requestId: 'request-validation-1',
     });
     expect(body.details.username).toEqual(
-      expect.arrayContaining(['用户名格式不正确', '长度不足']),
+      expect.arrayContaining(['用户名格式不正确', '至少需要 3 个字符']),
     );
     expect(body.timestamp).toEqual(expect.any(String));
     expect(JSON.stringify(body)).not.toMatch(/must|should|property/);

@@ -1934,10 +1934,9 @@ export class WebsiteService {
             ),
           );
         if (
-          validate &&
-          (!configured ||
-            configured.cityId !== hotel.cityId ||
-            (!retained && configured.status !== 'enabled'))
+          !configured ||
+          configured.cityId !== hotel.cityId ||
+          (!retained && configured.status !== 'enabled')
         )
           invalid('所选独立站酒店不可用或与住宿城市不一致', {
             configHotelId: hotel.configHotelId,

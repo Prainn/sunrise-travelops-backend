@@ -146,7 +146,7 @@ describe('agency resource business access', () => {
   );
 
   it.each([
-    ...['ROOT', 'ADMIN', 'EXECUTIVE'].map((role) => ({
+    ...['ROOT', 'ADMIN', 'BOSS'].map((role) => ({
       scope: 'headquarters' as const,
       role,
     })),

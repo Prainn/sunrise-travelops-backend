@@ -6,7 +6,8 @@ import { Knowledge } from '../src/assistant/knowledge.service';
 import { today } from '../src/website/catalog.schema';
 
 const h = new IsolationHarness({}, { aiReview: true, operationAudit: true });
-const file = randomUUID(),
+const form = randomUUID(),
+  file = randomUUID(),
   part = randomUUID(),
   pending = randomUUID();
 const base = '/website/assistant/files/' + file;
@@ -39,6 +40,13 @@ async function seed() {
     VALUES($1,$2,'{}','draft')`,
     [draft, owner],
   );
+  await h.db.query(
+    `WITH s AS (INSERT INTO website_ai_sessions(owner_id,identity_id,scope,title)
+      VALUES($1,gen_random_uuid(),'website','legacy') RETURNING *)
+      INSERT INTO website_ai_forms(id,session_id,owner_id,identity_id,state,payload)
+      SELECT $2,id,owner_id,identity_id,'ready','{"corrections":["D1"]}' FROM s`,
+    [owner, form],
+  );
   const [config] = await h.db.query<{ version: number }[]>(
     "SELECT version FROM website_config_current WHERE business_unit='website'",
   );
@@ -62,13 +70,96 @@ async function main() {
   try {
     await h.start({ from: 1796256064000, seed });
     assert.deepEqual(await h.db.runMigrations(), []);
+    assert.deepEqual(
+      await h.db.query(
+        'SELECT state,payload FROM website_ai_forms WHERE id=$1',
+        [form],
+      ),
+      [{ state: 'ready', payload: { corrections: ['D1'] } }],
+    );
+    assert.deepEqual(
+      await h.db.query(
+        'SELECT state,body,extraction_started_at FROM website_kb_parts WHERE id=$1',
+        [part],
+      ),
+      [{ state: 'done', body: 'fixture', extraction_started_at: null }],
+    );
+    await assert.rejects(
+      h.db.query("UPDATE website_ai_forms SET state='invalid' WHERE id=$1", [
+        form,
+      ]),
+      { code: '23514' },
+    );
     const manager = await h.actor('website', 'BUSINESS_MANAGER');
+    const readOnly = await h.actor('website');
+    const list = '/website/assistant/files';
+    await h.call(readOnly, 'GET', list, undefined, 403, 'AUTH_FORBIDDEN');
+    await h.call(
+      readOnly,
+      'GET',
+      base + '/parts',
+      undefined,
+      403,
+      'AUTH_FORBIDDEN',
+    );
+    for (const action of ['review', 'download']) {
+      const username = 'source_' + action;
+      const actor = await h.actor(
+        'website',
+        'COORDINATOR',
+        'both',
+        undefined,
+        username,
+      );
+      await h.db.query(
+        'INSERT INTO identity_access_settings(identity_id,version,settings) VALUES($1,1,$2)',
+        [actor.identityId, { ['website:knowledge:' + action]: true }],
+      );
+      const login = await h.call<{ accessToken: string }>(
+        undefined,
+        'POST',
+        '/auth/login',
+        { scope: 'website', username, password: 'isolation-fixture-password' },
+      );
+      actor.token = login.accessToken;
+      await h.page(actor, list, [file]);
+      await h.page(actor, base + '/parts', [part]);
+      await h.call(
+        actor,
+        'POST',
+        base + '/extract',
+        { parts: [part] },
+        403,
+        'AUTH_FORBIDDEN',
+      );
+      if (action === 'review')
+        await h.call(
+          actor,
+          'GET',
+          base + '/download',
+          undefined,
+          403,
+          'AUTH_FORBIDDEN',
+        );
+      else
+        await h.call(
+          actor,
+          'POST',
+          base + '/decisions',
+          {},
+          403,
+          'AUTH_FORBIDDEN',
+        );
+    }
     const parts = (filter = '') =>
       h.call<{ total: number; list: { candidates: Candidate[] }[] }>(
         manager,
         'GET',
         base + '/parts' + filter,
       );
+    const pastEnd = await parts('?page=2&pageSize=1');
+    assert.equal(pastEnd.total, 1);
+    assert.deepEqual(pastEnd.list, []);
     const candidates = async () => (await parts()).list[0].candidates;
     const decide = (body: unknown) =>
       h.call(manager, 'POST', base + '/decisions', body, 201);

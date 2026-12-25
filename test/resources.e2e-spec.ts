@@ -15,7 +15,6 @@ import { ResponseInterceptor } from '../src/common/interceptors/response.interce
 import { createValidationException } from '../src/common/validation/validation-exception.factory';
 import { HotelsController } from '../src/resources/hotels/hotels.controller';
 import { HotelsService } from '../src/resources/hotels/hotels.service';
-import { RestaurantsController } from '../src/resources/restaurants/restaurants.controller';
 
 describe('Resources API authorization (e2e)', () => {
   let app: INestApplication;
@@ -38,7 +37,7 @@ describe('Resources API authorization (e2e)', () => {
         PassportModule,
         JwtModule.register({}),
       ],
-      controllers: [HotelsController, RestaurantsController],
+      controllers: [HotelsController],
       providers: [
         JwtStrategy,
         {
@@ -96,7 +95,15 @@ describe('Resources API authorization (e2e)', () => {
     });
 
     const token = await jwt.signAsync(
-      { sub: '00000000-0000-4000-8000-000000000001', type: 'access' },
+      {
+        sub: '00000000-0000-4000-8000-000000000001',
+        type: 'access',
+        scope: 'shengxu',
+        identityId: '00000000-0000-4000-8000-000000000002',
+        sid: '00000000-0000-4000-8000-000000000003',
+        sv: 1,
+        menuKeys: [],
+      },
       { secret: 'test-access-secret-that-is-at-least-32-characters' },
     );
     const denied = await request(server)

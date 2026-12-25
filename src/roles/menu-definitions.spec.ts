@@ -10,7 +10,7 @@ import { MenuPermissionsService } from './menu-permissions.service';
 describe('website configuration menu scope', () => {
   const businessRoles = ['BUSINESS_MANAGER', 'COORDINATOR', 'RESOURCE_MANAGER'];
 
-  it.each(['ROOT', 'ADMIN', 'EXECUTIVE'])(
+  it.each(['ROOT', 'ADMIN', 'BOSS'])(
     'preserves website configuration for headquarters %s grants',
     (role) => {
       expect(allowedMenuKeys('headquarters', [role])).toContain(
@@ -44,7 +44,7 @@ describe('website configuration menu scope', () => {
     expect(await menus.snapshot('linxi', ['COORDINATOR'])).toEqual([
       'inquiries',
     ]);
-    for (const role of ['ROOT', 'ADMIN', 'EXECUTIVE']) {
+    for (const role of ['ROOT', 'ADMIN', 'BOSS']) {
       expect(await menus.snapshot('headquarters', [role])).toContain(
         'website-config',
       );
@@ -65,7 +65,7 @@ describe('website configuration menu scope', () => {
 describe('separate direct ledger entries', () => {
   const keys = ['direct-ledger', 'website-ledger'];
 
-  it.each(['ROOT', 'ADMIN', 'EXECUTIVE'])(
+  it.each(['ROOT', 'ADMIN', 'BOSS'])(
     'allows headquarters %s to access both entries',
     (role) => {
       expect(allowedMenuKeys('headquarters', [role])).toEqual(

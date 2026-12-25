@@ -8,7 +8,7 @@ import {
   fail,
   one,
   paging,
-  pageOf,
+  queryPage,
   read,
   requireAction,
   text,
@@ -80,27 +80,25 @@ export class Knowledge {
     );
     if (q.view === 'review' && !canViewReview(u)) fail('没有审核权限', 403);
     if (q.view === 'mine') requireAction(u, 'website:knowledge:edit');
-    const rows = await this.db.query<
-      { id: string; state: string; content: Article }[]
-    >(
-      q.view === 'live'
-        ? `SELECT *, 'published' as state FROM (${liveEntries}) e WHERE coalesce((content->>'validFrom')::date,'-infinity') <= (now() at time zone 'Asia/Shanghai')::date ORDER BY id`
-        : `SELECT e.id,e.version,e.owner_id,e.reason,e.published,coalesce(e.draft,h.content) content,
+    const live = q.view === 'live';
+    const entries = live
+      ? `SELECT *, 'published' as state FROM (${liveEntries}) e WHERE coalesce((content->>'validFrom')::date,'-infinity') <= (now() at time zone 'Asia/Shanghai')::date`
+      : `SELECT e.id,e.version,e.owner_id,e.reason,e.published,e.updated_at,coalesce(e.draft,h.content) content,
           EXISTS (SELECT 1 FROM jsonb_array_elements_text(coalesce(e.draft,h.content)->'parts') source(id)
                   WHERE NOT EXISTS (SELECT 1 FROM website_kb_parts p WHERE p.id=source.id::uuid AND p.body IS NOT NULL)) AS "sourceMissing",
-          case when h.content->>'validTo'<$1 AND e.draft IS NULL THEN 'review' ELSE e.state END state FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published WHERE ($2::uuid IS NULL OR e.owner_id=$2) ORDER BY e.updated_at DESC`,
-      q.view === 'live' ? [] : [today(), q.view === 'mine' ? u.id : null],
-    );
-    return pageOf(
-      rows.filter(
-        (r) =>
-          (!q.state || q.state === r.state) &&
-          (!q.keyword ||
-            indexText(r.content)
-              .toLowerCase()
-              .includes(q.keyword.toLowerCase())),
-      ),
+          case when h.content->>'validTo'<$3 AND e.draft IS NULL THEN 'review' ELSE e.state END state FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published WHERE ($4::uuid IS NULL OR e.owner_id=$4)`;
+    return queryPage<{ id: string; state: string; content: Article }>(
+      this.db,
       q,
+      `SELECT * FROM (${entries}) entry WHERE ($1::text IS NULL OR state=$1)
+       AND ($2::text IS NULL OR position(lower($2) in lower(concat_ws(' ',content->>'title',
+        (SELECT string_agg(word,' ' ORDER BY n) FROM jsonb_array_elements_text(content->'keywords') WITH ORDINALITY AS k(word,n)),content->>'body')))>0)`,
+      [
+        q.state || null,
+        q.keyword || null,
+        ...(live ? [] : [today(), q.view === 'mine' ? u.id : null]),
+      ],
+      live ? 'id' : 'updated_at DESC,id',
     );
   }
   // Resolve only the visible page. A reader without draft access may still

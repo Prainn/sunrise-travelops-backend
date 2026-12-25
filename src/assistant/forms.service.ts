@@ -42,7 +42,7 @@ type Payload = {
   start: z.infer<typeof start>;
   original: string[];
   fields: Fields;
-  preview: Awaited<ReturnType<typeof preview>>;
+  preview?: Awaited<ReturnType<typeof preview>>;
   corrections: string[];
   requests: string[];
 };
@@ -54,6 +54,15 @@ type Task = {
   payload: Payload | null;
   result: { inquiryId: string; itineraryId: string; code: string } | null;
 };
+type Job = {
+  id: string;
+  version: number;
+  payload: Payload;
+  turn: Awaited<ReturnType<Chat['reserve']>>;
+  patch?: Fields;
+  previous?: Task;
+};
+
 function contacts(s: string) {
   const name = s
     .match(namePattern)
@@ -167,18 +176,20 @@ export class Forms {
       )
         fail('询盘已转交', 403);
     }
-    return task;
+    return task.state === 'processing' ? { ...task, payload: null } : task;
   }
   async start(u: User, input: unknown) {
     const q = read(start, input);
     await this.models.enabled('assistant');
-    return this.db.transaction(async (m) => {
+    const job = await this.db.transaction(async (m): Promise<Job | Task> => {
       const s = await this.chat.session(m, u, q.sessionId, true);
-      const exists = await m.query<unknown[]>(
-        'SELECT id FROM website_ai_forms WHERE id=$1',
-        [q.requestId],
+      const [existing] = await m.query<{ id: string }[]>(
+        `SELECT id FROM website_ai_forms WHERE id=$1 OR
+          (session_id=$2 AND owner_id=$3 AND identity_id=$4 AND state='processing'
+           AND ((payload->'start') - 'requestId')=($5::jsonb - 'requestId')) ORDER BY (id=$1) DESC LIMIT 1`,
+        [q.requestId, q.sessionId, u.id, u.identityId, q],
       );
-      if (exists.length) return this.get(u, q.requestId, m);
+      if (existing) return this.get(u, existing.id, m);
       writable(s);
       await this.access(m, u, q);
       const rows = await m.query<{ question: string }[]>(
@@ -187,43 +198,36 @@ export class Forms {
       );
       if (rows.length !== q.messages.length)
         fail('请选择本人在当前会话发送的定稿，不能重复选择', 400);
-      await m.query(
-        "INSERT INTO website_ai_forms(id,session_id,owner_id,identity_id,state) VALUES ($1,$2,$3,$4,'incomplete')",
-        [q.requestId, s.id, u.id, u.identityId],
-      );
-      return this.fill(
+      const turn = await this.chat.reserve(
         m,
-        u,
-        q,
-        rows.map((r) => r.question),
-        [],
-        [],
-        {},
+        s,
         q.requestId,
+        '核对所选定稿',
+        [],
+        'form',
       );
+      const payload: Payload = {
+        start: q,
+        original: rows.map((r) => r.question),
+        fields: {},
+        corrections: [],
+        requests: [q.requestId],
+      };
+      await m.query(
+        "INSERT INTO website_ai_forms(id,session_id,owner_id,identity_id,state,payload) VALUES ($1,$2,$3,$4,'processing',$5)",
+        [q.requestId, s.id, u.id, u.identityId, payload],
+      );
+      return { id: q.requestId, version: 1, payload, turn };
     });
+    return 'turn' in job ? this.fill(u, job) : job;
   }
-  private async fill(
-    m: EntityManager,
-    u: User,
-    q: z.infer<typeof start>,
-    original: string[],
-    corrections: string[],
-    requests: string[],
-    before: Fields,
-    requestId: string,
-    patch?: Fields,
-  ) {
-    const session = await this.chat.session(m, u, q.sessionId, true);
+  private async extract(u: User, job: Job) {
+    const {
+      turn,
+      patch,
+      payload: { start: q, original, corrections, fields: before },
+    } = job;
     const note = corrections.at(-1) ?? '核对所选定稿';
-    const turn = await this.chat.reserve(
-      m,
-      session,
-      requestId,
-      note,
-      [],
-      'form',
-    );
     let f = before;
     if (patch) f = merge(f, patch);
     else {
@@ -237,7 +241,15 @@ export class Forms {
       }
       if (chunks.length > 20) fail('请拆分为不超过 20 段的定稿', 400);
       try {
-        for (const part of chunks) {
+        for (const [index, part] of chunks.entries()) {
+          if (index > 0) {
+            const current = await this.lookup(this.db.manager, u, job.id);
+            if (
+              current.state !== 'processing' ||
+              current.version !== job.version
+            )
+              break;
+          }
           const parsed = await this.models.json(
             {
               feature: 'assistant',
@@ -291,34 +303,64 @@ export class Forms {
         };
       }
     }
-    const target = await this.access(m, u, q);
-    const p = await preview(m, this.site, u, f, target);
-    const state = p.issues.length ? 'incomplete' : 'ready';
-    const payload: Payload = {
-      start: q,
-      original,
-      fields: f,
-      preview: p,
-      corrections,
-      requests: [...requests, requestId],
-    };
-    await m.query(
-      'UPDATE website_ai_forms SET payload=$2,state=$3,version=version+$4,questioned=questioned OR $5,updated_at=now() WHERE id=$1',
-      [
-        q.requestId,
-        payload,
-        state,
-        corrections.length ? 1 : 0,
-        !!p.issues.length,
-      ],
-    );
-    await this.chat.finish(
-      m,
-      q.sessionId,
-      turn,
-      p.issues.length ? p.issues.join('。') : '请核对预览，确认后才会创建。',
-    );
-    return this.lookup(m, u, q.requestId);
+    return f;
+  }
+
+  private async fill(u: User, job: Job) {
+    const { id, turn, payload } = job;
+    const q = payload.start;
+    try {
+      const extracted = await this.extract(u, job);
+      return await this.db.transaction(async (m) => {
+        const task = await this.lookup(m, u, id, true);
+        if (task.state !== 'processing' || task.version !== job.version)
+          return this.get(u, id, m);
+        const session = await this.chat.session(m, u, q.sessionId, true);
+        if (session.archived) fail('会话已归档，请恢复后再核对');
+        const target = await this.access(m, u, q);
+        const result = await preview(m, this.site, u, extracted, target);
+        const state = result.issues.length ? 'incomplete' : 'ready';
+        const next = { ...payload, fields: extracted, preview: result };
+        await m.query(
+          'UPDATE website_ai_forms SET payload=$2,state=$3,questioned=questioned OR $4,updated_at=now() WHERE id=$1',
+          [id, next, state, !!result.issues.length],
+        );
+        await this.chat.finish(
+          m,
+          q.sessionId,
+          turn,
+          result.issues.length
+            ? result.issues.join('。')
+            : '请核对预览，确认后才会创建。',
+        );
+        return this.lookup(m, u, id);
+      });
+    } catch (error) {
+      await this.db.transaction(async (m) => {
+        const [, updated] = await m.query<[unknown, number]>(
+          "UPDATE website_ai_forms SET state=$3,payload=$4,version=version+1,updated_at=now() WHERE id=$1 AND version=$2 AND state='processing'",
+          [
+            id,
+            job.version,
+            job.previous?.state ?? 'cancelled',
+            job.previous?.payload ?? null,
+          ],
+        );
+        if (updated)
+          await this.chat.finish(
+            m,
+            q.sessionId,
+            turn,
+            job.previous
+              ? '更正失败，已保留上次预览。'
+              : '核对失败，请重新发起。',
+            [],
+            {},
+            'failed',
+          );
+      });
+      throw error;
+    }
   }
   async change(u: User, id: string, input: unknown) {
     const q = read(
@@ -335,7 +377,7 @@ export class Forms {
       ]),
       input,
     );
-    return this.db.transaction(async (m) => {
+    const job = await this.db.transaction(async (m): Promise<Job | Task> => {
       const t = await this.lookup(m, u, id, true),
         p = t.payload;
       if (!p) fail('该任务已结束');
@@ -343,12 +385,18 @@ export class Forms {
         return this.get(u, id, m);
       checkVersion(t.version, q.version);
       if (q.action === 'cancel') {
+        if (t.state === 'processing')
+          await m.query(
+            "UPDATE website_ai_turns SET state='stopped',finished_at=now() WHERE id=$1 AND session_id=$2 AND state='running'",
+            [p.requests.at(-1), t.session_id],
+          );
         await m.query(
           "UPDATE website_ai_forms SET payload=NULL,state='cancelled',version=version+1,updated_at=now() WHERE id=$1",
           [id],
         );
         return this.lookup(m, u, id);
       }
+      if (t.state === 'processing') fail('正在核对定稿，请稍后查看');
       await this.models.enabled('assistant');
       await this.access(m, u, p.start);
       if (q.action === 'move') {
@@ -361,18 +409,34 @@ export class Forms {
         );
         return this.lookup(m, u, id);
       }
-      return this.fill(
+      const session = await this.chat.session(m, u, t.session_id, true);
+      const turn = await this.chat.reserve(
         m,
-        u,
-        p.start,
-        p.original,
-        [...p.corrections, q.note],
-        p.requests,
-        p.fields,
+        session,
         q.requestId,
-        q.patch,
+        q.note,
+        [],
+        'form',
       );
+      const payload = {
+        ...p,
+        corrections: [...p.corrections, q.note],
+        requests: [...p.requests, q.requestId],
+      };
+      await m.query(
+        "UPDATE website_ai_forms SET state='processing',payload=$2,version=version+1,updated_at=now() WHERE id=$1",
+        [id, payload],
+      );
+      return {
+        id,
+        version: t.version + 1,
+        turn,
+        payload,
+        patch: q.patch,
+        previous: t,
+      };
     });
+    return 'turn' in job ? this.fill(u, job) : job;
   }
   async confirm(u: User, id: string, input: unknown) {
     const q = read(
@@ -384,7 +448,7 @@ export class Forms {
       if (task.state === 'created') return this.get(u, id, m);
       const p = task.payload;
       checkVersion(task.version, q.version);
-      if (!p || task.state !== 'ready' || p.preview.issues.length)
+      if (!p?.preview || task.state !== 'ready' || p.preview.issues.length)
         fail('请先完成核对');
       await this.models.enabled('assistant');
       writable(await this.chat.session(m, u, task.session_id, true));

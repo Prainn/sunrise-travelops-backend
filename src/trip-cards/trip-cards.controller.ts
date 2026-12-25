@@ -1,3 +1,4 @@
+import { MeterFeature } from '../ai-review/call-meter';
 import {
   Body,
   Controller,
@@ -182,6 +183,7 @@ export class TripCardsController {
   ) {
     return this.service.save(id, b, u);
   }
+  @MeterFeature('tripCard')
   @Post(':id/generate')
   @HttpCode(200)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -193,6 +195,7 @@ export class TripCardsController {
   ) {
     return this.service.generate(id, b, u);
   }
+  @MeterFeature('tripCard')
   @Post(':id/publish')
   @HttpCode(202)
   @Permissions('website:itinerary:confirm')

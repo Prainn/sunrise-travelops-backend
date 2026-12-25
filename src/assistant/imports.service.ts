@@ -19,7 +19,7 @@ import {
   fail,
   mask,
   one,
-  pageOf,
+  queryPage,
   paging,
   read,
   requireAction,
@@ -63,7 +63,7 @@ type Candidate = {
   version: number;
   state: string;
   config_version: number;
-  content: z.infer<typeof suggestion>;
+  content: z.infer<typeof suggestion> & { evidence?: string };
 };
 type Part = {
   id: string;
@@ -152,13 +152,24 @@ export class Imports {
       return { ...newFile, duplicate: false };
     });
   }
-  async files(input: unknown) {
+  private requireSources(u: User) {
+    requireAction(u, 'website:knowledge:list');
+    if (
+      !['import', 'review', 'download'].some((k) =>
+        u.permissions.includes('website:knowledge:' + k),
+      )
+    )
+      fail('无来源阅读权限', 403);
+  }
+  async files(u: User, input: unknown) {
+    this.requireSources(u);
     const q = read(z.strictObject(paging), input);
-    return pageOf(
-      await this.db.query<unknown[]>(
-        'SELECT id,filename,created_at,original IS NULL AS removed FROM website_kb_files ORDER BY created_at DESC',
-      ),
+    return queryPage(
+      this.db,
       q,
+      'SELECT id,filename,created_at,original IS NULL AS removed FROM website_kb_files',
+      [],
+      'created_at DESC,id',
     );
   }
   async parts(u: User, id: string, input: unknown) {
@@ -170,30 +181,20 @@ export class Imports {
       }),
       input,
     );
-    if (
-      !['import', 'review', 'download'].some((k) =>
-        u.permissions.includes('website:knowledge:' + k),
-      )
-    )
-      fail('无来源阅读权限', 403);
+    this.requireSources(u);
     await one(this.db.manager, 'SELECT id FROM website_kb_files WHERE id=$1', [
       id,
     ]);
-    const rows = await this.db.query<(Part & { candidates: Candidate[] })[]>(
-      `SELECT p.*,coalesce((
-         SELECT jsonb_agg(c ORDER BY c.id) FROM website_kb_candidates c
-         WHERE c.part_id=p.id AND p.body IS NOT NULL
-           AND c.state IN ('pending','ignored','drafted','saved')
-           AND ($2::text IS NULL OR
-             CASE WHEN c.state='drafted' THEN 'knowledge' ELSE c.kind END=$2)
-       ),'[]') candidates
-       FROM website_kb_parts p WHERE file_id=$1 AND ($3::text IS NULL OR p.state=$3)
-       ORDER BY ordinal`,
-      [id, q.kind, q.state],
-    );
-    const page = pageOf(
-      rows.filter((r) => !q.kind || r.candidates.length),
+    const visible = `c.part_id=p.id AND p.body IS NOT NULL AND c.state IN ('pending','ignored','drafted','saved')
+       AND ($2::text IS NULL OR CASE WHEN c.state='drafted' THEN 'knowledge' ELSE c.kind END=$2)`;
+    const page = await queryPage<Part & { candidates: Candidate[] }>(
+      this.db,
       q,
+      `SELECT p.id,p.file_id,p.ordinal,p.location,p.body,p.warning,p.state,coalesce((SELECT jsonb_agg(c ORDER BY c.id) FROM website_kb_candidates c WHERE ${visible}),'[]') candidates
+       FROM website_kb_parts p WHERE file_id=$1 AND ($3::text IS NULL OR p.state=$3)
+       AND ($2 IS NULL OR EXISTS(SELECT 1 FROM website_kb_candidates c WHERE ${visible}))`,
+      [id, q.kind, q.state],
+      'ordinal',
     );
     const ids = new Set<string>();
     for (const row of page.list) {
@@ -224,6 +225,7 @@ export class Imports {
             c.knowledgeState = entry.state;
             c.content = {
               kind: 'knowledge',
+              evidence: c.content.evidence,
               title,
               body,
               conditions,
@@ -295,7 +297,7 @@ export class Imports {
         id,
       ]);
       await m.query(
-        "UPDATE website_kb_parts SET body=NULL,state='skipped' WHERE file_id=$1",
+        "UPDATE website_kb_parts SET body=NULL,state='skipped',extraction_started_at=NULL WHERE file_id=$1",
         [id],
       );
       await m.query(
@@ -320,45 +322,73 @@ export class Imports {
       input,
     );
     await this.models.enabled('imports');
-    return this.db.transaction(async (m) => {
-      const rows = await m.query<Part[]>(
-        'SELECT * FROM website_kb_parts WHERE file_id=$1 AND id=ANY($2::uuid[]) ORDER BY ordinal FOR UPDATE',
+    // The model times out in 55 seconds. An abandoned claim is retryable after two minutes.
+    const rows = await this.db.transaction(async (m) => {
+      const selected = await m.query<Part[]>(
+        'SELECT id,body,state,warning FROM website_kb_parts WHERE file_id=$1 AND id=ANY($2::uuid[]) ORDER BY ordinal FOR UPDATE',
         [id, parts],
       );
-      if (rows.length !== parts.length) fail('选区有重复或已失效', 400);
-      const active = rows.filter(
-        (r) => ['new', 'failed'].includes(r.state) && r.body,
+      if (selected.length !== parts.length) fail('选区有重复或已失效', 400);
+      const [claimed] = await m.query<
+        [{ id: string; extraction_started_at: Date }[], number]
+      >(
+        `UPDATE website_kb_parts SET extraction_started_at=statement_timestamp()
+         WHERE file_id=$1 AND id=ANY($2::uuid[]) AND state IN ('new','failed') AND body IS NOT NULL
+         AND (extraction_started_at IS NULL OR extraction_started_at<now()-interval '2 minutes')
+         RETURNING id,extraction_started_at`,
+        [id, parts],
       );
-      const results = rows
-        .filter((r) => !active.includes(r))
-        .map((r) => ({
-          id: r.id,
-          state: 'skipped',
-          reason: r.warning || '已处理',
-        }));
-      if (!active.length) return { id, results };
+      const claims = new Map(
+        claimed.map((x) => [x.id, x.extraction_started_at]),
+      );
+      return selected.map((r) => ({ ...r, claim: claims.get(r.id) }));
+    });
+    const active = rows.filter((r) => r.claim);
+    const results = rows
+      .filter((r) => !r.claim)
+      .map((r) => ({
+        id: r.id,
+        state: 'skipped',
+        reason: r.warning || '已处理或正在提取',
+      }));
+    if (!active.length) return { id, results };
+    const out = await this.models
+      .json(
+        { feature: 'knowledge', userId: u.id, step: 'extract' },
+        extractionPrompt,
+        active.map((r, i) => ({ i, text: r.body })),
+        extractionResponse,
+      )
+      .catch(() => null);
+    return this.db.transaction(async (m) => {
       const { config } = await this.site.snapshot(m, 'website');
-      const out = await this.models
-        .json(
-          { feature: 'knowledge', userId: u.id, step: 'extract' },
-          extractionPrompt,
-          active.map((r, i) => ({ i, text: r.body })),
-          extractionResponse,
-        )
-        .catch(() => null);
       for (const [i, p] of active.entries()) {
         const items = extractPart(out, i, p.body);
+        const state = !items ? 'failed' : items.length ? 'done' : 'skipped';
+        const warning = state === 'skipped' ? '没有可提取的知识或事实冲突' : '';
+        const [, updated] = await m.query<[unknown, number]>(
+          `UPDATE website_kb_parts SET state=$2, warning=$3,extraction_started_at=NULL
+          WHERE id=$1 AND extraction_started_at=$4 AND body IS NOT NULL AND state IN ('new','failed')`,
+          [p.id, state, warning, p.claim],
+        );
+        if (!updated) {
+          results.push({
+            id: p.id,
+            state: 'skipped',
+            reason: '原文已移除或已重新提取',
+          });
+          continue;
+        }
         for (const item of items ?? [])
           await m.query(
             'INSERT INTO website_kb_candidates(part_id,kind,content,config_version) VALUES($1,$2,$3,$4)',
-            [p.id, item.kind, suggestion.parse(item), config.version],
+            [
+              p.id,
+              item.kind,
+              { ...suggestion.parse(item), evidence: item.evidence },
+              config.version,
+            ],
           );
-        const state = !items ? 'failed' : items.length ? 'done' : 'skipped';
-        const warning = state === 'skipped' ? '没有可提取的知识或事实冲突' : '';
-        await m.query(
-          'UPDATE website_kb_parts SET state=$2, warning=$3 WHERE id=$1',
-          [p.id, state, warning],
-        );
         results.push({
           id: p.id,
           state,
@@ -415,7 +445,12 @@ export class Imports {
           await m.query(
             `UPDATE website_kb_candidates SET kind=$2,content=$3,version=version+1,
                reviewer=$4,updated_at=now() WHERE id=$1`,
-            [original.id, item.kind, item, u.id],
+            [
+              original.id,
+              item.kind,
+              { ...item, evidence: original.content.evidence },
+              u.id,
+            ],
           );
         } else {
           await m.query(
@@ -426,7 +461,12 @@ export class Imports {
           for (const item of q.values)
             await m.query(
               'INSERT INTO website_kb_candidates(part_id,kind,content,config_version) VALUES($1,$2,$3,$4)',
-              [original.part_id, item.kind, item, original.config_version],
+              [
+                original.part_id,
+                item.kind,
+                { ...item, evidence: original.content.evidence },
+                original.config_version,
+              ],
             );
         }
         return { id };

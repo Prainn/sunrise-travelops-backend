@@ -1,3 +1,4 @@
+import { MeterFeature } from './call-meter';
 import {
   Body,
   Controller,
@@ -35,6 +36,7 @@ export class WhatsappAssistantController {
   ) {
     return this.assistant.savePreference(body.enabled, u);
   }
+  @MeterFeature('suggestion')
   @Post('conversations/:id/suggestion')
   @HttpCode(200)
   @Permissions('whatsapp:message:send')
@@ -45,6 +47,7 @@ export class WhatsappAssistantController {
   ) {
     return this.assistant.suggest(id, body.draft, u);
   }
+  @MeterFeature('translation')
   @Post('conversations/:id/messages/:messageId/translation')
   @HttpCode(200)
   @Permissions('whatsapp:conversation:list')

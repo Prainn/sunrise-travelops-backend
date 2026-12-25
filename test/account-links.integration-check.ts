@@ -2,7 +2,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -22,6 +21,7 @@ import {
 } from '../src/users/user-identity.entity';
 import { RoleEntity } from '../src/roles/role.entity';
 import { MenuPermissionsService } from '../src/roles/menu-permissions.service';
+import { effectivePermissions } from '../src/auth/identity-permissions';
 import { AuthService } from '../src/auth/auth.service';
 import {
   AuthenticatedUser,
@@ -33,13 +33,8 @@ import {
   CreateAccountLinkDto,
   UpdateAccountLinkDto,
 } from '../src/users/dto/account-link.dto';
-import { AddAccountLinksAndSessions1793404800000 } from '../src/migrations/1793404800000-AddAccountLinksAndSessions';
-
 async function main() {
   const folder = resolve(__dirname, '../src/migrations');
-  const oldMigrations = readdirSync(folder)
-    .filter((f) => f.endsWith('.ts') && !f.startsWith('1793404800000'))
-    .map((f) => resolve(folder, f));
   const options = {
     type: 'postgres' as const,
     host: '127.0.0.1',
@@ -50,10 +45,18 @@ async function main() {
     entities: [resolve(__dirname, '../src/**/*.entity.ts')],
     synchronize: false,
   };
-  let db = await new DataSource({
+  const db = await new DataSource({
     ...options,
-    migrations: oldMigrations,
+    migrations: [resolve(folder, '*.ts')],
   }).initialize();
+  const all = [...db.migrations];
+  db.migrations.splice(
+    0,
+    all.length,
+    ...all.filter(
+      (m) => Number((m.name ?? m.constructor.name).slice(-13)) < 1793404800000,
+    ),
+  );
   const baseline = await db.runMigrations({ transaction: 'all' });
   assert(baseline.length > 50);
   const hash = await argon2.hash('Isolated-Test-Password-1');
@@ -110,12 +113,10 @@ async function main() {
   await db.query(
     "INSERT INTO website_inquiry_numbers(code,creator_code,creation_date,sequence) VALUES('KMLX-WIQ-261021AS1-MYS','AS','2026-10-21',1)",
   );
-  await db.destroy();
-  db = await new DataSource({
-    ...options,
-    migrations: [...oldMigrations, AddAccountLinksAndSessions1793404800000],
-  }).initialize();
-  assert.equal((await db.runMigrations({ transaction: 'all' })).length, 1);
+  db.migrations.splice(0, db.migrations.length, ...all);
+  const upgraded = await db.runMigrations({ transaction: 'all' });
+  assert.equal(upgraded[0].name, 'AddAccountLinksAndSessions1793404800000');
+  assert.equal(upgraded.length, all.length - baseline.length);
   assert.equal((await db.runMigrations({ transaction: 'all' })).length, 0);
   assert.equal(
     (await db.manager.findOneByOrFail(UserEntity, { id: a.user.id })).tourCode,
@@ -152,7 +153,7 @@ async function main() {
     roles: ['ROOT'],
     username: h.user.username,
     nickname: 'Root',
-    permissions: ['sys:account-link:manage'],
+    permissions: effectivePermissions('headquarters', ['ROOT']),
     menuKeys: [],
     deptId: null,
     deptName: '',
@@ -185,7 +186,11 @@ async function main() {
   await assert.rejects(
     links.save(
       create([a.user.id, b.user.id]),
-      { ...root, roles: ['ADMIN', 'EXECUTIVE'] },
+      {
+        ...root,
+        roles: ['BOSS'],
+        permissions: effectivePermissions('headquarters', ['BOSS']),
+      },
       '',
     ),
   );

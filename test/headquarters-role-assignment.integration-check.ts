@@ -8,7 +8,16 @@ const h = new IsolationHarness();
 async function main() {
   await h.start();
   const root = await h.actor('headquarters', 'ROOT');
-  const legacy = await h.actor('headquarters', 'EXECUTIVE');
+  await h.db.query(
+    "INSERT INTO roles(code,name) VALUES ('EXECUTIVE','总经办')",
+  );
+  const legacy = await h.actor(
+    'headquarters',
+    'EXECUTIVE',
+    null,
+    undefined,
+    'legacy_hq',
+  );
   const assignments = await h.db.query<{ code: string; id: string }[]>(
     "SELECT code,id FROM roles WHERE code IN ('ADMIN','BOSS','EXECUTIVE','ROOT')",
   );
@@ -163,6 +172,18 @@ async function main() {
   );
 
   await h.call(legacy, 'GET', '/auth/me', undefined, 401, 'AUTH_TOKEN_INVALID');
+  await h.call(
+    undefined,
+    'POST',
+    '/auth/login',
+    {
+      username: 'legacy_hq',
+      password: 'isolation-fixture-password',
+      scope: 'headquarters',
+    },
+    401,
+    'AUTH_INVALID_CREDENTIALS',
+  );
   assert.deepEqual(
     (await h.call<{ roles: string[] }>(adminActor, 'GET', '/auth/me')).roles,
     ['ADMIN'],

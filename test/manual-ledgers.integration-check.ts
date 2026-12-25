@@ -3,6 +3,9 @@ import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
+import { ConfigService } from '@nestjs/config';
+import { FeishuService } from '../src/feishu/feishu.service';
+import { LedgerNotificationsService } from '../src/ledgers/ledger-notifications.service';
 import { Test } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -58,7 +61,7 @@ interface Ledger {
     canDelete: boolean;
     canReview: boolean;
     canOperate: boolean;
-    canChangeStatus: boolean;
+    canConvert: boolean;
   };
 }
 interface Page {
@@ -125,7 +128,7 @@ async function actor(
     identityId,
     scope,
     roles: [role],
-    permissions: effectivePermissions(scope, [role]),
+    permissions: effectivePermissions(scope, [role], 'both'),
     username: name,
     nickname: name,
     scopeName: scope,
@@ -163,11 +166,7 @@ async function run() {
       db.migrations.length,
       ...all.filter(
         (m) =>
-          ![
-            'AddTourAgencyReference1792800000000',
-            'CreateManualLedgers1792454400000',
-            'UpdateDirectLedgerWorkflow1792713600000',
-          ].includes(m.name!),
+          Number((m.name ?? m.constructor.name).slice(-13)) < 1792454400000,
       ),
     );
     await db.runMigrations();
@@ -179,7 +178,7 @@ async function run() {
     await actor('lx3', 'linxi');
     await actor('lxManager', 'linxi', 'BUSINESS_MANAGER');
     const web = await actor('web', 'website');
-    for (const role of ['ROOT', 'ADMIN', 'EXECUTIVE'])
+    for (const role of ['ROOT', 'ADMIN'])
       await actor(role, 'headquarters', role);
     await actor('resource', 'linxi', 'RESOURCE_MANAGER');
     const a1 = await agency('agency1', sx1),
@@ -194,13 +193,16 @@ async function run() {
       db.migrations.length,
       ...all.filter(
         (m) =>
-          ![
-            'UpdateDirectLedgerWorkflow1792713600000',
-            'AddTourAgencyReference1792800000000',
-          ].includes(m.name!),
+          Number((m.name ?? m.constructor.name).slice(-13)) < 1792627200000,
       ),
     );
-    assert.equal((await db.runMigrations()).length, 1);
+    assert.deepEqual(
+      (await db.runMigrations()).map((m) => m.name),
+      [
+        'CreateManualLedgers1792454400000',
+        'AddUnknownCountryRegion1792540800000',
+      ],
+    );
     const [legacy] = await db.query<{ id: string }[]>(
       `INSERT INTO direct_ledgers(business_unit,received_date,source,creator_id,creator_name,receiving_account_id,receiving_account_name,operator_id,operator_name,updated_by,order_status,loss,reviewed_at,reviewed_by,operated,operated_at)
        VALUES('linxi','2026-10-19','legacy',$1,'Designer',$1,'Account',$2,'Operator',$1,'converted',true,now(),$1,true,now()) RETURNING id`,
@@ -220,8 +222,22 @@ async function run() {
       'SELECT * FROM tours WHERE id=$1',
       [legacyTour.id],
     );
-    db.migrations.splice(0, db.migrations.length, ...all);
-    assert.equal((await db.runMigrations()).length, 2);
+    db.migrations.splice(
+      0,
+      db.migrations.length,
+      ...all.filter(
+        (m) =>
+          Number((m.name ?? m.constructor.name).slice(-13)) < 1792886400000,
+      ),
+    );
+    assert.deepEqual(
+      (await db.runMigrations()).map((m) => m.name),
+      [
+        'AddItineraryDayRecycle1792627200000',
+        'UpdateDirectLedgerWorkflow1792713600000',
+        'AddTourAgencyReference1792800000000',
+      ],
+    );
     const [legacyTourAfter] = await db.query<Record<string, unknown>[]>(
       'SELECT * FROM tours WHERE id=$1',
       [legacyTour.id],
@@ -263,6 +279,12 @@ async function run() {
       'shengxu-ledger',
       'tours',
     ]);
+    db.migrations.splice(0, db.migrations.length, ...all);
+    await db.runMigrations();
+    assert.equal((await db.runMigrations()).length, 0);
+    await db.query(
+      "UPDATE user_identities SET coordinator_duty='both' WHERE scope IN ('linxi','website') AND id IN(SELECT ir.identity_id FROM identity_roles ir JOIN roles r ON r.id=ir.role_id WHERE r.code='COORDINATOR')",
+    );
     const module = await Test.createTestingModule({
       controllers: [
         ShengxuLedgersController,
@@ -270,6 +292,11 @@ async function run() {
         ToursController,
       ],
       providers: [
+        LedgerNotificationsService,
+        {
+          provide: FeishuService,
+          useValue: new FeishuService(new ConfigService({})),
+        },
         ToursService,
         ShengxuLedgersService,
         DirectLedgersService,
@@ -420,10 +447,13 @@ async function run() {
     await call('sx1', 'GET', 'direct', undefined, 403);
     await call('resource', 'GET', 'direct', undefined, 403);
 
+    const [{ id: receivingGroupId }] = await db.query<{ id: string }[]>(
+      'SELECT id FROM business_groups ORDER BY name LIMIT 1',
+    );
     const direct = {
       receivedDate: '2026-10-19',
       source: '携程123',
-      receivingAccountId: lx1,
+      receivingGroupId,
       operatorId: lx2,
       loss: true,
     };
@@ -444,14 +474,14 @@ async function run() {
       'lx1',
       'POST',
       'direct',
-      { ...direct, receivingAccountId: web },
+      { ...direct, receivingGroupId: web },
       400,
     );
     await call(
       'lx1',
       'POST',
       'direct',
-      { ...direct, receivingAccountId: null },
+      { ...direct, receivingGroupId: null },
       400,
     );
     await call(
@@ -482,7 +512,7 @@ async function run() {
       'PUT',
       `direct/${d.id}`,
       { ...direct, version: d.version, orderStatus: 'converted' },
-      403,
+      400,
     );
     d = await call('lx2', 'PUT', `direct/${d.id}`, {
       ...direct,
@@ -495,7 +525,7 @@ async function run() {
         'lx1',
         'PUT',
         `direct/${d.id}`,
-        { ...direct, version: d.version, orderStatus: 'converted' },
+        { ...direct, version: d.version, remark: 'creator edited' },
         [200, 409],
       ),
       call(
@@ -509,10 +539,41 @@ async function run() {
     assert.equal(edits.filter(Boolean).length, 1);
     d = await call('lx1', 'GET', `direct/${d.id}`);
     assert.equal(d.version, oldVersion + 1);
-    // No-loss records can be operated without conversion or manager confirmation.
+    const [region] = await db.query<{ id: string }[]>(
+      "INSERT INTO system_business_dictionary_items(type_id,code,name,english_name) SELECT id,'MYS','马来西亚','Malaysia' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id",
+    );
+    await db.query("UPDATE users SET tour_code='LX' WHERE id=$1", [lx1]);
+    const converted = {
+      ...direct,
+      proposalSent: true,
+      orderStatus: 'converted',
+      tour: {
+        countryItemId: region.id,
+        startDate: '2026-11-05',
+        days: 2,
+        itinerarySummary: '昆明',
+        adults: 2,
+        children: 0,
+        leaders: 0,
+        shopping: false,
+        guideServices: [],
+        scheduleMode: 'manual',
+        pickupAt: '2026-11-05 09:00',
+        dropAt: '2026-11-06 18:00',
+      },
+    };
+    // No loss waives manager confirmation. A proposal and an active tour are still required.
     d = await call('lx1', 'POST', 'direct', { ...direct, loss: false }, 201);
     assert.equal(d.workflowStatus, 'pending_operation');
     assert.equal(d.orderStatus, 'unconverted');
+    await call(
+      'lx2',
+      'PUT',
+      `direct/${d.id}/operation`,
+      { version: d.version },
+      409,
+    );
+    d = await call('lx1', 'POST', 'direct', { ...converted, loss: false }, 201);
     await call(
       'lxManager',
       'POST',
@@ -546,7 +607,7 @@ async function run() {
     assert.equal(operations.filter(Boolean).length, 1);
     d = await call('lx2', 'GET', `direct/${d.id}`);
     assert.equal(d.workflowStatus, 'operated');
-    assert.equal(d.orderStatus, 'unconverted');
+    assert.equal(d.orderStatus, 'converted');
     assert.ok(d.operatedAt);
     assert.equal(d.capabilities.canEdit, false);
     assert.equal(d.capabilities.canOperate, false);
@@ -581,7 +642,7 @@ async function run() {
     );
 
     // A loss needs manager confirmation, then only its assigned operator may complete it.
-    let pending = await call('lx1', 'POST', 'direct', direct, 201);
+    let pending = await call('lx1', 'POST', 'direct', converted, 201);
     assert.equal(pending.workflowStatus, 'pending_confirmation');
     await call(
       'lx2',
@@ -684,7 +745,7 @@ async function run() {
         receivedDate: '2026-10-19',
         source: '客户',
         operatorId: web,
-        receivingAccountId: web,
+        receivingGroupId: web,
       },
       400,
     );
@@ -701,7 +762,7 @@ async function run() {
       'direct?keyword=does-not-exist',
     );
     assert.equal(filtered.total, 0);
-    for (const role of ['ROOT', 'ADMIN', 'EXECUTIVE']) {
+    for (const role of ['ROOT', 'ADMIN']) {
       await call(role, 'GET', 'shengxu');
       await call(role, 'GET', 'direct', undefined, 400);
       const p = await call<Page>(role, 'GET', 'direct?businessUnit=website');
@@ -761,16 +822,14 @@ async function run() {
       undefined,
       400,
     );
-    for (const role of ['ADMIN', 'EXECUTIVE']) {
-      await call(role, 'GET', 'shengxu/agencies', undefined, 403);
-      await call(
-        role,
-        'GET',
-        `shengxu/agencies/${a2.agencyId}/contacts`,
-        undefined,
-        403,
-      );
-    }
+    await call('ADMIN', 'GET', 'shengxu/agencies', undefined, 403);
+    await call(
+      'ADMIN',
+      'GET',
+      `shengxu/agencies/${a2.agencyId}/contacts`,
+      undefined,
+      403,
+    );
     const delegatedShengxuInput = { ...sx, ...a2, recordDate: '2026-10-28' };
     const delegatedShengxu = await call(
       'ROOT',
@@ -835,7 +894,7 @@ async function run() {
     assert.equal(delegatedLinxi.updatedBy, actors.ROOT.id);
     assert.equal(
       (await call('lx2', 'GET', `direct/${delegatedLinxi.id}`)).capabilities
-        .canChangeStatus,
+        .canConvert,
       true,
     );
     const delegatedWebsiteInput = {
@@ -843,7 +902,7 @@ async function run() {
       businessUnit: 'website',
       creatorId: web,
       operatorId: web,
-      receivingAccountId: null,
+      receivingGroupId: null,
     };
     const delegatedWebsite = await call(
       'ROOT',
@@ -938,7 +997,7 @@ async function run() {
       page: number;
       pageSize: number;
     };
-    for (const role of ['ROOT', 'ADMIN', 'EXECUTIVE', 'sx1']) {
+    for (const role of ['ROOT', 'ADMIN', 'sx1']) {
       const options = await call<OptionsPage>(
         role,
         'GET',
@@ -960,7 +1019,7 @@ async function run() {
       );
       assert.deepEqual(creators.list, [{ id: sx2, name: 'sx2' }]); // disabled user
     }
-    for (const role of ['ROOT', 'ADMIN', 'EXECUTIVE', 'lx1']) {
+    for (const role of ['ROOT', 'ADMIN', 'lx1']) {
       const options = await call<OptionsPage>(
         role,
         'GET',
@@ -975,7 +1034,7 @@ async function run() {
       );
       assert.deepEqual(creators.list, [{ id: lx2, name: 'lx2' }]);
     }
-    for (const role of ['ROOT', 'ADMIN', 'EXECUTIVE'])
+    for (const role of ['ROOT', 'ADMIN'])
       await call(
         role,
         'GET',
@@ -1154,15 +1213,15 @@ async function run() {
     const allTours = await call<Page>(
       'ADMIN',
       'GET',
-      '/tours?businessUnit=linxi&pageSize=1',
+      '/tours?businessUnit=linxi&pageSize=1&to=2026-10-31',
     );
     assert.equal(allTours.total, 3);
     assert.equal(allTours.list.length, 1);
-    const ownTours = await call<Page>('lx1', 'GET', '/tours');
+    const ownTours = await call<Page>('lx1', 'GET', '/tours?to=2026-10-31');
     assert.equal(ownTours.total, 2);
     assert.ok(ownTours.list.every((r) => r.id !== tourB));
     for (const query of [
-      `from=2026-10-22`,
+      `from=2026-10-22&to=2026-10-31`,
       `to=2026-10-19`,
       `collectCoordinatorId=${web}`,
       `operatorId=${web}`,
@@ -1173,13 +1232,13 @@ async function run() {
         (await call<Page>('lx1', 'GET', `/tours?${query}`)).total,
         0,
       );
-    for (const role of ['ROOT', 'ADMIN', 'EXECUTIVE']) {
+    for (const role of ['ROOT', 'ADMIN']) {
       const options = await call<OptionsPage>(
         role,
         'GET',
         '/tours/filter-options?kind=agency&businessUnit=linxi&pageSize=1',
       );
-      assert.equal(options.total, 2); // duplicate agency snapshots deduplicated
+      assert.equal(options.total, 3); // Two direct-ledger tours share a single source.
       assert.equal(options.list.length, 1);
       const operators = await call<OptionsPage>(
         role,
@@ -1193,7 +1252,10 @@ async function run() {
       'GET',
       '/tours/filter-options?kind=agency',
     );
-    assert.deepEqual(ownAgencies.list, [{ id: '平台 A', name: '平台 A' }]);
+    assert.deepEqual(
+      ownAgencies.list.map((x) => x.name).sort(),
+      ['平台 A', '霖熹'].sort(),
+    );
     const ownCollectors = await call<OptionsPage>(
       'lx1',
       'GET',
@@ -1276,26 +1338,21 @@ async function run() {
     await call('resource', 'GET', '/tours/guide-languages', undefined, 403);
     const guideQuery = {
       businessUnit: 'shengxu',
-      serviceStartAt: '2026-12-01 09:00',
-      serviceEndAt: '2026-12-01 18:00',
+      serviceStartDate: '2026-12-01',
+      serviceEndDate: '2026-12-01',
     };
-    const candidates = await call<{ id: string }[]>(
-      'sx1',
-      'POST',
-      '/tours/available-guides',
-      { ...guideQuery, language: 'English' },
-    );
+    const available = (language: string, excludeTourId?: string) =>
+      call<{ list: { id: string }[] }>(
+        'sx1',
+        'POST',
+        '/tours/available-guides',
+        { ...guideQuery, language, excludeTourId },
+      );
     assert.deepEqual(
-      candidates.map((r) => r.id),
+      (await available('English')).list.map((r) => r.id),
       [english],
     );
-    assert.deepEqual(
-      await call('sx1', 'POST', '/tours/available-guides', {
-        ...guideQuery,
-        language: 'Eng',
-      }),
-      [],
-    );
+    assert.deepEqual((await available('Eng')).list, []);
     await call('sx1', 'POST', '/tours/available-guides', guideQuery, 400);
     await call(
       'web',
@@ -1319,8 +1376,8 @@ async function run() {
         {
           guideId: english,
           language: 'English',
-          serviceStartAt: guideQuery.serviceStartAt,
-          serviceEndAt: guideQuery.serviceEndAt,
+          serviceStartDate: guideQuery.serviceStartDate,
+          serviceEndDate: guideQuery.serviceEndDate,
           remark: '',
         },
       ],
@@ -1345,8 +1402,8 @@ async function run() {
         id: string;
         guideId: string;
         language: string;
-        serviceStartAt: string;
-        serviceEndAt: string;
+        serviceStartDate: string;
+        serviceEndDate: string;
         remark: string;
       }>;
     };
@@ -1392,7 +1449,7 @@ async function run() {
         ...manualInput,
         guideServices: [{ ...manualInput.guideServices[0], guideId: french }],
       },
-      400,
+      409,
     );
     await call(
       'sx1',
@@ -1410,27 +1467,18 @@ async function run() {
     );
     assert.equal(editorTour.agencyId, newAgency.agencyId);
     assert.equal(editorTour.agencyName, '可选盛旭组团社');
-    assert.deepEqual(
-      await call('sx1', 'POST', '/tours/available-guides', {
-        ...guideQuery,
-        language: 'English',
-      }),
-      [],
-    ); // occupied
+    const busy = await available('English');
+    assert.deepEqual(busy.list, []);
     assert.equal(
-      (
-        await call<{ id: string }[]>('sx1', 'POST', '/tours/available-guides', {
-          ...guideQuery,
-          language: 'English',
-          excludeTourId: editorTour.id,
-        })
-      )[0].id,
+      (await available('English', editorTour.id)).list[0].id,
       english,
     );
     const updateEditor = {
       ...manualInput,
       sourceModule: undefined,
-      guideServices: editorTour.guideServices,
+      guideServices: [
+        { ...manualInput.guideServices[0], id: editorTour.guideServices[0].id },
+      ],
     };
     await call(
       'sx1',
@@ -1443,7 +1491,7 @@ async function run() {
         ],
         version: editorTour.version,
       },
-      400,
+      409,
     );
     // Retain IDs/snapshots after resources are disabled, then require matching language on any new allocation.
     await db.query(
@@ -1470,7 +1518,7 @@ async function run() {
         guideServices: [
           {
             ...updateEditor.guideServices[0],
-            serviceStartAt: '2026-12-01 10:00',
+            serviceStartDate: '2026-11-30',
           },
         ],
         version: editorTour.version,
@@ -1488,8 +1536,8 @@ async function run() {
           {
             guideId: french,
             language: 'French',
-            serviceStartAt: guideQuery.serviceStartAt,
-            serviceEndAt: guideQuery.serviceEndAt,
+            serviceStartDate: guideQuery.serviceStartDate,
+            serviceEndDate: guideQuery.serviceEndDate,
             remark: '',
           },
         ],

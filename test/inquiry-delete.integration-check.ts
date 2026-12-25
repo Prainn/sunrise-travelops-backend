@@ -6,7 +6,6 @@ import {
   Actor,
   RecordRef,
 } from './business-isolation.harness';
-import { AddInquirySoftDelete1794355200000 } from '../src/migrations/1794355200000-AddInquirySoftDelete';
 
 type Inquiry = RecordRef & { code: string; canDelete: boolean };
 const h = new IsolationHarness();
@@ -112,16 +111,62 @@ async function frozen(unit: string, row: Inquiry, actor: Actor) {
   return { planId, quoteId };
 }
 
+async function checkUpgrade() {
+  const ownerId = randomUUID();
+  const rows = `SELECT id,code,business_unit,owner_id,version,status,lost_reason,country_item_id FROM inquiries
+    UNION ALL SELECT id,code,business_unit,owner_id,version,status,lost_reason,country_item_id FROM website_inquiries
+    ORDER BY code`;
+  let before: { id: string; business_unit: string; status: string }[] = [];
+  // Seed before AddInquirySoftDelete so later trip card views are created in order.
+  await h.start({
+    from: 1794355200000,
+    seed: async () => {
+      [{ id: countryId }] = await h.db.query<
+        { id: string }[]
+      >(`INSERT INTO system_business_dictionary_items(type_id,code,name,english_name)
+      SELECT id,'MYS','Malaysia','Malaysia' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id`);
+      await h.db.query(
+        `INSERT INTO users(id,username,nickname,english_name,password_hash)
+         VALUES($1,'old_owner','Old','Old','fixture')`,
+        [ownerId],
+      );
+      await h.db.query(
+        `INSERT INTO inquiries(code,owner_id,owner,creator,business_unit,agency_id,contact_id,agency_code,
+           agency_name,contact_name,email,phone,country_or_region,source_channel,original_message,internal_remark,planned_days,lost_reason,country_item_id,country_code)
+         VALUES('OLD-SX',$1,'Old','Old','shengxu',gen_random_uuid(),gen_random_uuid(),'AGY','Agency','Contact',
+           '','','','Email','Fixture','',1,'',$2,'MYS')`,
+        [ownerId, countryId],
+      );
+      await h.db.query(
+        `INSERT INTO website_inquiries(id,code,business_unit,customer_name,planned_days,requirements,owner_id,owner,status,lost_reason,version,country_item_id,country_code)
+         VALUES (gen_random_uuid(),'OLD-LX','linxi','Fixture',1,'Test',$1,'Old','new','',1,$2,'MYS'),
+                (gen_random_uuid(),'OLD-WEB','website','Fixture',1,'Test',$1,'Old','new','',1,$2,'MYS'),
+                (gen_random_uuid(),'OLD-LOST','website','Fixture',1,'Test',$1,'Old','lost','Fixture',3,$2,'MYS')`,
+        [ownerId, countryId],
+      );
+      before = await h.db.query(rows);
+    },
+  });
+  assert.equal(before.length, 4);
+  assert.deepEqual(await h.db.query(rows), before);
+  for (const table of ['inquiries', 'website_inquiries']) {
+    assert.deepEqual(
+      await h.db.query(`SELECT id FROM ${table} WHERE deleted_at IS NOT NULL`),
+      [],
+    );
+  }
+  assert.equal((await h.db.runMigrations()).length, 0);
+  console.log(
+    'PASS old schema upgrade preserves business rows; migration repeat no-op',
+  );
+  return before;
+}
+
 async function main() {
   try {
-    await h.start();
+    const historical = await checkUpgrade();
     root = await h.actor('headquarters', 'ROOT');
     const admin = await h.actor('headquarters', 'ADMIN');
-    const executive = await h.actor('headquarters', 'EXECUTIVE');
-    [{ id: countryId }] = await h.db.query<
-      { id: string }[]
-    >(`INSERT INTO system_business_dictionary_items(type_id,code,name,english_name)
-      SELECT id,'MYS','Malaysia','Malaysia' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id`);
     const airports = await h.db.query<
       { id: string }[]
     >(`INSERT INTO system_business_dictionary_items(type_id,code,name,english_name)
@@ -153,43 +198,6 @@ async function main() {
         manager = await h.actor(unit, 'BUSINESS_MANAGER');
       actors.set(unit, { a, b, manager });
     }
-    // Upgrade representative old rows without changing business data or historical logs.
-    await create('website', actors.get('website')!.a);
-    const historical = await create('website', actors.get('website')!.a);
-    await h.db.query(
-      "UPDATE website_inquiries SET status='lost',lost_reason='Fixture' WHERE id=$1",
-      [historical.id],
-    );
-    const before = await h.db.query<Record<string, unknown>[]>(
-      'SELECT id,code,owner_id,version,status FROM website_inquiries ORDER BY id',
-    );
-    await h.db.query(
-      'ALTER TABLE inquiries DROP COLUMN deleted_at; ALTER TABLE website_inquiries DROP COLUMN deleted_at',
-    );
-    const runner = h.db.createQueryRunner();
-    try {
-      await new AddInquirySoftDelete1794355200000().up(runner);
-    } finally {
-      await runner.release();
-    }
-    assert.deepEqual(
-      await h.db.query(
-        'SELECT id,code,owner_id,version,status FROM website_inquiries ORDER BY id',
-      ),
-      before,
-    );
-    assert.equal(
-      (
-        await h.db.query<{ n: number }[]>(
-          'SELECT count(*)::int AS n FROM website_inquiries WHERE deleted_at IS NOT NULL',
-        )
-      )[0].n,
-      0,
-    );
-    assert.equal((await h.db.runMigrations()).length, 0);
-    console.log(
-      'PASS old schema upgrade preserves business rows; migration repeat no-op',
-    );
     for (const unit of ['shengxu', 'linxi', 'website'] as const) {
       const { a, b, manager } = actors.get(unit)!;
       const prefix = unit === 'shengxu' ? '/inquiries' : '/website/inquiries';
@@ -225,21 +233,18 @@ async function main() {
         409,
         'INQUIRY_VERSION_CONFLICT',
       );
-      for (const reader of [admin, executive]) {
-        assert.equal(
-          (await h.call<Inquiry>(reader, 'GET', `${prefix}/${own.id}`))
-            .canDelete,
-          false,
-        );
-        await h.call(
-          reader,
-          'DELETE',
-          `${prefix}/${own.id}`,
-          { version: own.version },
-          403,
-          'AUTH_FORBIDDEN',
-        );
-      }
+      assert.equal(
+        (await h.call<Inquiry>(admin, 'GET', `${prefix}/${own.id}`)).canDelete,
+        false,
+      );
+      await h.call(
+        admin,
+        'DELETE',
+        `${prefix}/${own.id}`,
+        { version: own.version },
+        403,
+        'AUTH_FORBIDDEN',
+      );
       const otherManager = actors.get(
         unit === 'website' ? 'linxi' : 'website',
       )!.manager;
@@ -369,8 +374,27 @@ async function main() {
         );
       }
       // Retain the frozen plan and cancelled tour while denying all old parent links.
-      const linked = await create(unit, a);
+      const legacy = historical.find(
+        (row) => row.business_unit === unit && row.status === 'new',
+      );
+      assert(legacy);
+      const linked = await h.call<Inquiry>(
+        root,
+        'GET',
+        `${prefix}/${legacy.id}`,
+      );
+      assert.equal(linked.id, legacy.id);
       const { planId, quoteId } = await frozen(unit, linked, a);
+      const plans = await h.call<RecordRef[]>(
+        root,
+        'GET',
+        `${prefix}/${linked.id}/itineraries`,
+      );
+      assert.deepEqual(
+        plans.map((plan) => plan.id),
+        [planId],
+      );
+      await h.call(root, 'GET', `${planPrefix}/${planId}`);
       const tour = await h.call<RecordRef>(
         root,
         'POST',

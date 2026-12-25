@@ -114,7 +114,7 @@ describe('Dashboard HTTP contract (no database)', () => {
       scopeName: '',
       deptId: null,
       deptName: '',
-      roles: ['EXECUTIVE'],
+      roles: ['ADMIN'],
       menuKeys: [],
       permissions: [],
     };

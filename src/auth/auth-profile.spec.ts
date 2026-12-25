@@ -105,10 +105,10 @@ describe('self-service profile authorization', () => {
     });
     expect(result.body).toMatchObject({ id: self.id, englishName: 'Alex Lee' });
   });
-  it.each(['COORDINATOR', 'RESOURCE_MANAGER', 'EXECUTIVE'])(
+  it.each(['COORDINATOR', 'RESOURCE_MANAGER'])(
     '%s can edit self without sys:user:update',
     async (role) => {
-      const scope = role === 'EXECUTIVE' ? 'headquarters' : 'shengxu';
+      const scope = 'shengxu';
       actor = {
         ...self,
         scope,

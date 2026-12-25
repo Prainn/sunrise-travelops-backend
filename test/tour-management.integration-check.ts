@@ -881,7 +881,7 @@ async function main() {
               req.headers['x-test-actor'] === 'shengxu'
                 ? sx
                 : req.headers['x-test-actor'] === 'readonly'
-                  ? { ...web, permissions: ['tour:list'], roles: ['EXECUTIVE'] }
+                  ? { ...web, permissions: ['tour:list'], roles: ['ADMIN'] }
                   : web;
             next();
           },

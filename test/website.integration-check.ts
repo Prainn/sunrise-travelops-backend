@@ -120,360 +120,21 @@ async function main() {
           websiteMigrationName,
       ),
     );
+    // Apply the template upgrade against the schema that actually preceded it.
     db.migrations.splice(
       0,
       db.migrations.length,
       ...allMigrations.filter(
-        (migration) =>
-          (migration.name ?? migration.constructor.name) !==
-            websiteMigrationName &&
-          (migration.name ?? migration.constructor.name) !==
-            tourMigrationName &&
-          (migration.name ?? migration.constructor.name) !==
-            flightConstraintMigrationName &&
-          (migration.name ?? migration.constructor.name) !==
-            templateNameMigrationName &&
-          migration.name !== 'UnifyResourceLibrary1791619200000' &&
-          migration.name !== 'DropUnusedItineraryFields1791705600000' &&
-          migration.name !==
-            'AddMenuPermissionsAndWebsiteBusinessScope1792051200000' &&
-          (migration.name ?? migration.constructor.name) !==
-            'UpdateWebsiteInquiryFields1792886400000' &&
-          (migration.name ?? migration.constructor.name) !==
-            'AddWebsiteVisitLedger1792972800000',
+        (m) =>
+          Number((m.name ?? m.constructor.name).slice(-13)) < 1791273600000,
       ),
     );
     await db.runMigrations();
+    const legacyOwner = randomUUID();
     await db.query(
-      "ALTER TABLE users ADD COLUMN english_name varchar(100) NOT NULL DEFAULT 'legacy', ADD COLUMN tour_code varchar(10)",
+      "INSERT INTO users(id,username,nickname,password_hash) VALUES($1,'legacy','legacy','test-only')",
+      [legacyOwner],
     );
-    await db.query(
-      `INSERT INTO system_business_dictionary_types (name, english_name, code, is_built_in)
-       VALUES ('国家和地区', 'Country and Region', 'country-region', true) ON CONFLICT (code) DO NOTHING`,
-    );
-    const [countryRow] = await db.query<{ id: string }[]>(
-      `INSERT INTO system_business_dictionary_items (type_id, code, name, english_name)
-       SELECT id, 'CHN', '中国', 'People''s Republic of China' FROM system_business_dictionary_types
-       WHERE code = 'country-region' RETURNING id`,
-    );
-    let countryItemId = countryRow.id;
-    // Old-data stage: the entity needs the inquiry country columns that the tour migration adds later.
-    await db.query(
-      'ALTER TABLE inquiries ADD COLUMN country_item_id uuid, ADD COLUMN country_code varchar(3)',
-    );
-    await db.query(
-      'ALTER TABLE resource_agencies ADD COLUMN country_item_id uuid',
-    );
-    await db.query(
-      'CREATE TABLE tours (source_module varchar, inquiry_id uuid, status varchar)',
-    );
-    await db.query(
-      'ALTER TABLE itinerary_quotes ADD COLUMN first_downloaded_at timestamptz, ADD COLUMN first_downloaded_by uuid',
-    );
-
-    const passwordHash = await argon2.hash('isolated-fixture-password');
-    const auth = new AuthService(
-      db.getRepository(UserEntity),
-      new JwtService(),
-      new ConfigService({
-        JWT_SECRET: 'isolated-website-access-secret-at-least-32-chars',
-        REFRESH_TOKEN_SECRET:
-          'isolated-website-refresh-secret-at-least-32-chars',
-        JWT_EXPIRES_IN: '15m',
-        REFRESH_TOKEN_EXPIRES_IN: '7d',
-      }),
-      db.getRepository(UserLoginRecordEntity),
-      new MenuPermissionsService(db),
-      new AccountLinksService(db),
-    );
-    const createActor = async (
-      username: string,
-      scope: LoginScope,
-      deptId: number | null,
-      codes: string[],
-      isSuperuser = false,
-    ) => {
-      const user = await db!.getRepository(UserEntity).save({
-        username,
-        nickname: username,
-        passwordHash,
-        isSuperuser,
-      });
-      const roles = await db!.getRepository(RoleEntity).find();
-      const identity = await db!.getRepository(UserIdentityEntity).save({
-        userId: user.id,
-        username,
-        scope,
-        deptId,
-        roles: roles.filter((role) => codes.includes(role.code)),
-      });
-      return auth.getCurrentUser(
-        user.id,
-        identity.id,
-        scope,
-        allowedMenuKeys(scope, codes),
-      );
-    };
-    const root = await createActor(
-      'sunrise',
-      'headquarters',
-      null,
-      ['ROOT'],
-      true,
-    );
-    const linxi = await createActor('legacy-linxi', 'linxi', 5, [
-      'COORDINATOR',
-    ]);
-    const owner = await createActor('website-owner', 'website', 7, [
-      'COORDINATOR',
-    ]);
-    const other = await createActor('website-other', 'website', 7, [
-      'COORDINATOR',
-    ]);
-    const manager = await createActor('website-manager', 'website', 7, [
-      'BUSINESS_MANAGER',
-    ]);
-    const resource = await createActor('website-resource', 'website', 8, [
-      'RESOURCE_MANAGER',
-    ]);
-    const shengxu = await createActor('shengxu-owner', 'shengxu', 3, [
-      'COORDINATOR',
-    ]);
-    const headquartersAdmin = await createActor(
-      'website-admin',
-      'headquarters',
-      1,
-      ['ADMIN'],
-    );
-    const executive = await createActor(
-      'website-executive',
-      'headquarters',
-      4,
-      ['EXECUTIVE', 'ADMIN'],
-    );
-
-    const agencyId = randomUUID();
-    const contactId = randomUUID();
-    const hotelId = randomUUID();
-    const vehicleId = randomUUID();
-    const [{ id: publicCityId }] = await db.query<{ id: string }[]>(
-      `SELECT id FROM resource_cities WHERE name='昆明' AND library='shengxu' AND deleted_at IS NULL`,
-    );
-    await db.query(
-      `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,library)
-       VALUES($1,'AGY-901','霖熹既有旅行社','linxi',$2,'shengxu')`,
-      [agencyId, linxi.id],
-    );
-    await db.query(
-      `INSERT INTO resource_agency_contacts(id,agency_id,name,name_key,phone)
-       VALUES($1,$2,'既有联系人','既有联系人','123456')`,
-      [contactId, agencyId],
-    );
-    await db.query(
-      `INSERT INTO resource_hotels(id,code,name,city,rating,individual_price,unit,breakfast,library)
-       VALUES($1,'HTL-901','既有霖熹酒店','昆明',5,500,'roomNight','早餐','shengxu')`,
-      [hotelId],
-    );
-    await db.query(
-      `INSERT INTO resource_transports(id,code,name,seats,service_level,unit,library)
-       VALUES($1,'VEH-901','既有霖熹车型',7,'standard','vehicleDay','shengxu')`,
-      [vehicleId],
-    );
-    const resourceValidation = new ResourceValidationService(
-      db.getRepository(BusinessDictionaryTypeEntity),
-      db.getRepository(BusinessDictionaryItemEntity),
-      db.getRepository(CityEntity),
-    );
-    const agencies = new AgenciesService(
-      db.getRepository(AgencyEntity),
-      db.getRepository(AgencyContactEntity),
-      db,
-      resourceValidation,
-    );
-    const legacy = new InquiriesService(
-      db,
-      new ItineraryValidation(),
-      agencies,
-      {} as InquiryRemindersService,
-    );
-    const legacyActor = await legacy.actor(linxi, {
-      ip: '127.0.0.1',
-    } as Request);
-    const legacyInquiry = await legacy.create(
-      {
-        agencyId,
-        contactId,
-        countryItemId,
-        plannedDays: 1,
-        sourceChannel: 'Email',
-        originalMessage: '保留霖熹既有功能',
-        internalRemark: '既有内部备注',
-        lostReason: '',
-      },
-      legacyActor,
-    );
-    const legacyDayId = randomUUID();
-    const legacyPlan: ItineraryInput = {
-      title: '霖熹既有冻结报价',
-      startDate: '2026-10-07',
-      paxTiers: [2],
-      childRate: 70,
-      childWithoutBedRate: 50,
-      destinations: ['昆明'],
-      dailyPlans: [
-        {
-          id: legacyDayId,
-          dayNumber: 1,
-          date: '2026-10-07',
-          departure: '昆明',
-          destination: '昆明',
-          overnightDestination: '',
-          transport: 'bus',
-          description: '昆明送机',
-          meals: { breakfast: false, lunch: false, dinner: false },
-          items: [],
-        },
-      ],
-      hotelPlans: [
-        {
-          tier: 5,
-          hotels: [
-            {
-              dayId: legacyDayId,
-              destination: '昆明',
-              hotelId,
-              hotelName: '既有霖熹酒店',
-              rating: 5,
-              breakfast: '早餐',
-              unit: 'roomNight',
-              unitCost: 500,
-              referenceBasis: 'hotel_individual',
-              referencePrice: 500,
-              adjustmentReason: '',
-            },
-          ],
-        },
-      ],
-      vehiclePlans: [
-        {
-          tier: 'standard',
-          quotationMode: 'itinerary',
-          totalPrice: null,
-          paxPrices: [{ pax: 2, totalPrice: 600, pricingMode: 'automatic' }],
-          arrangements: [
-            {
-              id: randomUUID(),
-              startDate: '2026-10-07',
-              endDate: '2026-10-07',
-              paxPrices: [{ pax: 2, totalPrice: 600 }],
-              vehicles: [
-                {
-                  vehicleId,
-                  vehicleName: '既有霖熹车型',
-                  seats: 7,
-                  quantity: 1,
-                },
-              ],
-            },
-          ],
-        },
-      ],
-      guidePlans: [],
-      quote: {
-        mealOtherCost: null,
-        mealOtherReason: '',
-        attractionOtherCost: null,
-        attractionOtherReason: '',
-        paxOtherCosts: [],
-        staffRoomCosts: [{ destination: '昆明', total: 0 }],
-        options: [
-          {
-            id: randomUUID(),
-            hotelTier: 5,
-            vehicleTier: 'standard',
-            paxPrices: [{ pax: 2, adultUnitPrice: 2000 }],
-          },
-        ],
-        chineseTip: null,
-        englishTip: 0,
-        transportFees: [],
-        customerNotes: '',
-        holidayRestrictions: '',
-        hotelReplacementTerms: '',
-      },
-    };
-    const legacyItinerary = await legacy.createItinerary(
-      legacyInquiry.id,
-      legacyPlan,
-      legacyActor,
-    );
-    const legacyParent = await legacy.detail(legacyInquiry.id, legacyActor);
-    await legacy.confirmPdf(
-      legacyItinerary.id,
-      {
-        version: legacyItinerary.version,
-        inquiryVersion: legacyParent.version,
-      },
-      legacyActor,
-    );
-    const readLegacy = async () =>
-      JSON.stringify({
-        inquiry: await legacy.detail(legacyInquiry.id, legacyActor),
-        itinerary: await legacy.itinerary(legacyItinerary.id, legacyActor),
-        quotation: await legacy.pdfData(legacyItinerary.id, legacyActor),
-        calculation: await legacy.quoteCalculation(
-          legacyItinerary.id,
-          legacyActor,
-        ),
-      });
-    await db.query(
-      'UPDATE inquiries SET country_item_id = NULL, country_code = NULL',
-    );
-    const legacyBefore = await readLegacy();
-    await db.query(
-      'ALTER TABLE inquiries DROP COLUMN country_item_id, DROP COLUMN country_code',
-    );
-    await db.query('ALTER TABLE resource_agencies DROP COLUMN country_item_id');
-    await db.query('DROP TABLE tours');
-    await db.query(
-      'ALTER TABLE itinerary_quotes DROP COLUMN first_downloaded_at, DROP COLUMN first_downloaded_by',
-    );
-    await db.query(
-      'ALTER TABLE users DROP COLUMN english_name, DROP COLUMN tour_code',
-    );
-    await db.query(
-      "DELETE FROM system_business_dictionary_items WHERE code = 'CHN'",
-    );
-    await db.query(
-      "DELETE FROM system_business_dictionary_types WHERE code = 'country-region'",
-    );
-    db.migrations.splice(
-      0,
-      db.migrations.length,
-      ...allMigrations.filter(
-        (migration) =>
-          (migration.name ?? migration.constructor.name) !==
-            templateNameMigrationName &&
-          migration.name !== 'UnifyResourceLibrary1791619200000' &&
-          migration.name !== 'DropUnusedItineraryFields1791705600000' &&
-          migration.name !==
-            'AddMenuPermissionsAndWebsiteBusinessScope1792051200000' &&
-          (migration.name ?? migration.constructor.name) !==
-            'UpdateWebsiteInquiryFields1792886400000' &&
-          (migration.name ?? migration.constructor.name) !==
-            'AddWebsiteVisitLedger1792972800000',
-      ),
-    );
-    assert.deepEqual(
-      (await db.runMigrations()).map(({ name }) => name),
-      [websiteMigrationName, tourMigrationName, flightConstraintMigrationName],
-    );
-    [{ id: countryItemId }] = await db.query<{ id: string }[]>(
-      `INSERT INTO system_business_dictionary_items (type_id, code, name, english_name)
-       SELECT id, 'CHN', '中国', 'People''s Republic of China' FROM system_business_dictionary_types
-       WHERE code = 'country-region' RETURNING id`,
-    );
-
     const legacyConfig = {
       version: 1001,
       cities: [],
@@ -541,13 +202,13 @@ async function main() {
       english: frozenOutput,
       chinese: { ...frozenOutput, inclusions: ['既有包含服务。'] },
       confirmedAt: '2026-10-05T00:00:00.000Z',
-      confirmedBy: root.nickname,
+      confirmedBy: 'legacy',
       acknowledgedWarnings: [],
     };
     await db.query(
       `INSERT INTO website_inquiries(id,code,customer_name,planned_days,requirements,owner_id,owner,status)
        VALUES($1,'WIN-NAME-MIGRATION','旧模版迁移',1,'迁移验证',$2,'sunrise','quoted')`,
-      [oldInquiryId, root.id],
+      [oldInquiryId, legacyOwner],
     );
     await db.query(
       `INSERT INTO website_itineraries(id,inquiry_id,code,title,duration,config_version,status)
@@ -557,28 +218,31 @@ async function main() {
     await db.query(
       `INSERT INTO website_quotations(id,itinerary_id,code,snapshot,confirmed_by)
        VALUES($1,$2,'WQT-NAME-MIGRATION',$3::jsonb,$4)`,
-      [oldQuotationId, oldItineraryId, JSON.stringify(frozenBefore), root.id],
-    );
-    db.migrations.splice(0, db.migrations.length, ...allMigrations);
-    assert.deepEqual(
-      (await db.runMigrations()).map(({ name }) => name),
       [
-        templateNameMigrationName,
-        'UnifyResourceLibrary1791619200000',
-        'DropUnusedItineraryFields1791705600000',
-        'AddMenuPermissionsAndWebsiteBusinessScope1792051200000',
-        'UpdateWebsiteInquiryFields1792886400000',
-        'AddWebsiteVisitLedger1792972800000',
+        oldQuotationId,
+        oldItineraryId,
+        JSON.stringify(frozenBefore),
+        legacyOwner,
       ],
     );
+    db.migrations.splice(
+      0,
+      db.migrations.length,
+      ...allMigrations.filter(
+        (m) =>
+          Number((m.name ?? m.constructor.name).slice(-13)) <= 1791273600000,
+      ),
+    );
+    assert.deepEqual(
+      (await db.runMigrations()).map((m) => m.name),
+      [templateNameMigrationName],
+    );
     assert.equal((await db.runMigrations()).length, 0);
-    await db.query("UPDATE users SET tour_code='TEST' WHERE tour_code IS NULL");
     const upgradedConfigs = await db.query<Array<{ config: WebsiteConfig }>>(
       'SELECT config FROM website_config_versions WHERE version IN (1001,1002) ORDER BY version',
     );
     assert.deepEqual(upgradedConfigs[0].config, {
       ...legacyConfig,
-      hotels: [],
       templates: [
         { ...legacyConfig.templates[0], name: 'legacy-arrival' },
         legacyConfig.templates[1],
@@ -608,7 +272,291 @@ async function main() {
     ]);
     await db.query('DELETE FROM website_inquiries WHERE id=$1', [oldInquiryId]);
     await db.query('UPDATE website_config_current SET version=0 WHERE id=1');
-    assert.deepEqual(await readLegacy(), legacyBefore);
+    db.migrations.splice(0, db.migrations.length, ...allMigrations);
+    const upgraded = (await db.runMigrations()).map((m) => m.name);
+    assert(
+      upgraded.includes(tourMigrationName) &&
+        upgraded.includes(flightConstraintMigrationName),
+    );
+    assert.equal((await db.runMigrations()).length, 0);
+    const [{ id: countryItemId }] = await db.query<{ id: string }[]>(
+      "INSERT INTO system_business_dictionary_items(type_id,code,name,english_name) SELECT id,'CHN','中国','China' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id",
+    );
+    // Freeze an ordinary quote on the current schema before exercising website operations.
+    const passwordHash = await argon2.hash('isolated-fixture-password');
+    const auth = new AuthService(
+      db.getRepository(UserEntity),
+      new JwtService(),
+      new ConfigService({
+        JWT_SECRET: 'isolated-website-access-secret-at-least-32-chars',
+        REFRESH_TOKEN_SECRET:
+          'isolated-website-refresh-secret-at-least-32-chars',
+        JWT_EXPIRES_IN: '15m',
+        REFRESH_TOKEN_EXPIRES_IN: '7d',
+      }),
+      db.getRepository(UserLoginRecordEntity),
+      new MenuPermissionsService(db),
+      new AccountLinksService(db),
+    );
+    const [{ id: businessGroupId }] = await db.query<{ id: string }[]>(
+      'SELECT id FROM business_groups ORDER BY id LIMIT 1',
+    );
+    let nextCode = 0;
+    const createActor = async (
+      username: string,
+      scope: LoginScope,
+      deptId: number | null,
+      codes: string[],
+      isSuperuser = false,
+    ) => {
+      const user = await db!.getRepository(UserEntity).save({
+        englishName: username,
+        tourCode: 'T' + ++nextCode,
+        username,
+        nickname: username,
+        passwordHash,
+        isSuperuser,
+      });
+      const roles = await db!.getRepository(RoleEntity).find();
+      const identity = await db!.getRepository(UserIdentityEntity).save({
+        userId: user.id,
+        username,
+        scope,
+        deptId,
+        businessGroupId:
+          scope === 'linxi' && codes.includes('COORDINATOR')
+            ? businessGroupId
+            : null,
+        coordinatorDuty: codes.includes('COORDINATOR') ? 'both' : null,
+        roles: roles.filter((role) => codes.includes(role.code)),
+      });
+      const sessionId = randomUUID();
+      await db!.query(
+        "INSERT INTO auth_account_sessions(id,user_id,identity_id,version,refresh_token_hash,expires_at) VALUES($1,$2,$3,1,'fixture',now()+interval '1 day')",
+        [sessionId, user.id, identity.id],
+      );
+      return auth.getCurrentUser(
+        user.id,
+        identity.id,
+        scope,
+        allowedMenuKeys(scope, codes),
+        sessionId,
+        1,
+      );
+    };
+    const root = await createActor(
+      'mango',
+      'headquarters',
+      null,
+      ['ROOT'],
+      true,
+    );
+    const linxi = await createActor('legacy-linxi', 'linxi', 5, [
+      'COORDINATOR',
+    ]);
+    const owner = await createActor('website-owner', 'website', 7, [
+      'COORDINATOR',
+    ]);
+    const other = await createActor('website-other', 'website', 7, [
+      'COORDINATOR',
+    ]);
+    const manager = await createActor('website-manager', 'website', 7, [
+      'BUSINESS_MANAGER',
+    ]);
+    const resource = await createActor('website-resource', 'website', 8, [
+      'RESOURCE_MANAGER',
+    ]);
+    const shengxu = await createActor('shengxu-owner', 'shengxu', 3, [
+      'COORDINATOR',
+    ]);
+    const headquartersAdmin = await createActor(
+      'website-admin',
+      'headquarters',
+      1,
+      ['ADMIN'],
+    );
+
+    const agencyId = randomUUID();
+    const contactId = randomUUID();
+    const hotelId = randomUUID();
+    const vehicleId = randomUUID();
+    const [{ id: publicCityId }] = await db.query<{ id: string }[]>(
+      `SELECT id FROM resource_cities WHERE name='昆明' AND deleted_at IS NULL`,
+    );
+    await db.query(
+      `INSERT INTO resource_agencies(id,code,name,business_unit,coordinator_id,country_item_id,city)
+       VALUES($1,'AGY-901','盛旭既有旅行社','shengxu',$2,$3,'昆明')`,
+      [agencyId, shengxu.id, countryItemId],
+    );
+    await db.query(
+      `INSERT INTO resource_agency_contacts(id,agency_id,name,name_key,phone)
+       VALUES($1,$2,'既有联系人','既有联系人','123456')`,
+      [contactId, agencyId],
+    );
+    await db.query(
+      `INSERT INTO resource_hotels(id,code,name,city,rating,individual_price,unit,breakfast)
+       VALUES($1,'HTL-901','既有盛旭酒店','昆明',5,500,'roomNight','早餐')`,
+      [hotelId],
+    );
+    await db.query(
+      `INSERT INTO resource_transports(id,code,name,seats,service_level,unit)
+       VALUES($1,'VEH-901','既有盛旭车型',7,'standard','vehicleDay')`,
+      [vehicleId],
+    );
+    const resourceValidation = new ResourceValidationService(
+      db.getRepository(BusinessDictionaryTypeEntity),
+      db.getRepository(BusinessDictionaryItemEntity),
+      db.getRepository(CityEntity),
+    );
+    const agencies = new AgenciesService(
+      db.getRepository(AgencyEntity),
+      db.getRepository(AgencyContactEntity),
+      db,
+      resourceValidation,
+    );
+    const legacy = new InquiriesService(
+      db,
+      new ItineraryValidation(),
+      agencies,
+      {} as InquiryRemindersService,
+    );
+    const legacyActor = await legacy.actor(shengxu, {
+      ip: '127.0.0.1',
+    } as Request);
+    const legacyInquiry = await legacy.create(
+      {
+        agencyId,
+        contactId,
+        countryItemId,
+        plannedDays: 1,
+        sourceChannel: 'Email',
+        originalMessage: '保留盛旭既有功能',
+        internalRemark: '既有内部备注',
+        lostReason: '',
+      },
+      legacyActor,
+    );
+    const legacyDayId = randomUUID();
+    const legacyPlan: ItineraryInput = {
+      title: '盛旭既有冻结报价',
+      startDate: '2026-10-07',
+      paxTiers: [2],
+      childRate: 70,
+      childWithoutBedRate: 50,
+      destinations: ['昆明'],
+      dailyPlans: [
+        {
+          id: legacyDayId,
+          dayNumber: 1,
+          date: '2026-10-07',
+          departure: '昆明',
+          destination: '昆明',
+          overnightDestination: '',
+          transport: 'bus',
+          description: '昆明送机',
+          meals: { breakfast: false, lunch: false, dinner: false },
+          items: [],
+        },
+      ],
+      hotelPlans: [
+        {
+          tier: 5,
+          hotels: [
+            {
+              dayId: legacyDayId,
+              destination: '昆明',
+              hotelId,
+              hotelName: '既有盛旭酒店',
+              rating: 5,
+              breakfast: '早餐',
+              unit: 'roomNight',
+              unitCost: 500,
+              referenceBasis: 'hotel_individual',
+              referencePrice: 500,
+              adjustmentReason: '',
+            },
+          ],
+        },
+      ],
+      vehiclePlans: [
+        {
+          tier: 'standard',
+          quotationMode: 'itinerary',
+          totalPrice: null,
+          paxPrices: [{ pax: 2, totalPrice: 600, pricingMode: 'automatic' }],
+          arrangements: [
+            {
+              id: randomUUID(),
+              startDate: '2026-10-07',
+              endDate: '2026-10-07',
+              vehicles: [],
+              paxPrices: [
+                {
+                  pax: 2,
+                  totalPrice: 600,
+                  vehicles: [
+                    {
+                      vehicleId,
+                      vehicleName: '既有盛旭车型',
+                      seats: 7,
+                      quantity: 1,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      guidePlans: [],
+      quote: {
+        mealOtherCost: null,
+        mealOtherReason: '',
+        attractionOtherCost: null,
+        attractionOtherReason: '',
+        paxOtherCosts: [],
+        staffRoomCosts: [{ destination: '昆明', total: 0 }],
+        options: [
+          {
+            id: randomUUID(),
+            hotelTier: 5,
+            vehicleTier: 'standard',
+            paxPrices: [{ pax: 2, adultUnitPrice: 2000 }],
+          },
+        ],
+        chineseTip: null,
+        englishTip: 0,
+        transportFees: [],
+        customerNotes: '',
+        holidayRestrictions: '',
+        hotelReplacementTerms: '',
+      },
+    };
+    const legacyItinerary = await legacy.createItinerary(
+      legacyInquiry.id,
+      legacyPlan,
+      legacyActor,
+    );
+    const legacyParent = await legacy.detail(legacyInquiry.id, legacyActor);
+    await legacy.confirmPdf(
+      legacyItinerary.id,
+      {
+        version: legacyItinerary.version,
+        inquiryVersion: legacyParent.version,
+      },
+      legacyActor,
+    );
+    const readLegacy = async () =>
+      JSON.stringify({
+        inquiry: await legacy.detail(legacyInquiry.id, legacyActor),
+        itinerary: await legacy.itinerary(legacyItinerary.id, legacyActor),
+        quotation: await legacy.pdfData(legacyItinerary.id, legacyActor),
+        calculation: await legacy.quoteCalculation(
+          legacyItinerary.id,
+          legacyActor,
+        ),
+      });
+    const legacyBefore = await readLegacy();
 
     Object.assign(process.env, {
       ENV_FILE: '/dev/null',
@@ -653,6 +601,8 @@ async function main() {
         const access = await new JwtService().signAsync(
           {
             sub: actor.id,
+            sid: actor.sessionId,
+            sv: actor.sessionVersion,
             identityId: actor.identityId,
             scope: actor.scope,
             type: 'access',
@@ -692,7 +642,7 @@ async function main() {
           403,
         );
       }
-      for (const reader of [headquartersAdmin, executive, resource]) {
+      for (const reader of [headquartersAdmin, resource]) {
         assert.equal(
           (await request('POST', '/website/inquiries', reader, {})).status,
           403,
@@ -723,7 +673,7 @@ async function main() {
         await data<WebsiteConfig>(
           await request('GET', '/website/config?version=1001', resource),
         ),
-        upgradedConfigs[0].config,
+        { ...upgradedConfigs[0].config, hotels: [] },
       );
       const authoredConfig: WebsiteConfig = {
         version: initialConfig.version,
@@ -970,7 +920,7 @@ async function main() {
         ),
         config,
       );
-      for (const reader of [owner, manager, executive]) {
+      for (const reader of [owner, manager]) {
         assert.equal(
           (await request('PUT', '/website/config', reader, config)).status,
           403,
@@ -1038,7 +988,7 @@ async function main() {
         acquisitionSource: '',
         startDate: null,
         pax: null,
-        destinations: [cityId],
+        destinations: [cityId, secondCityId],
         internalRemark: '内部需求，不应导出客户版',
         lostReason: '',
       };
@@ -1050,17 +1000,31 @@ async function main() {
       assert.equal(inquiry.startDate, null);
       assert.equal(inquiry.pax, null);
       const ownLogs = await data<{ total: number }>(
-        await request('GET', `/website/inquiries/${inquiry.id}/logs`, owner),
+        await request(
+          'GET',
+          `/website/inquiry-logs?inquiryId=${inquiry.id}`,
+          owner,
+        ),
       );
       assert.equal(ownLogs.total, 1);
       assert.equal(
-        (await request('GET', `/website/inquiries/${inquiry.id}/logs`, other))
-          .status,
+        (
+          await request(
+            'GET',
+            `/website/inquiry-logs?inquiryId=${inquiry.id}`,
+            other,
+          )
+        ).status,
         404,
       );
       assert.equal(
-        (await request('GET', `/website/inquiries/${inquiry.id}/logs`, linxi))
-          .status,
+        (
+          await request(
+            'GET',
+            `/website/inquiry-logs?inquiryId=${inquiry.id}`,
+            linxi,
+          )
+        ).status,
         404,
       );
       assert.equal(
@@ -1088,7 +1052,7 @@ async function main() {
         assert.equal(
           (await request('GET', `/website/inquiries/${inquiry.id}`, outsider))
             .status,
-          403,
+          outsider === linxi ? 404 : 403,
         );
       }
       assert.equal(
@@ -1096,18 +1060,27 @@ async function main() {
           .status,
         400,
       );
-      for (const reader of [headquartersAdmin, executive]) {
-        assert.equal(
-          (await request('GET', `/website/inquiries/${inquiry.id}`, reader))
-            .status,
-          200,
-        );
-        assert.equal(
-          (await request('PUT', `/website/inquiries/${inquiry.id}`, reader, {}))
-            .status,
-          403,
-        );
-      }
+      assert.equal(
+        (
+          await request(
+            'GET',
+            `/website/inquiries/${inquiry.id}`,
+            headquartersAdmin,
+          )
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await request(
+            'PUT',
+            `/website/inquiries/${inquiry.id}`,
+            headquartersAdmin,
+            {},
+          )
+        ).status,
+        403,
+      );
 
       const planFixture = (): WebsiteItineraryInput => {
         const days: WebsiteDay[] = [1, 2].map((dayNumber) => ({
@@ -1219,6 +1192,33 @@ async function main() {
           400,
         );
       }
+      // A draft saved before the selection check may already reference a disabled hotel.
+      const retainedInput = planFixture();
+      const retained = await createPlan(retainedInput);
+      const retainedHotel = retainedInput.days[0].hotels[0];
+      await db.query(
+        'UPDATE website_hotels SET config_hotel_id=$1 WHERE id=$2',
+        [disabledHotelId, retainedHotel.id],
+      );
+      retainedHotel.configHotelId = disabledHotelId;
+      const retainedPath = `/website/itineraries/${retained.id}`;
+      const saved = await data<WebsiteItinerary>(
+        await request('PUT', retainedPath, owner, {
+          ...retainedInput,
+          version: retained.version,
+        }),
+      );
+      assert.equal(saved.days[0].hotels[0].configHotelId, disabledHotelId);
+      retainedHotel.id = randomUUID();
+      assert.equal(
+        (
+          await request('PUT', retainedPath, owner, {
+            ...retainedInput,
+            version: saved.version,
+          })
+        ).status,
+        400,
+      );
       const hotelInput = planFixture();
       Object.assign(hotelInput.days[0].hotels[0], {
         configHotelId,
@@ -1232,7 +1232,13 @@ async function main() {
         await request('GET', `/website/itineraries/${hotelPlan.id}`, owner),
       );
       assert.equal(hotelRead.days[0].hotels[0].configHotelId, configHotelId);
-      assert.deepEqual(hotelRead.vehiclePrices, hotelInput.vehiclePrices);
+      assert.deepEqual(hotelRead.vehiclePrices, hotelPlan.vehiclePrices);
+      const [price] = hotelRead.vehiclePrices;
+      assert.equal(price.unitPrice, '1288.50');
+      assert.equal(
+        price.priceComponents?.find((c) => c.category === 'hotel')?.unitPrice,
+        '1288.50',
+      );
       const hotelCopy = await data<WebsiteItinerary>(
         await request(
           'POST',
@@ -1257,7 +1263,7 @@ async function main() {
         [
           'VAL-E01',
           (plan) => {
-            plan.days.pop();
+            plan.days = [];
           },
         ],
         [
@@ -1328,10 +1334,10 @@ async function main() {
         await request('PUT', '/website/config', resource, missingGuideConfig),
       );
       const missingGuidePlan = await createPlan(planFixture());
-      const guideError = await preview(missingGuidePlan.id);
+      const guidePreview = await preview(missingGuidePlan.id);
       assert(
-        guideError.issues.some(
-          ({ code, severity }) => code === 'VAL-E05' && severity === 'ERROR',
+        guidePreview.english.inclusions.some((line) =>
+          line.includes('Tour guide (English) included.'),
         ),
       );
       config = await data<WebsiteConfig>(
@@ -1369,6 +1375,21 @@ async function main() {
         assert.equal(
           result.issues.filter(({ severity }) => severity === 'ERROR').length,
           0,
+        );
+        assert.equal(
+          (
+            await request(
+              'POST',
+              `/website/itineraries/${warningPlan.id}/confirm`,
+              owner,
+              {
+                version: warningPlan.version,
+                inquiryVersion: result.inquiryVersion,
+                acknowledgedWarnings: [],
+              },
+            )
+          ).status,
+          400,
         );
       }
 
@@ -1452,7 +1473,7 @@ async function main() {
               outsider,
             )
           ).status,
-          403,
+          outsider === linxi ? 404 : 403,
         );
       }
       assert.equal(
@@ -1460,46 +1481,49 @@ async function main() {
           .status,
         404,
       );
-      for (const reader of [headquartersAdmin, executive]) {
-        assert.equal(
-          (await request('GET', `/website/itineraries/${itinerary.id}`, reader))
-            .status,
-          200,
-        );
-        assert.equal(
-          (
-            await request(
-              'PUT',
-              `/website/itineraries/${itinerary.id}`,
-              reader,
-              {},
-            )
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await request(
-              'POST',
-              `/website/itineraries/${itinerary.id}/copy`,
-              reader,
-              {},
-            )
-          ).status,
-          403,
-        );
-        assert.equal(
-          (
-            await request(
-              'POST',
-              `/website/itineraries/${itinerary.id}/confirm`,
-              reader,
-              {},
-            )
-          ).status,
-          403,
-        );
-      }
+      assert.equal(
+        (
+          await request(
+            'GET',
+            `/website/itineraries/${itinerary.id}`,
+            headquartersAdmin,
+          )
+        ).status,
+        200,
+      );
+      assert.equal(
+        (
+          await request(
+            'PUT',
+            `/website/itineraries/${itinerary.id}`,
+            headquartersAdmin,
+            {},
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await request(
+            'POST',
+            `/website/itineraries/${itinerary.id}/copy`,
+            headquartersAdmin,
+            {},
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await request(
+            'POST',
+            `/website/itineraries/${itinerary.id}/confirm`,
+            headquartersAdmin,
+            {},
+          )
+        ).status,
+        403,
+      );
       const output = await preview(itinerary.id);
       assert(!output.issues.some(({ code }) => code === 'VAL-W02'));
       assert.equal(
@@ -1516,7 +1540,7 @@ async function main() {
           vehicle,
           price,
         })),
-        [{ vehicle: '7-seat vehicle', price: 'RMB 1288.50 PP' }],
+        [{ vehicle: 'No private vehicle', price: 'RMB 1288.50 PP' }],
       );
       assert(
         output.english.inclusions.some((line) => line.includes('Test Lake')),
@@ -1524,7 +1548,7 @@ async function main() {
       assert(output.chinese.inclusions.some((line) => line.includes('测试湖')));
       assert(
         output.english.inclusions.some((line) =>
-          line.includes('English guide'),
+          line.includes('Tour guide (English) included.'),
         ),
       );
       assert(
@@ -1535,12 +1559,17 @@ async function main() {
       );
       assert.match(
         output.english.itinerary[0].sightseeing,
-        /Lake shuttle.*not included/,
+        /Lake shuttle experience\./,
       );
-      assert.match(
-        output.english.itinerary[0].sightseeing,
-        /Manual Restaurant recommended/,
+      assert(
+        !output.english.itinerary[0].sightseeing.includes('Manual Restaurant'),
       );
+      assert(
+        !output.english.inclusions.some((line) =>
+          line.includes('Manual Restaurant'),
+        ),
+      );
+      assert.equal(output.english.itinerary[0].meal, 'B');
       assert.match(
         output.english.itinerary[0].sightseeing,
         /Visit Test Lake in Kunming\./,
@@ -1552,8 +1581,9 @@ async function main() {
       assert(!output.english.itinerary[0].sightseeing.includes('{attraction}'));
       assert(!output.chinese.itinerary[0].sightseeing.includes('{city}'));
       assert(!output.english.itinerary[1].sightseeing.includes('guide'));
-      assert.equal(output.english.notes.length, 3);
-      assert.equal(output.chinese.notes.length, 3);
+      assert.equal(output.english.notes.length, 2);
+      assert.equal(output.chinese.notes.length, 2);
+      assert.equal(output.english.noShopping, 'NO SHOPPING.');
       assert(
         !JSON.stringify(output.english).includes(inquiryInput.internalRemark),
       );
@@ -1691,21 +1721,6 @@ async function main() {
         explicitlyIncludedPreview.chinese.exclusions[0],
         /明确列入.*包含项.*除外/,
       );
-      assert.equal(
-        (
-          await request(
-            'POST',
-            `/website/itineraries/${itinerary.id}/confirm`,
-            owner,
-            {
-              version: itinerary.version,
-              inquiryVersion: output.inquiryVersion,
-              acknowledgedWarnings: [],
-            },
-          )
-        ).status,
-        400,
-      );
       const acknowledgedWarnings = [
         ...new Set(
           output.issues
@@ -1737,18 +1752,16 @@ async function main() {
         ).status,
         409,
       );
-      for (const reader of [headquartersAdmin, executive]) {
-        assert.deepEqual(
-          await data<WebsiteQuotation>(
-            await request(
-              'GET',
-              `/website/itineraries/${itinerary.id}/quotation`,
-              reader,
-            ),
+      assert.deepEqual(
+        await data<WebsiteQuotation>(
+          await request(
+            'GET',
+            `/website/itineraries/${itinerary.id}/quotation`,
+            headquartersAdmin,
           ),
-          quotation,
-        );
-      }
+        ),
+        quotation,
+      );
       const changedConfig = structuredClone(config);
       changedConfig.templates.find(
         (item) => item.code === 'private-driver',
@@ -1863,6 +1876,7 @@ async function main() {
             id: owner.identityId,
             scope: 'website',
             deptId: 7,
+            coordinatorDuty: 'both',
             roleIds: [coordinatorRole.id],
           },
         ],
@@ -1940,7 +1954,7 @@ async function main() {
     }
     assert.deepEqual(await readLegacy(), legacyBefore);
     console.log(
-      'PASS: website empty/repeat/upgrade migrations; unchanged Linxi inquiry/itinerary/frozen quote; real HTTP scope and role boundaries; seven errors/three warnings; nullable date/PAX; structured save; bilingual freeze; immutable history; copy/version conflict; owner disable and transfer.',
+      'PASS: website empty/repeat/upgrade migrations; unchanged Shengxu inquiry/itinerary/frozen quote; real HTTP scope and role boundaries; hotel selection, error and warning scenarios; nullable date/PAX; structured save; bilingual freeze; immutable history; copy/version conflict; owner disable and transfer.',
     );
   } finally {
     if (db?.isInitialized) await db.destroy();

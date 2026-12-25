@@ -27,7 +27,7 @@ const user: AuthenticatedUser = {
   scopeName: '',
   deptId: null,
   deptName: '',
-  roles: ['EXECUTIVE'],
+  roles: ['ADMIN'],
   permissions,
   menuKeys: [],
 };

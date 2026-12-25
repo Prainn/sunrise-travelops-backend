@@ -1,3 +1,4 @@
+import { AccountLinksService } from '../src/users/account-links.service';
 import { UserIdentityEntity } from '../src/users/user-identity.entity';
 import { UserLoginRecordEntity } from '../src/auth/user-login-record.entity';
 import {
@@ -16,7 +17,6 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import * as argon2 from 'argon2';
 import request from 'supertest';
-import { Repository } from 'typeorm';
 import { AuthController } from '../src/auth/auth.controller';
 import { AuthService } from '../src/auth/auth.service';
 import { AuthTokens } from '../src/auth/auth.types';
@@ -71,54 +71,58 @@ describe('Auth API (e2e)', () => {
       deptId: 3,
       user: storedUser,
       roles: [{ code: 'BUSINESS_MANAGER', isEnabled: true }],
-      refreshTokenHash: null,
     });
-    const users = {
-      manager: {
-        findOne: jest.fn(
-          (_entity: unknown, { where }: { where: Record<string, unknown> }) =>
-            Promise.resolve(
-              Object.entries(where).every(
-                ([key, value]) =>
-                  storedIdentity[key as keyof UserIdentityEntity] === value,
-              )
-                ? storedIdentity
-                : null,
-            ),
-        ),
-        save: jest.fn((identity: UserIdentityEntity) =>
-          Promise.resolve(identity),
-        ),
-        update: jest.fn(
-          (
-            _entity: unknown,
-            _id: unknown,
-            change: Partial<UserIdentityEntity>,
-          ) => {
-            Object.assign(storedIdentity, change);
-            return Promise.resolve({ affected: 1 });
-          },
-        ),
+    let session:
+      | {
+          id: string;
+          version: number;
+          refreshTokenHash: string;
+          accessSettings: object;
+        }
+      | undefined;
+    const manager = {
+      transaction<T>(run: (tx: object) => Promise<T>) {
+        return run(this);
+      },
+      query(sql: string, params: unknown[] = []) {
+        if (sql.startsWith('INSERT INTO auth_account_sessions')) {
+          const [id, , , , version, refreshTokenHash] = params;
+          session = {
+            id: String(id),
+            version: Number(version),
+            refreshTokenHash: String(refreshTokenHash),
+            accessSettings: {},
+          };
+          return [];
+        }
+        if (sql.includes('FROM auth_account_sessions'))
+          return session &&
+            session.id === params[0] &&
+            session.version === params[1] &&
+            storedUser.id === params[2] &&
+            storedIdentity.id === params[3]
+            ? [session]
+            : [];
+        if (
+          sql.includes('pg_advisory_xact_lock') ||
+          sql.includes('FROM identity_access_settings')
+        )
+          return [];
+        throw new Error('Unexpected authentication query');
       },
       findOne: jest.fn(
-        ({ where }: { where: { id?: string; username?: string } }) => {
-          if (where.id && where.id !== storedUser.id) return null;
-          if (where.username && where.username !== storedUser.username)
-            return null;
-          return Promise.resolve(
-            storedUser.status === UserStatus.Enabled ? storedUser : null,
-          );
-        },
+        (_entity: unknown, { where }: { where: Record<string, unknown> }) =>
+          Promise.resolve(
+            Object.entries(where).every(
+              ([key, value]) =>
+                storedIdentity[key as keyof UserIdentityEntity] === value,
+            )
+              ? storedIdentity
+              : null,
+          ),
       ),
-      save: jest.fn((user: UserEntity) => {
-        storedUser = user;
-        return Promise.resolve(user);
-      }),
-      update: jest.fn((_id: string, change: Partial<UserEntity>) => {
-        Object.assign(storedUser, change);
-        return Promise.resolve({ affected: 1 });
-      }),
-    } as unknown as Repository<UserEntity>;
+    };
+    const users = { manager };
 
     const module = await Test.createTestingModule({
       imports: [
@@ -142,6 +146,7 @@ describe('Auth API (e2e)', () => {
       controllers: [AuthController, ProtectedController],
       providers: [
         AuthService,
+        { provide: AccountLinksService, useValue: {} },
         {
           provide: MenuPermissionsService,
           useValue: { snapshot: jest.fn(() => Promise.resolve(['inquiries'])) },
@@ -219,6 +224,10 @@ describe('Auth API (e2e)', () => {
       responseData(refresh.body as unknown),
     );
     expect(refreshedTokens.refreshToken).not.toBe(loginTokens.refreshToken);
+    await request(server)
+      .post('/api/auth/refresh')
+      .send({ refreshToken: loginTokens.refreshToken })
+      .expect(401);
 
     const denied = await request(server)
       .get('/api/protected/roles')
@@ -231,12 +240,12 @@ describe('Auth API (e2e)', () => {
   });
 
   it('throttles repeated login attempts', async () => {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
+    for (let attempt = 0; attempt < 150; attempt += 1) {
       const rejected = await request(server)
         .post('/api/auth/login')
         .send({
           scope: 'shengxu',
-          username: 'coordinator',
+          username: 'missing-account',
           password: 'wrong-password',
         })
         .expect(401);

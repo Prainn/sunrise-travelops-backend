@@ -1,3 +1,4 @@
+import { MeterFeature } from './call-meter';
 import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import {
   Body,
@@ -66,6 +67,7 @@ export class ReviewController {
     return this.language.tools(user);
   }
 
+  @MeterFeature('language')
   @Post('language-tasks')
   @HttpCode(202)
   @Permissions('website:ai-review:submit')
@@ -94,6 +96,7 @@ export class ReviewController {
     return this.language.list(query, user);
   }
 
+  @MeterFeature('review')
   @Post('document-reviews')
   @HttpCode(202)
   @Permissions('website:ai-review:submit')
@@ -145,6 +148,7 @@ export class ReviewController {
   save(@Body() dto: ReviewSettingsDto, @CurrentUser() u: AuthenticatedUser) {
     return this.settings.save(dto, u);
   }
+  @MeterFeature('check')
   @Post('ai-reviews/check-key')
   @HttpCode(200)
   @Permissions('website:ai-review:manage')
@@ -200,6 +204,7 @@ export class ReviewController {
   ) {
     return this.reviews.history(id, query, u);
   }
+  @MeterFeature('review')
   @Post('itineraries/:id/ai-review')
   @HttpCode(202)
   @Permissions('website:itinerary:update')

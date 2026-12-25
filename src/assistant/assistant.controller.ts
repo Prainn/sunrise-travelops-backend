@@ -214,16 +214,16 @@ export class AssistantController {
     return this.imports.upload(u, file);
   }
   @Get('files')
-  @Permissions('website:knowledge:import')
+  @Permissions('website:knowledge:list')
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '查看资料列表' })
-  files(@Query() q: unknown) {
-    return this.imports.files(q);
+  @ApiOperation({ summary: '查看资料列表，另需导入、审核或下载权限之一' })
+  files(@CurrentUser() u: User, @Query() q: unknown) {
+    return this.imports.files(u, q);
   }
   @Get('files/:id/parts')
   @Permissions('website:knowledge:list')
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '查看来源和候选' })
+  @ApiOperation({ summary: '查看来源和候选，另需导入、审核或下载权限之一' })
   parts(
     @CurrentUser() u: User,
     @Param('id', ParseUUIDPipe) id: string,

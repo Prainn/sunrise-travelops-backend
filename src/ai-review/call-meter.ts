@@ -1,3 +1,5 @@
+import { Logger } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { DataSource } from 'typeorm';
@@ -10,6 +12,10 @@ export type Call = {
   retry?: number;
   contextTokens?: number;
 };
+const logger = new Logger('AiUsage');
+export const MeterFeature = Reflector.createDecorator<
+  'language' | 'check' | 'review' | 'translation' | 'suggestion' | 'tripCard'
+>();
 export const callContext = new AsyncLocalStorage<Call>();
 export async function measured<T extends { usage: unknown }>(
   db: DataSource | undefined,
@@ -35,24 +41,45 @@ export async function measured<T extends { usage: unknown }>(
       outcome = 'timeout';
     throw e;
   } finally {
-    await db.query(
-      `INSERT INTO website_ai_calls(id,started_at,elapsed_ms,user_id,session_id,turn_id,feature,step,model,outcome,retry,usage,context_tokens)
+    const elapsed = Date.now() - start.getTime();
+    const save = () =>
+      db.query(
+        `INSERT INTO website_ai_calls(id,started_at,elapsed_ms,user_id,session_id,turn_id,feature,step,model,outcome,retry,usage,context_tokens)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(id) DO NOTHING`,
-      [
-        id,
-        start,
-        Date.now() - start.getTime(),
-        context.userId,
-        context.sessionId,
-        context.turnId,
-        context.feature,
-        context.step ?? 'generate',
-        model,
-        outcome,
-        context.retry ?? 0,
-        usage,
-        context.contextTokens,
-      ],
-    );
+        [
+          id,
+          start,
+          elapsed,
+          context.userId,
+          context.sessionId,
+          context.turnId,
+          context.feature,
+          context.step ?? 'generate',
+          model,
+          outcome,
+          context.retry ?? 0,
+          usage,
+          context.contextTokens,
+        ],
+      );
+    // A write may have committed before the connection failed. Never retry the provider.
+    try {
+      await save();
+    } catch {
+      try {
+        await save();
+      } catch {
+        logger.error({
+          message: 'AI 用量补记失败',
+          callId: id,
+          startedAt: start,
+          elapsedMs: elapsed,
+          model,
+          outcome,
+          ...context,
+          usage,
+        });
+      }
+    }
   }
 }

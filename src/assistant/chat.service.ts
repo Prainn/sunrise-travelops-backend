@@ -11,7 +11,7 @@ import {
   fail,
   mask,
   one,
-  pageOf,
+  queryPage,
   paging,
   read,
   text,
@@ -153,12 +153,16 @@ export class Chat {
       }),
       input,
     );
-    const list = await this.db.query<Session[]>(
-      `SELECT * FROM website_ai_sessions s WHERE ${ownership} AND ($4::boolean IS NULL OR archived=$4) AND (position(lower($5) in lower(title))>0 OR EXISTS(SELECT 1 FROM website_ai_turns t WHERE t.session_id=s.id AND (position(lower($5) in lower(t.question))>0 OR (t.sources='[]' AND cardinality(t.refs)=0 AND position(lower($5) in lower(t.answer))>0)))) ORDER BY updated_at DESC`,
+    const result = await queryPage<Session>(
+      this.db,
+      q,
+      `SELECT * FROM website_ai_sessions s WHERE ${ownership} AND ($4::boolean IS NULL OR archived=$4) AND (position(lower($5) in lower(title))>0 OR EXISTS(SELECT 1 FROM website_ai_turns t WHERE t.session_id=s.id AND (position(lower($5) in lower(t.question))>0 OR (t.sources='[]' AND cardinality(t.refs)=0 AND position(lower($5) in lower(t.answer))>0))))`,
       [...owner(u), q.archived, mask(q.keyword)],
+      'updated_at DESC,id',
     );
     return {
-      ...pageOf(list.map(describe), q),
+      ...result,
+      list: result.list.map(describe),
       enabled: (await this.models.current()).assistant,
     };
   }
@@ -168,7 +172,7 @@ export class Chat {
       [id],
     );
     const tasks = await m.query<{ id: string }[]>(
-      "SELECT id FROM website_ai_forms WHERE session_id=$1 AND state IN ('ready','incomplete')",
+      "SELECT id FROM website_ai_forms WHERE session_id=$1 AND state IN ('processing','ready','incomplete') ORDER BY updated_at,id",
       [id],
     );
     return {
@@ -194,9 +198,14 @@ export class Chat {
         ],
       ],
     );
-    const valid = (ref: string) => validRefs.some((r) => r.id === ref);
+    const visible = new Set(validRefs.map((r) => r.id));
+    const valid = (ref: string) => visible.has(ref);
+    const current = await this.retrieval.sourceCheck(
+      u,
+      turns.flatMap((t) => t.sources),
+    );
     for (const t of turns) {
-      if (!t.refs.every(valid) || !(await this.retrieval.valid(u, t.sources))) {
+      if (!t.refs.every(valid) || !t.sources.every(current)) {
         t.answer = '引用已失效，请重新查询';
         t.sources = [];
       }
@@ -276,7 +285,7 @@ export class Chat {
   async stop(u: User, id: string, turn: string) {
     await this.session(this.db.manager, u, id);
     await this.db.query(
-      "UPDATE website_ai_turns SET state='stopped',finished_at=now() WHERE id=$1 AND session_id=$2 AND state='running'",
+      "UPDATE website_ai_turns SET state='stopped',finished_at=now() WHERE id=$1 AND session_id=$2 AND kind='chat' AND state='running'",
       [turn, id],
     );
     return { id: turn };
@@ -291,7 +300,7 @@ export class Chat {
   ) {
     writable(s);
     await m.query(
-      "UPDATE website_ai_turns SET state='failed',finished_at=now() WHERE session_id=$1 AND state='running' AND started_at<now()-interval '6 minutes'",
+      "UPDATE website_ai_turns SET state='failed',finished_at=now() WHERE session_id=$1 AND state='running' AND started_at<now()-CASE WHEN kind='form' THEN interval '20 minutes' ELSE interval '6 minutes' END",
       [s.id],
     );
     if (

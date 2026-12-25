@@ -25,7 +25,7 @@ const statements: Query[] = [];
 const identities: [AuthenticatedUser['scope'], string][] = [
   ['headquarters', 'ROOT'],
   ['headquarters', 'ADMIN'],
-  ['headquarters', 'EXECUTIVE'],
+  ['headquarters', 'BOSS'],
   ...(['shengxu', 'linxi', 'website'] as const).flatMap(
     (scope): [AuthenticatedUser['scope'], string][] => [
       [scope, 'BUSINESS_MANAGER'],

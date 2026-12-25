@@ -1,7 +1,7 @@
 import { BusinessException } from '../common/exceptions/business.exception';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { z } from 'zod';
-import type { EntityManager } from 'typeorm';
+import type { DataSource, EntityManager } from 'typeorm';
 export type User = AuthenticatedUser;
 export const uuid = z.uuid(),
   version = z.int().positive(),
@@ -15,16 +15,23 @@ export const paging = {
   page: z.coerce.number().int().min(1).max(100000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
 };
-export function pageOf<T>(
-  items: T[],
+// Only service-owned SQL goes into select and order. Bind all user values in params.
+export async function queryPage<T>(
+  db: DataSource,
   { page, pageSize }: { page: number; pageSize: number },
+  select: string,
+  params: unknown[],
+  order: string,
 ) {
-  return {
-    list: items.slice((page - 1) * pageSize, page * pageSize),
-    total: items.length,
-    page,
-    pageSize,
-  };
+  // Use one snapshot. A page beyond the last row still returns the actual total.
+  const [result] = await db.query<{ list: T[]; total: number }[]>(
+    `WITH matches AS NOT MATERIALIZED (${select}),
+       batch AS (SELECT * FROM matches ORDER BY ${order} LIMIT $${params.length + 1} OFFSET $${params.length + 2})
+     SELECT (SELECT count(*)::int FROM matches) total,
+       coalesce(json_agg(batch ORDER BY ${order}),'[]') list FROM batch`,
+    [...params, pageSize, (page - 1) * pageSize],
+  );
+  return { ...result, page, pageSize };
 }
 export function fail(
   message: string,

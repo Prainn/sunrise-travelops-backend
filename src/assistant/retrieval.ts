@@ -472,30 +472,37 @@ export class Retrieval {
     return { hits, status };
   }
   async valid(u: User, sources: Citation[]) {
-    if (!sources.length) return true;
-    const ids = sources.filter((s) => s.kind === 'knowledge');
-    if (ids.length) {
-      if (!u.permissions.includes('website:knowledge:list')) return false;
+    const current = await this.sourceCheck(u, sources);
+    return sources.every(current);
+  }
+  async sourceCheck(u: User, sources: Citation[]) {
+    const ids = new Set(
+      sources.filter((s) => s.kind === 'knowledge').map((s) => s.id),
+    );
+    const revisions = new Map<string, number>();
+    if (ids.size && u.permissions.includes('website:knowledge:list')) {
       const rows = await this.db.query<{ id: string; version: number }[]>(
         `SELECT id,version FROM (${liveEntries}) x WHERE id=ANY($1::uuid[]) AND coalesce((content->>'validFrom')::date,'-infinity')<=(now() at time zone 'Asia/Shanghai')::date`,
-        [ids.map((s) => s.id)],
+        [[...ids]],
       );
-      if (
-        ids.some(
-          (s) => !rows.some((r) => r.id === s.id && r.version === s.version),
-        )
-      )
-        return false;
+      for (const row of rows) revisions.set(row.id, row.version);
     }
-    const other = sources.filter((s) => s.kind !== 'knowledge');
-    if (other.length) {
-      if (!u.permissions.includes('website:config:list')) return false;
+    let configVersion: number | undefined;
+    if (
+      sources.some((s) => s.kind !== 'knowledge') &&
+      u.permissions.includes('website:config:list')
+    ) {
       const [v] = await this.db.query<{ version: number }[]>(
         "SELECT version FROM website_config_current WHERE business_unit='website'",
       );
-      if (other.some((s) => s.version !== v?.version || !inPeriod(s, today())))
-        return false;
+      configVersion = v?.version;
     }
-    return true;
+    const day = today();
+    return (s: Citation) =>
+      s.kind === 'knowledge'
+        ? revisions.has(s.id) && revisions.get(s.id) === s.version
+        : configVersion !== undefined &&
+          s.version === configVersion &&
+          inPeriod(s, day);
   }
 }
