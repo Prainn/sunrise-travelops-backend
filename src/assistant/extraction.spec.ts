@@ -64,6 +64,33 @@ describe('知识提取', () => {
       run([{ kind: 'whole', title: '步道', category: '交通' }], row),
     ).toBeNull();
   });
+  it('用原文答复起点保留末尾限制，不允许从题干、句中或重复引文起摘', () => {
+    const body = '含停留和司机休息，但夜间不发车。该方案不准通过。';
+    const q = '往返时间含停留吗？请说明限制。 ';
+    const item = {
+      kind: 'answer',
+      title: '用车限制',
+      category: '交通',
+      start: '含停留和司机休息',
+    };
+    expect(run([item], q + body)?.[0]).toMatchObject({
+      body,
+      evidence: body,
+      kind: 'knowledge',
+    });
+    for (const raw of [
+      body,
+      q + body + body,
+      q + '不' + body,
+      q + body + '价格待核。',
+      q + body + '还有车吗？',
+      q + '不含停留。',
+    ]) {
+      expect(run([item], raw)).toBeNull();
+    }
+    expect(run([item, answer], q + body)).toBeNull();
+    expect(run([{ ...item, start: '含' }], q + body)).toBeNull();
+  });
   it('原文问题和适用条件不单列，拒绝以问句、无依据的结论或伪冲突补全', () => {
     expect(
       run([
