@@ -2,7 +2,10 @@ import { utils, write } from '@e965/xlsx';
 import { segments } from './files';
 import { capacity, compress } from './chat.service';
 import { fields, merge } from './form-preview';
-import { mask } from './shared';
+import { mask, type User } from './shared';
+import type { DataSource } from 'typeorm';
+import { ReviewSettings } from '../ai-review/review-settings.service';
+import { Usage } from './usage.service';
 import { facts, lookup, similarity } from './retrieval';
 import { emptyCatalog } from '../website/catalog.schema';
 describe('独立站助手边界', () => {
@@ -176,4 +179,73 @@ describe('独立站助手边界', () => {
       expect(data[2].location).toBe('测试!A3:B3');
     },
   );
+});
+
+describe('用量查询边界', () => {
+  const manager = {
+    scope: 'website',
+    permissions: ['website:ai-review:list'],
+    roles: ['BUSINESS_MANAGER'],
+  } as User;
+  const query = jest
+    .fn<Promise<unknown[]>, [string, unknown[]]>()
+    .mockResolvedValue([{}]);
+  const usage = new Usage(
+    { query } as unknown as DataSource,
+    ReviewSettings.prototype,
+  );
+  beforeEach(() => {
+    query.mockClear();
+  });
+
+  it('先查管理身份，即使有列表权限也不允许普通计调查询', async () => {
+    await expect(
+      usage.list({ ...manager, roles: ['COORDINATOR'] }, { features: 'bad' }),
+    ).rejects.toMatchObject({ code: 'AUTH_FORBIDDEN' });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { feature: 'daily' },
+    { features: '' },
+    { features: 'assistant,unknown' },
+    { features: 'assistant,,knowledge' },
+    { features: 'assistant, knowledge' },
+    { features: ['assistant', 'knowledge'] },
+    { feature: 'assistant', features: 'knowledge' },
+  ])('拒绝不明确或非法的功能筛选 %j', async (input) => {
+    await expect(usage.list(manager, input)).rejects.toMatchObject({
+      code: 'VALIDATION_ERROR',
+    });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('单个和多个功能都通过数组参数筛选，质量统计沿用同一组参数', async () => {
+    await usage.list(manager, { feature: 'assistant', view: 'sessions' });
+    await usage.list(manager, {
+      features: 'assistant,knowledge',
+      view: 'quality',
+    });
+    expect(query.mock.calls.map(([, args]) => args[3])).toEqual([
+      ['assistant'],
+      ['assistant', 'knowledge'],
+      ['assistant', 'knowledge'],
+    ]);
+  });
+
+  it('默认总览按固定顺序列出六个核心功能，仅在有记录时追加知识库和检查', async () => {
+    await usage.list(manager, {});
+    const core = [
+      'review',
+      'language',
+      'suggestion',
+      'translation',
+      'tripCard',
+      'assistant',
+    ];
+    expect(query.mock.calls[0][1].slice(10)).toEqual([
+      [...core, 'knowledge', 'check'],
+      core,
+    ]);
+  });
 });

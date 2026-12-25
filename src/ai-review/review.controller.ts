@@ -17,7 +17,13 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { InquiryDocumentUploadFilter } from '../inquiries/inquiry-document-upload.filter';
 import type { InquiryDocumentFile } from '../inquiries/parse-inquiry-document';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
-import { ApiTags, ApiBearerAuth, ApiBody, ApiConsumes } from '@nestjs/swagger';
+import {
+  ApiOperation,
+  ApiTags,
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+} from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
@@ -156,6 +162,10 @@ export class ReviewController {
     return this.reviews.usageSummary(u);
   }
   @Get('ai-reviews/cost-overview')
+  @ApiOperation({
+    deprecated: true,
+    description: '请改用 GET /api/website/assistant/usage?view=features',
+  })
   @Permissions('website:ai-review:list')
   overview(@Query() q: CostOverviewDto, @CurrentUser() u: AuthenticatedUser) {
     return this.reviews.overview(q, u);

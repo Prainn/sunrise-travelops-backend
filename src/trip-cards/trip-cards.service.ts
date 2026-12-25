@@ -15,7 +15,12 @@ import { MediaConfig } from '../media/media.config';
 import { MediaService } from '../media/media.service';
 import { cardExportImage } from './card-export-image';
 import { CardAI, CardAiError } from './card-ai';
-import { cardCoordinators, fromManual, shiftManualDates } from './manual-card';
+import {
+  cardCoordinators,
+  fromManual,
+  shiftManualDates,
+  validateCardAssignment,
+} from './manual-card';
 import { CardReminders, schedule } from './card-reminders';
 import {
   ManualCard,
@@ -143,7 +148,7 @@ export class TripCardsService {
     const config = await this.website.config(m, 'website');
     return {
       ownerId,
-      coordinators: await cardCoordinators(m),
+      ...(await cardCoordinators(m)),
       cities: config.cities
         .filter((c) => c.status === 'enabled')
         .map((c) => ({ id: c.id, name: c.nameZh })),
@@ -174,11 +179,7 @@ export class TripCardsService {
         message: '只能为自己收客的行程建卡',
       });
     const card = await this.db.transaction(async (m) => {
-      const coordinators = await cardCoordinators(m);
-      for (const id of [input.ownerId, input.operatorId]) {
-        if (id && !coordinators.some((c) => c.id === id))
-          invalid('请选用有效的独立站计调');
-      }
+      await validateCardAssignment(m, input);
       const draft = await fromManual(
         m,
         this.media,
@@ -354,12 +355,12 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
   async manualRecord(id: string, u: AuthenticatedUser) {
     const row = await this.row(id, u);
     const access = manualAccess(row, u);
-    const coordinators = access.canChangeOperator
+    const options = access.canChangeOperator
       ? await cardCoordinators(this.db.manager)
-      : [];
+      : { coordinators: [], operators: [] };
     return {
       ...access,
-      coordinators,
+      ...options,
       cardCode: row.cardCode,
       version: row.version,
       customerName: row.customerName,
@@ -383,7 +384,7 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
       check(row, input.version);
       const access = manualAccess(row, u);
       const ownerChanged = input.ownerId !== row.ownerId;
-      const operatorChanged = (input.operatorId ?? null) !== row.operatorId;
+      const operatorChanged = input.operatorId !== row.operatorId;
       if (
         (ownerChanged && !access.canChangeOwner) ||
         (operatorChanged && !access.canChangeOperator)
@@ -393,16 +394,7 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
           code: 'AUTH_FORBIDDEN',
           message: '无权调整该卡片的计调归属',
         });
-      if (ownerChanged || operatorChanged) {
-        const active = await cardCoordinators(m);
-        for (const target of [
-          ownerChanged && input.ownerId,
-          operatorChanged && input.operatorId,
-        ]) {
-          if (target && !active.some((c) => c.id === target))
-            invalid('请选用有效的独立站计调');
-        }
-      }
+      await validateCardAssignment(m, input, row);
       const content = row.draft.content;
       const dateChanged = input.startDate !== row.startDate;
       const changed = dateChanged || content.title !== input.title.trim();
@@ -419,7 +411,7 @@ AND strpos(lower(concat_ws(' ',o.code,o.customer_name,o.title,c.draft->'content'
           input.customerName.trim(),
           input.pax,
           input.ownerId,
-          input.operatorId ?? null,
+          input.operatorId,
           JSON.stringify(row.draft),
           input.startDate,
           content.days.at(-1)?.date,

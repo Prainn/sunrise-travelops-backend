@@ -11,13 +11,38 @@ import {
   type Images,
 } from './card-content';
 
-export function cardCoordinators(m: EntityManager) {
-  return m.query<
-    { id: string; name: string }[]
-  >(`SELECT DISTINCT u.id,u.nickname AS name FROM users u
+export async function cardCoordinators(m: EntityManager) {
+  const rows = await m.query<
+    { id: string; name: string; canOperate: boolean }[]
+  >(`SELECT DISTINCT u.id,u.nickname AS name,
+      i.coordinator_duty IN ('operation','both') AS "canOperate" FROM users u
     JOIN user_identities i ON i.user_id=u.id JOIN identity_roles ir ON ir.identity_id=i.id JOIN roles r ON r.id=ir.role_id
     WHERE u.deleted_at IS NULL AND u.status='enabled' AND i.scope='website'
       AND r.code='COORDINATOR' AND r.is_enabled=true ORDER BY name,id`);
+  const coordinators = rows.map(({ id, name }) => ({ id, name }));
+  const operators = rows
+    .filter((row) => row.canOperate)
+    .map(({ id, name }) => ({ id, name }));
+  return { coordinators, operators };
+}
+
+export async function validateCardAssignment(
+  m: EntityManager,
+  input: Pick<ManualCard, 'ownerId' | 'operatorId'>,
+  current?: { ownerId: string; operatorId: string | null },
+) {
+  if (!input.operatorId) invalid('请选择操作计调');
+  const ownerChanged = input.ownerId !== current?.ownerId;
+  const operatorChanged = input.operatorId !== current?.operatorId;
+  if (!ownerChanged && !operatorChanged) return;
+  const { coordinators, operators } = await cardCoordinators(m);
+  if (ownerChanged && !coordinators.some((item) => item.id === input.ownerId))
+    invalid('请选择有效的独立站收客计调');
+  if (
+    operatorChanged &&
+    !operators.some((item) => item.id === input.operatorId)
+  )
+    invalid('请选择有效的独立站操作计调');
 }
 
 // Preserve gaps between service dates, including days without a date.

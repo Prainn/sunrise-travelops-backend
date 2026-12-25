@@ -19,6 +19,7 @@ import {
   ApiConsumes,
   ApiTags,
   ApiOperation,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
@@ -28,7 +29,7 @@ import { limits } from './files';
 import { Chat } from './chat.service';
 import { Knowledge } from './knowledge.service';
 import { Models } from './models.service';
-import { Usage } from './usage.service';
+import { Usage, usageFeatures } from './usage.service';
 import { Forms } from './forms.service';
 import { Imports } from './imports.service';
 const options = {
@@ -74,6 +75,13 @@ export class AssistantController {
   @Permissions('website:ai-review:list')
   @Header('Cache-Control', 'private, no-store')
   @ApiOperation({ summary: '查看用量' })
+  @ApiQuery({ name: 'feature', required: false, enum: [...usageFeatures] })
+  @ApiQuery({
+    name: 'features',
+    required: false,
+    description: '多个功能以英文逗号分隔，与 feature 互斥',
+    example: 'assistant,knowledge',
+  })
   stats(@CurrentUser() u: User, @Query() q: unknown) {
     return this.usage.list(u, q);
   }

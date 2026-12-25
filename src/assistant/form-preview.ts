@@ -120,7 +120,11 @@ export async function preview(
   site: WebsiteService,
   u: User,
   f: Fields,
-  existing?: WebsiteInquiry,
+  {
+    existing,
+    ownerId,
+    owner,
+  }: { existing?: WebsiteInquiry; ownerId: string; owner: string },
 ) {
   const issues = [...(f.unresolved ?? [])],
     changes: string[] = [];
@@ -172,6 +176,7 @@ export async function preview(
       startDate,
       pax,
       destinations,
+      ownerId,
     });
     if (
       (f.startDate && f.startDate !== startDate) ||
@@ -194,7 +199,7 @@ export async function preview(
       issues.push('自选服务日期重复');
     inquiry = plainToInstance(WebsiteCreateInquiryDto, {
       businessUnit: 'website',
-      ownerId: u.id,
+      ownerId,
       countryItemId: countries[0]?.id,
       customerName: f.customerName,
       contactInfo: f.contactInfo ?? '',
@@ -382,6 +387,7 @@ export async function preview(
     issues: [...new Set(issues)],
     changes,
     inquiry,
+    owner,
     plan: normalized,
     coveredDays: days.map((d) => d.dayNumber),
   };

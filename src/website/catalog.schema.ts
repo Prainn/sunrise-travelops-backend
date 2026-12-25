@@ -247,19 +247,6 @@ const train = z.strictObject({
     z.strictObject({ ...detail, seat: name, price: money.optional() }),
   ),
 });
-export const batch = z
-  .strictObject({
-    version: z.int().nonnegative(),
-    ids: unique(id, 200).refine((a) => a.length > 0),
-    status: status.optional(),
-    pending: flag,
-    start: date.optional(),
-    end: date.optional(),
-  })
-  .refine(
-    (b) => !!b.status || b.pending !== undefined || !!b.start || !!b.end,
-    '请选择要修改的字段',
-  );
 const direction = z.enum(['one_way', 'round_trip', 'full']);
 const reservation = z
   .strictObject({

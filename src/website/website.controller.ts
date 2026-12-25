@@ -12,7 +12,6 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
-  ApiBody,
   ApiQuery,
   ApiOkResponse,
   ApiOperation,
@@ -349,40 +348,6 @@ export class WebsiteController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.service.catalog(group, query, user, id);
-  }
-  @Put('catalog/trains/batch')
-  @ApiBody({
-    schema: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['version', 'ids'],
-      properties: {
-        version: { type: 'integer', minimum: 0 },
-        ids: {
-          type: 'array',
-          items: { type: 'string', format: 'uuid' },
-          minItems: 1,
-          maxItems: 200,
-          uniqueItems: true,
-        },
-        start: { type: 'string', format: 'date' },
-        end: { type: 'string', format: 'date' },
-        status: { type: 'string', enum: ['enabled', 'disabled'] },
-        pending: { type: 'boolean' },
-      },
-    },
-  })
-  @ApiOkResponse({
-    description: 'data 为 {version,ids,group}，整批共用一个新版本。',
-  })
-  @Permissions('website:config:update')
-  @ApiOperation({ summary: '按同一配置版本批量维护班次日期、待核实和启停状态' })
-  batchTrains(
-    @Body() input: Record<string, unknown>,
-    @Query() query: WebsiteBusinessQuery,
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
-    return this.service.batchTrains(input, user, query.businessUnit);
   }
   @Post('config/:group')
   @Permissions('website:config:update')

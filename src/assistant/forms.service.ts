@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { z } from 'zod';
+import { isFullAdministrator } from '../auth/account-access';
 import { WebsiteService } from '../website/website.service';
 import { MailService } from '../mail/mail.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
@@ -34,6 +35,7 @@ const start = z.strictObject({
   sessionId: uuid,
   messages: z.array(uuid).min(1).max(100),
   inquiryId: uuid.optional(),
+  ownerId: uuid.optional(),
   source: origin.optional(),
 });
 type Payload = {
@@ -72,6 +74,13 @@ function contacts(s: string) {
     ...(info ? { contactInfo: info } : {}),
   };
 }
+function managesWebsite(u: User) {
+  return (
+    isFullAdministrator(u) ||
+    (u.scope === 'website' && u.roles.includes('BUSINESS_MANAGER'))
+  );
+}
+
 @Injectable()
 export class Forms {
   constructor(
@@ -90,8 +99,14 @@ export class Forms {
   ) {
     requireAction(u, 'website:inquiry:list');
     requireAction(u, 'website:itinerary:create');
-    if (u.scope !== 'website' || !u.roles.includes('COORDINATOR'))
-      fail('须由独立站计调本人办理', 403);
+    const manager = managesWebsite(u);
+    if (!manager && !(u.scope === 'website' && u.roles.includes('COORDINATOR')))
+      fail('当前身份不能通过助手建单', 403);
+    if (q.ownerId && (q.inquiryId || q.source))
+      fail('已有询盘和工作台来源须沿用原负责计调', 400);
+    if (!manager && q.ownerId && q.ownerId !== u.id)
+      fail('计调不能指定其他负责人', 403);
+    let ownerId = q.ownerId ?? (manager ? undefined : u.id);
     if (!q.inquiryId) requireAction(u, 'website:inquiry:create');
     const src = q.source;
     if (src) {
@@ -100,7 +115,9 @@ export class Forms {
         src.channel === 'mail'
           ? await this.mail.thread(src.id, u, m, lock)
           : await this.whatsapp.conversation(src.id, u, m, lock);
-      if (r.ownerId !== u.id) fail('请先核对工作台归属', 403);
+      if (!manager && r.ownerId !== u.id) fail('请先核对工作台归属', 403);
+      if (!r.ownerId) fail('请先在工作台分配负责计调');
+      ownerId = r.ownerId;
       if (r.inquiryId && r.inquiryId !== q.inquiryId) {
         const known = await this.site.inquiry(r.inquiryId, u, m);
         fail('会话已绑定询盘，请在原询盘追加行程', 409, {
@@ -112,16 +129,24 @@ export class Forms {
       if (src.channel === 'mail')
         await this.mail.original(m, src.id, src.messageId);
     }
-    if (!q.inquiryId) return;
+    if (!q.inquiryId) {
+      if (!ownerId) fail('请选择负责计调', 400);
+      if (!manager) return { ownerId, owner: u.nickname };
+      const owners = await this.site.owners(u, 'website', m);
+      const selected = owners.find((o) => o.id === ownerId);
+      if (!selected) fail('请选择启用的独立站计调', 400);
+      return { ownerId, owner: selected.name };
+    }
     const e = await this.site.inquiry(q.inquiryId, u, m, lock);
     if (
-      e.ownerId !== u.id ||
+      (!manager && e.ownerId !== u.id) ||
+      (src && e.ownerId !== ownerId) ||
       e.businessUnit !== 'website' ||
       !e.canEdit ||
       !e.canCreateItinerary
     )
-      fail('只能在本人可编辑的独立站询盘追加草稿', 403);
-    return e;
+      fail('请核对独立站询盘归属和编辑权限', 403);
+    return { existing: e, ownerId: e.ownerId, owner: e.owner };
   }
   private lookup(m: EntityManager, u: User, id: string, lock = false) {
     return one<Task>(
@@ -136,7 +161,11 @@ export class Forms {
     if (task.payload) await this.access(m, u, task.payload.start);
     if (task.result) {
       const r = await this.site.inquiry(task.result.inquiryId, u, m);
-      if (r.ownerId !== u.id) fail('询盘已转交', 403);
+      if (
+        r.businessUnit !== 'website' ||
+        (!managesWebsite(u) && r.ownerId !== u.id)
+      )
+        fail('询盘已转交', 403);
     }
     return task;
   }
@@ -262,8 +291,8 @@ export class Forms {
         };
       }
     }
-    const existing = await this.access(m, u, q),
-      p = await preview(m, this.site, u, f, existing);
+    const target = await this.access(m, u, q);
+    const p = await preview(m, this.site, u, f, target);
     const state = p.issues.length ? 'incomplete' : 'ready';
     const payload: Payload = {
       start: q,
@@ -366,7 +395,10 @@ export class Forms {
         "SELECT version FROM website_config_current WHERE business_unit='website' FOR SHARE",
       );
       checkVersion(current.version, plan.configVersion);
-      let target = await this.access(m, u, p.start, true);
+      const access = await this.access(m, u, p.start, true);
+      let target = access.existing;
+      if (inquiry.ownerId && inquiry.ownerId !== access.ownerId)
+        fail('负责计调已变更，请重新核对');
       if (!target) {
         if (src) {
           const dto = { ...inquiry, version: src.version };
@@ -378,7 +410,10 @@ export class Forms {
           target = await this.site.inquiry(created.inquiryId, u, m);
         } else target = await this.site.create(inquiry, u, m);
       }
-      if (target.ownerId !== u.id || target.businessUnit !== 'website')
+      if (
+        target.ownerId !== access.ownerId ||
+        target.businessUnit !== 'website'
+      )
         fail('询盘归属已变化', 403);
       checkVersion(target.version, plan.inquiryVersion);
       const draft = await this.site.createItinerary(target.id, plan, u, m);

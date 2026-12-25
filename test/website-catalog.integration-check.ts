@@ -175,7 +175,11 @@ async function main() {
     const result = await h.call<{
       list: {
         record: typeof train;
-        info: { durationMinutes: number; seatPrice: string };
+        info: {
+          durationMinutes: number;
+          seatPrice: string;
+          linkSource: string;
+        };
       }[];
     }>(reader, 'GET', path + 'trains?day=2026-12-03&seat=second&sort=price');
     assert.equal(result.list[0].record.number, 'D87');
@@ -183,6 +187,7 @@ async function main() {
       durationMinutes: 90,
       seatPrice: '239.00',
       scheduled: true,
+      linkSource: 'journeys',
     });
     assert.equal(
       (
@@ -198,17 +203,28 @@ async function main() {
       editor,
       'PUT',
       path + 'trains/batch',
-      { version, ids: [train.id, uuid()], status: 'disabled' },
+      { version, ids: [train.id], status: 'disabled' },
       404,
       'NOT_FOUND',
     );
-    version = (
-      await h.call<Version>(editor, 'PUT', path + 'trains/batch', {
-        version,
-        ids: [train.id],
-        pending: true,
-      })
-    ).version;
+    const checked = { ...train, evidence: { pending: true } };
+    await save('trains', checked, true);
+    const pendingTrains = await h.call<{ list: { record: typeof checked }[] }>(
+      reader,
+      'GET',
+      path + 'trains?quality=pending',
+    );
+    assert.equal(pendingTrains.list[0].record.id, train.id);
+    assert.equal(pendingTrains.list[0].record.status, 'enabled');
+    assert.equal(pendingTrains.list[0].record.evidence.pending, true);
+    const copy = await h.call<{ record: typeof checked }>(
+      reader,
+      'GET',
+      path + 'trains/' + train.id + '?view=copy',
+    );
+    assert.notEqual(copy.record.id, train.id);
+    assert.equal(copy.record.service, 'unknown');
+    assert.equal(copy.record.evidence.pending, true);
     const attraction = {
       ...cities[1],
       id: uuid(),
@@ -423,10 +439,9 @@ async function main() {
     );
     const writes = await Promise.allSettled(
       [true, false].map((pending) =>
-        h.call(editor, 'PUT', path + 'trains/batch', {
+        h.call(editor, 'PUT', base + '/trains/' + train.id, {
           version,
-          ids: [train.id],
-          pending,
+          record: { ...train, evidence: { pending } },
         }),
       ),
     );
@@ -446,7 +461,7 @@ async function main() {
       0,
     );
     console.log(
-      'PASS website catalog access, references, filters, batch rollback, version isolation and concurrent changes',
+      'PASS website catalog access, references, filters, single train edits, version isolation and concurrent changes',
       h.requests,
     );
   } finally {

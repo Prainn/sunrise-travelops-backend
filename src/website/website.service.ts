@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
-  batch,
   emptyCatalog,
   parse,
   querySchema,
@@ -10,7 +9,6 @@ import {
 } from './catalog.schema';
 import { readCatalog } from './catalog-read';
 import {
-  changeTrains,
   editProfile,
   editStandalone,
   projectAttractionPrices,
@@ -677,33 +675,6 @@ export class WebsiteService {
       });
     return { old, catalog };
   }
-  async batchTrains(
-    input: unknown,
-    user: AuthenticatedUser,
-    requested?: WebsiteBusinessUnit,
-  ) {
-    this.permission(user, 'website:config:update');
-    this.websiteOnly(user, requested);
-    const update = parse(batch, input);
-    return this.db.transaction(async (manager) => {
-      const { old, catalog } = await this.lockedConfig(
-        manager,
-        'website',
-        update.version,
-      );
-      const next = structuredClone(catalog);
-      changeTrains(next, update);
-      const saved = await this.appendConfig(
-        manager,
-        old,
-        user,
-        'website',
-        next,
-        catalog,
-      );
-      return { version: saved.version, ids: update.ids, group: 'trains' };
-    });
-  }
   async mutateConfigRecord(
     action: 'create' | 'update' | 'delete',
     requestedGroup: string,
@@ -1085,11 +1056,12 @@ export class WebsiteService {
   async owners(
     user: AuthenticatedUser,
     requested?: WebsiteBusinessUnit,
+    manager = this.db.manager,
   ): Promise<OwnerOption[]> {
     this.permission(user, 'website:inquiry:list');
     const businessUnit = this.businessUnit(user, requested);
     const scope = this.allInquiries(user) ? '' : ' AND u.id=$2';
-    return this.db.manager.query<OwnerOption[]>(
+    return manager.query<OwnerOption[]>(
       `SELECT DISTINCT u.id,u.nickname AS name,u.username FROM users u
       JOIN user_identities i ON i.user_id=u.id JOIN identity_roles ir ON ir.identity_id=i.id JOIN roles r ON r.id=ir.role_id
       WHERE u.deleted_at IS NULL AND u.status='enabled' AND i.scope=$1
