@@ -22,6 +22,11 @@ export const reviewsSql = `    WITH tariffs(model, usd_hit, usd_miss, usd_output
       FROM tariffs CROSS JOIN (VALUES (1), (2)) AS tier(m)
     ), valued AS (
       SELECT r.id,r.actor_id,r.model,r.status,r.created_at,(r.usage->>'input')::numeric AS input_tokens,(r.usage->>'output')::numeric AS output_tokens,(r.usage->>'total')::numeric AS tokens, r.usage->>'currency' AS currency,
+        (r.usage->>'cacheHit')::numeric AS hits,
+        CASE r.usage->>'currency'
+          WHEN 'CNY' THEN (r.usage->'unitRatesPerMillion'->>2)::numeric
+          WHEN 'USD' THEN l.output
+        END AS output_rate,
         CASE r.usage->>'currency'
           WHEN 'CNY' THEN (r.usage->>'estimatedCost')::numeric
           WHEN 'USD' THEN ((r.usage->>'cacheHit')::numeric * l.hit

@@ -59,23 +59,36 @@ const base =
  cfg AS (SELECT installed_at,cutover FROM website_assistant_settings WHERE id=1),
  raw AS NOT MATERIALIZED (
  SELECT id,started_at,user_id,session_id,turn_id,feature,step,model,outcome,retry,elapsed_ms,context_tokens,
- (usage->>'input')::numeric input,(usage->>'output')::numeric output,(usage->>'total')::numeric tokens,(usage->>'cacheHit')::numeric hits,(usage->>'estimatedCost')::numeric cost
+ (usage->>'input')::numeric input,(usage->>'output')::numeric output,(usage->>'total')::numeric tokens,(usage->>'cacheHit')::numeric hits,(usage->>'estimatedCost')::numeric cost,
+ (usage->'unitRatesPerMillion'->>2)::numeric output_rate
  FROM website_ai_calls,cfg WHERE CASE
    WHEN feature IN ('tripCard','suggestion','translation') THEN started_at>=cutover
    WHEN feature IN ('review','language') THEN started_at>=installed_at
    ELSE true END
- UNION ALL SELECT id,created_at,actor_id,NULL,NULL,'review','legacy',model,status,0,NULL,NULL,input_tokens,output_tokens,tokens,NULL,cost FROM valued,cfg WHERE created_at<installed_at
- UNION ALL SELECT id,created_at,actor_id,NULL,NULL,'language','legacy',model,status,0,NULL,NULL,(usage->>'input')::numeric,(usage->>'output')::numeric,(usage->>'total')::numeric,NULL,(usage->>'estimatedCost')::numeric FROM website_language_tasks,cfg WHERE created_at<installed_at
- UNION ALL SELECT NULL,day::timestamp AT TIME ZONE 'Asia/Shanghai',NULL,NULL,NULL,feature,'daily','unknown','unknown',0,NULL,NULL,input_tokens,output_tokens,total_tokens,NULL,cost FROM whatsapp_ai_usage_daily,cfg WHERE day::timestamp AT TIME ZONE 'Asia/Shanghai'<cutover
- UNION ALL SELECT NULL,day::timestamp AT TIME ZONE 'Asia/Shanghai',NULL,NULL,NULL,'tripCard','daily','unknown','unknown',0,NULL,NULL,input_tokens,output_tokens,total_tokens,NULL,cost FROM trip_card_ai_usage_daily,cfg WHERE day::timestamp AT TIME ZONE 'Asia/Shanghai'<cutover
- ), filtered AS (SELECT *, (started_at AT TIME ZONE 'Asia/Shanghai')::date AS day FROM raw
+ UNION ALL SELECT id,created_at,actor_id,NULL,NULL,'review','legacy',model,status,0,NULL,NULL,input_tokens,output_tokens,tokens,hits,cost,output_rate FROM valued,cfg WHERE created_at<installed_at
+ UNION ALL SELECT id,created_at,actor_id,NULL,NULL,'language','legacy',model,status,0,NULL,NULL,(usage->>'input')::numeric,(usage->>'output')::numeric,(usage->>'total')::numeric,
+ (usage->>'cacheHit')::numeric,(usage->>'estimatedCost')::numeric,(usage->'unitRatesPerMillion'->>2)::numeric FROM website_language_tasks,cfg WHERE created_at<installed_at
+ UNION ALL SELECT NULL,day::timestamp AT TIME ZONE 'Asia/Shanghai',NULL,NULL,NULL,feature,'daily','unknown','unknown',0,NULL,NULL,input_tokens,output_tokens,total_tokens,NULL,cost,NULL FROM whatsapp_ai_usage_daily,cfg WHERE day::timestamp AT TIME ZONE 'Asia/Shanghai'<cutover
+ UNION ALL SELECT NULL,day::timestamp AT TIME ZONE 'Asia/Shanghai',NULL,NULL,NULL,'tripCard','daily','unknown','unknown',0,NULL,NULL,input_tokens,output_tokens,total_tokens,NULL,cost,NULL FROM trip_card_ai_usage_daily,cfg WHERE day::timestamp AT TIME ZONE 'Asia/Shanghai'<cutover
+ ), priced AS NOT MATERIALIZED (
+ SELECT raw.*,
+   CASE WHEN hits BETWEEN 0 AND input THEN input-hits END AS misses,
+   CASE WHEN output=0 AND cost IS NOT NULL THEN 0
+        WHEN output*output_rate/1000000 BETWEEN 0 AND cost THEN output*output_rate/1000000
+   END AS output_cost
+ FROM raw
+ ), filtered AS (SELECT *, cost-output_cost AS input_cost, (started_at AT TIME ZONE 'Asia/Shanghai')::date AS day FROM priced
  WHERE ($1::date IS NULL OR started_at>=$1::date::timestamp AT TIME ZONE 'Asia/Shanghai') AND ($2::date IS NULL OR started_at<($2::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai')
  AND ($3::uuid IS NULL OR user_id=$3) AND ($4::text[] IS NULL OR feature=ANY($4)) AND ($5::uuid IS NULL OR session_id=$5)
  AND ($6::text IS NULL OR model=$6) AND ($7::text IS NULL OR outcome=$7) AND ($8::uuid IS NULL OR turn_id=$8))`;
 const sums = `count(*)::int records,count(id)::int calls,count(DISTINCT day)::int "activeDays",count(DISTINCT session_id)::int "activeSessions",count(DISTINCT turn_id)::int rounds,
  (CASE WHEN count(*)=0 THEN 0 ELSE sum(input) END)::float8 input,
  (CASE WHEN count(*)=0 THEN 0 ELSE sum(output) END)::float8 output,
- (CASE WHEN count(*)=0 THEN 0 ELSE sum(tokens) END)::float8 tokens,sum(hits)::float8 "cacheHit",
+ (CASE WHEN count(*)=0 THEN 0 ELSE sum(tokens) END)::float8 tokens,sum(hits) FILTER(WHERE misses IS NOT NULL)::float8 "cacheHit",
+ sum(misses)::float8 "cacheMiss",
+ (sum(hits) FILTER(WHERE misses IS NOT NULL)/nullif(sum(input) FILTER(WHERE misses IS NOT NULL),0))::float8 "cacheHitRate",
+ trim_scale(sum(input_cost))::text "inputCost",trim_scale(sum(output_cost))::text "outputCost",
+ trim_scale(sum(cost) FILTER(WHERE output_cost IS NULL))::text "unallocatedCost",
  (CASE WHEN count(*)=0 THEN 0 ELSE sum(cost) END)::text cost,
  count(*) FILTER(WHERE cost IS NULL)::int "missingCost",count(*) FILTER(WHERE input IS NULL OR output IS NULL OR tokens IS NULL)::int "missingUsage",
  CASE WHEN count(*) FILTER(WHERE session_id IS NOT NULL AND cost IS NULL)=0 THEN (sum(cost) FILTER(WHERE session_id IS NOT NULL)/nullif(count(DISTINCT session_id),0))::text END "sessionCost",
@@ -164,7 +177,9 @@ export class Usage {
           'session_id',f.session_id,'turn_id',f.turn_id,'feature',f.feature,'step',f.step,
           'model',f.model,'outcome',f.outcome,'retry',f.retry,'elapsed_ms',f.elapsed_ms,
           'context_tokens',f.context_tokens,'input',f.input,'output',f.output,'tokens',f.tokens,
-          'hits',f.hits,'cost',f.cost::text) stats
+          'hits',f.hits,'cacheMiss',f.misses,'cacheHitRate',CASE WHEN f.misses IS NOT NULL THEN f.hits/nullif(f.input,0) END,
+          'inputCost',trim_scale(f.input_cost)::text,'outputCost',trim_scale(f.output_cost)::text,
+          'unallocatedCost',CASE WHEN f.output_cost IS NULL THEN f.cost::text END,'cost',f.cost::text) stats
         FROM filtered f LEFT JOIN users u ON u.id=f.user_id
         WHERE f.id IS NOT NULL AND f.cost>0`;
     if (q.view === 'people')

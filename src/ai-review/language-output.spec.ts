@@ -214,3 +214,30 @@ describe('DeepSeek 数字复核', () => {
     );
   });
 });
+
+describe('复用固定规则', () => {
+  it('中译英和普通润色共用开头，自动识别和英译中仍先指定方向', () => {
+    const prompts = [
+      languagePrompt({ ...task, mode: 'translate', direction: 'zh-en' }),
+      languagePrompt({ ...task, mode: 'translate', direction: 'en-zh' }),
+      languagePrompt({ ...task, mode: 'translate', direction: 'auto' }),
+      languagePrompt({ ...task, mode: 'polish' }),
+    ];
+    const prefix = prompts[0].split('把中文译成英文')[0];
+    expect(prefix).toContain('房号0808');
+    expect(prefix).toContain('RMB 1,035');
+    expect(prompts[3].startsWith(prefix)).toBe(true);
+    expect(prompts[1]).toMatch(/^把英文译成简体中文/);
+    expect(prompts[2]).toMatch(/^识别正文主要语言/);
+    expect(prompts[3].slice(prefix.length)).toContain('商务英语');
+  });
+  it('中英文复核仅目标语言不同', () => {
+    const zh = numberReviewPrompt('translate', 'en');
+    const en = numberReviewPrompt('translate', 'zh');
+    expect(zh).toContain('本次目标语言是简体中文。unitsCorrect');
+    expect(zh.indexOf('本次目标语言是简体中文')).toBeGreaterThan(
+      zh.indexOf('RMB 1,035'),
+    );
+    expect(zh.replace('本次目标语言是简体中文', '本次目标语言是英语')).toBe(en);
+  });
+});

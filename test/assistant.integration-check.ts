@@ -36,6 +36,12 @@ type UsageMetrics = {
   output: number | null;
   tokens: number | null;
   cost: string | null;
+  cacheHit: number | null;
+  cacheMiss: number | null;
+  cacheHitRate: number | null;
+  inputCost: string | null;
+  outputCost: string | null;
+  unallocatedCost: string | null;
   missingCost: number;
   missingUsage: number;
 };
@@ -248,6 +254,8 @@ async function checkUsage(manager: Actor, a: Actor, b: Actor) {
     core,
   );
   for (const row of [...empty.list, empty.summary]) {
+    assert.equal(row.cacheHitRate, null);
+    assert.equal(row.inputCost, null);
     assert.equal(row.records, 0);
     assert.equal(row.calls, 0);
     assert.equal(row.input, 0);
@@ -319,14 +327,56 @@ async function checkUsage(manager: Actor, a: Actor, b: Actor) {
     `INSERT INTO website_language_tasks
     (identity_id,actor_id,actor_name,username,request_id,mode,direction,input,model,usage,failure,status,created_at)
     VALUES ($1,$2,'fixture','fixture',gen_random_uuid(),'translate','auto','秘密提问','deepseek-flash',
-    '{"total":15,"input":10,"output":5,"estimatedCost":0.015}','fixture','failed','2020-01-01T00:00:00Z')`,
+    '{"total":15,"input":10,"output":5,"estimatedCost":0.015,"unitRatesPerMillion":[0.02,1,4],"cacheHit":6}','fixture','failed','2020-01-01T00:00:00Z')`,
     [b.identityId, b.id],
   );
   const historical = await get('features', '&from=2020-01-01&to=2020-01-01');
   assert.equal(historical.summary.tokens, 215);
+  assert.equal(historical.summary.cacheHitRate, 0.6);
+  assert.equal(historical.summary.cacheMiss, 4);
+  assert.equal(historical.summary.inputCost, '0.01498');
+  assert.equal(historical.summary.outputCost, '0.00002');
+  assert.equal(historical.summary.unallocatedCost, '0.01');
   assert.equal(historical.summary.calls, 1);
   assert.equal(historical.summary.records, 2);
   assert.equal((await get('people', '&to=1999-01-01')).total, 0);
+  // Two differently sized requests, a vector call and a mixed-rate legacy total.
+  await h.db.query(`
+    INSERT INTO website_ai_calls(id,started_at,elapsed_ms,feature,step,model,outcome,retry,usage)
+    SELECT gen_random_uuid(),'2098-01-01T05:00:00Z',10,'assistant','generate',model,'success',0,payload::jsonb
+    FROM (VALUES
+      ('deepseek-flash','{"input":10,"cacheHit":0,"output":5,"total":15,"unitRatesPerMillion":[0.02,1,4],"estimatedCost":0.00003}'),
+      ('deepseek-flash','{"input":90,"cacheHit":80,"output":10,"total":100,"unitRatesPerMillion":[0.04,2,8],"estimatedCost":0.0001032}'),
+      ('vector','{"input":200,"output":0,"total":200,"estimatedCost":0.000105}'),
+      ('mixed','{"input":70,"output":10,"total":80,"unitRatesPerMillion":[],"estimatedCost":0.001}')
+    ) AS samples(model,payload)`);
+  const period = '&from=2098-01-01&to=2098-01-01';
+  for (const view of ['features', 'day', 'month', 'models', 'calls']) {
+    const report = await get(view, period);
+    assert.equal(report.summary.cacheHit, 80);
+    assert.equal(report.summary.cacheMiss, 20);
+    assert.equal(report.summary.cacheHitRate, 0.8);
+    assert.equal(report.summary.inputCost, '0.0001382');
+    assert.equal(report.summary.outputCost, '0.0001');
+    assert.equal(report.summary.unallocatedCost, '0.001');
+    if (view === 'models') {
+      assert.equal(
+        report.list.find((r) => r.key === 'vector')?.cacheHitRate,
+        null,
+      );
+      assert.equal(
+        report.list.find((r) => r.key === 'deepseek-flash')?.inputCost,
+        '0.0000332',
+      );
+    }
+    if (view === 'calls') {
+      assert.equal(report.list.find((r) => r.input === 10)?.cacheHitRate, 0);
+      assert.equal(
+        report.list.find((r) => r.input === 90)?.outputCost,
+        '0.00008',
+      );
+    }
+  }
   const overview = await get('features', day);
   assert.equal(overview.summary.calls, 9);
   assert.equal(overview.summary.cost, '5.0024');
