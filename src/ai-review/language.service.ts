@@ -13,11 +13,11 @@ import { ReviewSettings } from './review-settings.service';
 import type { Model } from './review.dto';
 import type { LanguageTaskDto, LanguageListDto } from './language.dto';
 import {
-  checkNumberReview,
+  checkLanguageReview,
   languageOutput,
   languagePrompt,
   NumberMismatch,
-  numberReviewPrompt,
+  languageReviewPrompt,
 } from './language-output';
 
 export interface TaskResult {
@@ -44,11 +44,10 @@ export interface RecordRow extends TaskResult {
   usage: unknown;
 }
 
-interface NumberReview {
-  preview: string;
-  missing: string;
-  extra: string;
-}
+type NumberReview = { preview: string } & (
+  | (NumberMismatch['difference'] & { kind: NumberMismatch['kind'] })
+  | { kind: 'unverified' }
+);
 
 @Injectable()
 export class LanguageService {
@@ -58,19 +57,15 @@ export class LanguageService {
   // 本人临时预览独立于管理记录，过期后不可通过任务接口取回。
   private readonly reviews = new Map<
     string,
-    NumberReview & { failure: string }
+    { failure: string; data: NumberReview }
   >();
 
-  private rememberReview(id: string, mismatch: NumberMismatch) {
+  private rememberReview(id: string, failure: string, data: NumberReview) {
     if (this.reviews.size >= 100) {
       const oldest = this.reviews.keys().next().value;
       if (oldest) this.reviews.delete(oldest);
     }
-    this.reviews.set(id, {
-      failure: mismatch.message,
-      preview: mismatch.preview,
-      ...mismatch.difference,
-    });
+    this.reviews.set(id, { failure, data });
     setTimeout(() => this.reviews.delete(id), 10 * 60_000).unref();
   }
   constructor(
@@ -225,7 +220,7 @@ export class LanguageService {
       const review = await this.provider.complete(
         key,
         model,
-        numberReviewPrompt(input.mode, draft.sourceLanguage),
+        languageReviewPrompt(input.mode, draft.sourceLanguage),
         JSON.stringify({ source: input.input, result: draft.result }),
         'language-review',
       );
@@ -233,13 +228,21 @@ export class LanguageService {
         typeof review.content === 'string' ? review.content : null;
       usage = languageUsage(usage, review.usage);
       if (review.finishReason !== 'stop')
-        throw new ReviewFailure('数字和单位复核未完成，请重新生成');
-      checkNumberReview(draft.result, review.content);
+        throw new ReviewFailure('复核未完整返回结果，请重新生成');
+      checkLanguageReview(input, draft, review.content);
       output = draft;
     } catch (err) {
-      if (err instanceof NumberMismatch) this.rememberReview(id, err);
       failure =
         err instanceof ReviewFailure ? err.message : '语言处理失败，请稍后重试';
+      if (detail.stage === 'review' && detail.content) {
+        this.rememberReview(
+          id,
+          failure,
+          err instanceof NumberMismatch
+            ? { kind: err.kind, preview: detail.content, ...err.difference }
+            : { kind: 'unverified', preview: detail.content },
+        );
+      }
     }
     await this.db.query(
       `UPDATE website_language_tasks SET status=$2,source_language=$3,result=$4,failure=$5,usage=$6,failure_detail=$7 WHERE id=$1 AND status='running'`,
@@ -266,11 +269,7 @@ export class LanguageService {
     const review = this.reviews.get(row.id);
     const numberReview =
       review && row.status === 'failed' && review.failure === row.failure
-        ? {
-            preview: review.preview,
-            missing: review.missing,
-            extra: review.extra,
-          }
+        ? review.data
         : null;
     return { ...row, numberReview };
   }
