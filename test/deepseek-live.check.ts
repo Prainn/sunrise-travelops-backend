@@ -12,6 +12,8 @@ import {
   languageOutput,
   languagePrompt,
   numberReviewPrompt,
+  languageReviewPrompt,
+  checkLanguageReview,
   checkNumberReview,
 } from '../src/ai-review/language-output';
 import {
@@ -317,11 +319,20 @@ export async function runDeepSeekChecks(
           direction: 'auto' as const,
           requestId: 'synthetic',
         };
-        const { result } = languageOutput(
+        const draft = languageOutput(
           task,
           await ask(languagePrompt(task), input, 'language'),
         );
-        await review(input, result, mode);
+        const { result } = draft;
+        checkLanguageReview(
+          task,
+          draft,
+          await ask(
+            languageReviewPrompt(mode, draft.sourceLanguage),
+            JSON.stringify({ source: input, result }),
+            'language-review',
+          ),
+        );
         for (const id of ['110', '0808', 'T-00123', 'RMB 1,035'])
           assert(result.includes(id), result);
         if (mode === 'email') assert.equal(result.split('Alex').length, 2);

@@ -1,5 +1,7 @@
 import {
   checkNumberReview,
+  checkLanguageReview,
+  languageReviewPrompt,
   languageOutput,
   languagePrompt,
   NumberMismatch,
@@ -110,6 +112,33 @@ describe('商务邮件润色', () => {
     ).toThrow('正文');
     expect(languagePrompt(task)).toContain('不从称呼推断姓名');
   });
+  it('识别末行同排署名，模型漏填时也保留姓名', () => {
+    expect(email('请确认。\n祝好，Jamie', 'Please confirm.', 'Best')).toBe(
+      'Please confirm.\n\nBest,\nJamie',
+    );
+    expect(
+      email(
+        'Hello.\r\nBest regards, Jo Lee',
+        'Hello.\nBest, Jo Lee',
+        'Best',
+        'Jo Lee',
+      ),
+    ).toBe('Hello.\n\nBest regards,\nJo Lee');
+    expect(() =>
+      email('请确认。\n祝好，Jamie', 'Please confirm.', 'Best', 'Sam'),
+    ).toThrow('署名');
+    expect(() =>
+      email(
+        'Hello, Jamie\nPlease confirm.',
+        'Please confirm.',
+        'Best',
+        'Jamie',
+      ),
+    ).toThrow('署名');
+    expect(() =>
+      email('Hello.\nBest, Jamie', 'Hello.\nBest, Sam', 'Best', 'Jamie'),
+    ).toThrow('署名');
+  });
   it('普通润色不加邮件结束语', () => {
     expect(
       languageOutput(
@@ -125,9 +154,17 @@ describe('语言助手单位与金额格式', () => {
     '%s 生成和英文复核共用同一格式',
     (mode) => {
       const generate = languagePrompt({ ...task, mode });
-      const review = numberReviewPrompt(mode, 'zh');
+      const review = languageReviewPrompt(mode, 'zh');
       expect(generate).toContain('待确认不等于已预订');
-      for (const prompt of [generate, review, numberReviewPrompt(mode, 'en')]) {
+      for (const prompt of [
+        generate,
+        review,
+        languageReviewPrompt(mode, 'en'),
+      ]) {
+        expect(prompt).toContain('25–35 miles 写作 25–35 英里');
+        expect(prompt).toContain('55–72 km 写作 55–72 公里');
+        expect(prompt).toContain('英文正文中把英里、公里');
+        expect(prompt).toContain('不得把英里换算成公里');
         expect(prompt).toContain('前导零');
         expect(prompt).toContain('司机号码110保留110');
       }
@@ -140,8 +177,10 @@ describe('语言助手单位与金额格式', () => {
         expect(prompt).not.toContain('数字优先使用原文写法');
       }
       expect(review).toContain('本次目标语言是英语');
+      expect(review).toContain('中文里程仍写 miles 或 km');
+      expect(review).not.toContain('最多五个');
       expect(review).toContain('unitsCorrect');
-      expect(numberReviewPrompt(mode, 'en')).toContain(
+      expect(languageReviewPrompt(mode, 'en')).toContain(
         mode === 'translate' ? '本次目标语言是简体中文' : '本次目标语言是英语',
       );
     },
@@ -167,10 +206,7 @@ describe('DeepSeek 数字复核', () => {
       ...difference,
     });
     expect(() => checkNumberReview(draft, content)).toThrow(
-      new NumberMismatch(draft, {
-        missing: difference.missing.join('、'),
-        extra: difference.extra.join('、'),
-      }),
+      new NumberMismatch(draft, difference),
     );
   });
 
@@ -183,10 +219,60 @@ describe('DeepSeek 数字复核', () => {
         extra: [item],
       });
       expect(() => checkNumberReview(draft, content)).toThrow(
-        new NumberMismatch(draft, { missing: '', extra: item }),
+        new NumberMismatch(draft, { missing: [], extra: [item] }),
       );
     },
   );
+
+  function mismatchFor(preview: string, review: string) {
+    try {
+      checkNumberReview(preview, review);
+    } catch (error) {
+      if (error instanceof NumberMismatch) return error;
+      throw error;
+    }
+    throw new Error('含差异的复核意外通过');
+  }
+
+  it('英译中返回六项单位差异时仍提供失败预览', () => {
+    const extra = [
+      '25–35 miles → 25–35 英里',
+      '38 miles → 38 英里',
+      '35–40 miles → 35–40 英里',
+      '29–35 miles → 29–35 英里',
+      '38–45 miles → 38–45 英里',
+      '55–72 km → 55–72 公里',
+    ];
+    const preview = '每天骑行 55–72 km。';
+    const review = JSON.stringify({ ...pass, unitsCorrect: false, extra });
+    const mismatch = mismatchFor(preview, review);
+    expect(mismatch.preview).toBe(preview);
+    expect(mismatch.difference).toEqual({
+      missing: '',
+      extra: extra.slice(0, 5).join('、'),
+      missingMore: 0,
+      extraMore: 1,
+    });
+    expect(mismatch.message).toContain('另有 1 项');
+    expect(mismatch.message).not.toContain(extra[5]);
+  });
+
+  it('两侧独立计数，仅展示前五项，恰好五项不提示剩余', () => {
+    const missing = ['1', '2', '3', '4', '5', '6', '7'];
+    const extra = ['8', '9', '10', '11', '12'];
+    const mismatch = mismatchFor(
+      draft,
+      JSON.stringify({ ...pass, consistent: false, missing, extra }),
+    );
+    expect(mismatch.difference).toEqual({
+      missing: '1、2、3、4、5',
+      extra: '8、9、10、11、12',
+      missingMore: 2,
+      extraMore: 0,
+    });
+    expect(mismatch.message).toContain('1、2、3、4、5（另有 2 项）');
+    expect(mismatch.message).not.toContain('另有 0 项');
+  });
 
   it.each([
     undefined,
@@ -205,7 +291,8 @@ describe('DeepSeek 数字复核', () => {
       [' '],
       ['\0'],
       ['3'.repeat(37)],
-      Array<string>(6).fill('1'),
+      [...Array<string>(5).fill('1'), 'a'.repeat(37)],
+      [...Array<string>(5).fill('1'), 6],
       '3',
     ].map((extra) => JSON.stringify({ ...pass, consistent: false, extra })),
   ])('异常或矛盾的复核响应不能放行 %s', (content) => {
@@ -239,5 +326,150 @@ describe('复用固定规则', () => {
       zh.indexOf('RMB 1,035'),
     );
     expect(zh.replace('本次目标语言是简体中文', '本次目标语言是英语')).toBe(en);
+  });
+});
+
+describe('语言任务独立复核', () => {
+  const source = {
+    ...task,
+    mode: 'translate' as const,
+    input: '1月17日出发。',
+  };
+  const draft = { sourceLanguage: 'zh' as const, result: 'Leave on Jan 17.' };
+  const pass = {
+    consistent: true,
+    unitsCorrect: true,
+    format: 'none',
+    missing: [],
+    extra: [],
+  };
+  const warning = { ...pass, format: 'dateTime', extra: ['Jan 17'] };
+  function failure(review: unknown) {
+    try {
+      checkLanguageReview(source, draft, JSON.stringify(review));
+    } catch (err) {
+      return err;
+    }
+    throw new Error('unexpected pass');
+  }
+  it.each(['translate', 'polish', 'email'] as const)(
+    '%s 复核覆盖业务条件和整段漏译',
+    (mode) => {
+      const prompt = languageReviewPrompt(mode, 'zh');
+      for (const field of [
+        '费用包含范围',
+        '待确认不等于已预订',
+        '漏译',
+        '班次',
+        '日期',
+        '计量含义',
+        'rmbGrouping',
+        'dateTime',
+      ])
+        expect(prompt).toContain(field);
+      expect(
+        checkLanguageReview({ ...source, mode }, draft, JSON.stringify(pass)),
+      ).toBeUndefined();
+    },
+  );
+  it.each(['dateTime', 'rmbGrouping', 'both'])('仅 %s 可确认', (format) => {
+    expect(failure({ ...warning, format })).toMatchObject({ kind: 'format' });
+  });
+  it.each([
+    '班次变更',
+    '承诺退款',
+    '遗漏行程',
+    '英里改为公里',
+    'RMB 1,053',
+    'Jan 18',
+  ])('%s 强制拦截', (extra) => {
+    expect(
+      failure({ ...pass, consistent: false, extra: [extra] }),
+    ).toMatchObject({ kind: 'blocked' });
+  });
+  it.each([
+    { ...warning, consistent: false },
+    { ...warning, unitsCorrect: false },
+    { ...warning, missing: ['17'] },
+    { ...warning, extra: [] },
+    { ...warning, format: 'other' },
+    { ...warning, format: null },
+    { ...pass, format: undefined },
+    { ...warning, extra: ['1', '2', '3', '4', '5', 'x'.repeat(37)] },
+  ])('矛盾或无效的排版提醒不可确认 %j', (review) => {
+    expect(failure(review)).not.toBeInstanceOf(NumberMismatch);
+  });
+  it('WhatsApp 不接受语言助手的格式放行协议', () => {
+    expect(() =>
+      checkNumberReview(draft.result, JSON.stringify(warning)),
+    ).toThrow('未返回明确结果');
+  });
+  it('照抄英文或中文时，即使复核通过或只报格式也不能复制', () => {
+    for (const input of [
+      'Please confirm our trip tomorrow.',
+      'Please confirm our trip to 上海.',
+    ]) {
+      for (const review of [pass, warning])
+        expect(() =>
+          checkLanguageReview(
+            { ...source, input },
+            { sourceLanguage: 'en', result: input },
+            JSON.stringify(review),
+          ),
+        ).toThrow('未译成简体中文');
+    }
+    expect(() =>
+      checkLanguageReview(
+        source,
+        { ...draft, result: source.input },
+        JSON.stringify(pass),
+      ),
+    ).toThrow('未译成英文');
+  });
+  it('自动识别时模型判错原文语言也不放过整段照抄', () => {
+    const input = 'We will arrive in Shanghai on Friday.';
+    expect(() =>
+      checkLanguageReview(
+        { ...source, input },
+        { sourceLanguage: 'zh', result: input },
+        JSON.stringify(pass),
+      ),
+    ).toThrow('方向不符');
+  });
+  it('英译中的等值时间可确认，英文人民币排版提醒与方向矛盾时不放行', () => {
+    const task = { ...source, input: 'Please arrive at 11am.' };
+    const chinese = {
+      result: '请于上午11点到达。',
+      sourceLanguage: 'en' as const,
+    };
+    expect(() =>
+      checkLanguageReview(
+        task,
+        chinese,
+        JSON.stringify({ ...warning, extra: ['上午11点'] }),
+      ),
+    ).toThrow('人工确认');
+    expect(() =>
+      checkLanguageReview(
+        task,
+        chinese,
+        JSON.stringify({ ...warning, format: 'rmbGrouping' }),
+      ),
+    ).toThrow('与目标语言不符');
+  });
+  it('不误拦英文润色、纯编号和短专名', () => {
+    for (const [mode, input] of [
+      ['polish', 'Please confirm our trip tomorrow.'],
+      ['translate', 'G028'],
+      ['translate', 'Alex'],
+      ['translate', 'https://example.org/booking/main'],
+    ] as const)
+      expect(
+        checkLanguageReview(
+          { ...source, mode, input },
+          { sourceLanguage: 'en', result: input },
+          JSON.stringify(pass),
+        ),
+      ).toBeUndefined();
   });
 });
