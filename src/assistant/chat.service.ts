@@ -180,22 +180,19 @@ export class Chat {
       tasks: tasks.map((t) => t.id),
     };
   }
-  async detail(u: User, id: string) {
-    const s = await this.session(this.db.manager, u, id);
-    const turns = await this.db.query<Turn[]>(
-      'SELECT * FROM website_ai_turns WHERE session_id=$1 ORDER BY seq',
-      [id],
-    );
-    const validRefs = await this.db.query<{ id: string }[]>(
+  private async visibleReplies(
+    m: EntityManager,
+    u: User,
+    turns: Turn[],
+    continued?: string | null,
+  ) {
+    const validRefs = await m.query<{ id: string }[]>(
       'SELECT id FROM website_ai_sessions WHERE ' +
         ownership +
         ' AND id=ANY($4::uuid[])',
       [
         ...owner(u),
-        [
-          ...turns.flatMap((t) => t.refs),
-          ...(s.continued ? [s.continued] : []),
-        ],
+        [...turns.flatMap((t) => t.refs), ...(continued ? [continued] : [])],
       ],
     );
     const visible = new Set(validRefs.map((r) => r.id));
@@ -203,16 +200,59 @@ export class Chat {
     const current = await this.retrieval.sourceCheck(
       u,
       turns.flatMap((t) => t.sources),
+      m,
+    );
+    return {
+      continuedValid: !continued || valid(continued),
+      readable: (t: Turn) => t.refs.every(valid) && t.sources.every(current),
+    };
+  }
+  async formTurns(
+    m: EntityManager,
+    u: User,
+    ids: string[],
+    sessionId?: string,
+  ) {
+    // 任务移交后仍按原轮次复核来源。首次选择还必须属于当前会话。
+    const turns = await m.query<Turn[]>(
+      `SELECT * FROM website_ai_turns WHERE id=ANY($4::uuid[]) AND kind='chat'
+       AND state<>'running' AND session_id IN (SELECT id FROM website_ai_sessions WHERE ${ownership})
+       AND ($5::uuid IS NULL OR session_id=$5) ORDER BY seq`,
+      [...owner(u), ids, sessionId],
+    );
+    const { readable } = await this.visibleReplies(m, u, turns);
+    return turns.map((t) => ({
+      id: t.id,
+      question: t.question,
+      answer:
+        t.state === 'done' &&
+        readable(t) &&
+        t.answer.trim() !== '引用已失效，请重新查询'
+          ? t.answer
+          : '',
+    }));
+  }
+  async detail(u: User, id: string) {
+    const s = await this.session(this.db.manager, u, id);
+    const turns = await this.db.query<Turn[]>(
+      'SELECT * FROM website_ai_turns WHERE session_id=$1 ORDER BY seq',
+      [id],
+    );
+    const { readable, continuedValid } = await this.visibleReplies(
+      this.db.manager,
+      u,
+      turns,
+      s.continued,
     );
     for (const t of turns) {
-      if (!t.refs.every(valid) || !t.sources.every(current)) {
+      if (!readable(t)) {
         t.answer = '引用已失效，请重新查询';
         t.sources = [];
       }
     }
     return {
       ...describe(s),
-      continuedValid: !s.continued || valid(s.continued),
+      continuedValid,
       turns,
       ...(await this.impact(this.db.manager, id)),
     };

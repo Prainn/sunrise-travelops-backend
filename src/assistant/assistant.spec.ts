@@ -2,6 +2,7 @@ import { utils, write } from '@e965/xlsx';
 import { segments } from './files';
 import { capacity, compress } from './chat.service';
 import { fields, merge } from './form-preview';
+import { cityRangePlan } from './form-day-ranges';
 import { mask, type User } from './shared';
 import type { DataSource } from 'typeorm';
 import { ReviewSettings } from '../ai-review/review-settings.service';
@@ -45,6 +46,57 @@ describe('独立站助手边界', () => {
       fee: 'UNKNOWN',
       show: false,
     });
+  });
+  it('连续区间展开到每天，跨城日只记一次，送机不推测价格和方式', () => {
+    const cities = ['昆明', '大理', '丽江'].map((nameZh) => ({
+      nameZh,
+      id: nameZh,
+      nameEn: nameZh,
+      status: 'enabled' as const,
+      resourceId: null,
+    }));
+    const config = { cities, attractions: [] };
+    for (const outline of [
+      'D1 昆明，D2-D4 大理，D4–7 丽江，Day 8 返回昆明送机',
+      '第一天在昆明 第二天至第四天在大理 第四天~第七天在丽江 第八天回到昆明 送机',
+    ]) {
+      const route = cityRangePlan(outline, config);
+      expect(route?.days).toHaveLength(8);
+      expect(route?.transfers).toEqual([
+        expect.objectContaining({
+          number: 4,
+          depart: '大理',
+          end: '丽江',
+          transport: [],
+          hotels: [],
+        }),
+      ]);
+      expect(route?.days[7].transport).toEqual([
+        expect.objectContaining({
+          dropoff: true,
+          mode: 'other',
+          fee: 'UNKNOWN',
+          from: '昆明',
+          to: '昆明',
+        }),
+      ]);
+    }
+    for (const outline of [
+      'D1 昆明 D3-D4 大理',
+      'D1-D4 昆明 D3-D7 大理',
+      'D1-D2 大理或丽江',
+      'D1 昆明和未知景点 D2-D3 大理',
+      'D1-D2 昆明送机',
+      'D1-D366 大理',
+    ])
+      expect(cityRangePlan(outline, config)).toBeUndefined();
+    for (const extra of [
+      [cities[0], cities[0]],
+      [{ ...cities[0], status: 'disabled' as const }],
+    ])
+      expect(
+        cityRangePlan('D1-D2 昆明', { ...config, cities: extra }),
+      ).toBeUndefined();
   });
   it('遮盖联系方式、姓名和证件，保留服务日期', () => {
     const s = mask(

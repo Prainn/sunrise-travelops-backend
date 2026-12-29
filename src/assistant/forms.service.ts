@@ -8,6 +8,7 @@ import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { Models } from './models.service';
 import { Chat, writable } from './chat.service';
 import { fields, merge, preview, prompt, type Fields } from './form-preview';
+import { cityRangePlan } from './form-day-ranges';
 import {
   checkVersion,
   contactPattern,
@@ -33,7 +34,21 @@ const origin = z.discriminatedUnion('channel', [
 const start = z.strictObject({
   requestId: uuid,
   sessionId: uuid,
-  messages: z.array(uuid).min(1).max(100),
+  messages: z
+    .array(
+      z.strictObject({
+        turnId: uuid.toLowerCase(),
+        role: z.enum(['user', 'assistant']),
+      }),
+    )
+    .min(1)
+    .max(100)
+    .refine(
+      (items) =>
+        new Set(items.map((item) => item.turnId + item.role)).size ===
+        items.length,
+      '不能重复选择同一条消息',
+    ),
   inquiryId: uuid.optional(),
   ownerId: uuid.optional(),
   source: origin.optional(),
@@ -59,6 +74,7 @@ type Job = {
   version: number;
   payload: Payload;
   turn: Awaited<ReturnType<Chat['reserve']>>;
+  note?: string;
   patch?: Fields;
   previous?: Task;
 };
@@ -165,9 +181,25 @@ export class Forms {
       [id, u.id, u.identityId],
     );
   }
+  private async validAnswers(m: EntityManager, u: User, p: Payload) {
+    const ids = p.start.messages
+      .filter((item) => item.role === 'assistant')
+      .map((item) => item.turnId);
+    if (!ids.length) return true;
+    const turns = await this.chat.formTurns(m, u, ids);
+    return turns.length === ids.length && turns.every((t) => t.answer.trim());
+  }
+  private async checkAnswers(m: EntityManager, u: User, p: Payload) {
+    if (!(await this.validAnswers(m, u, p)))
+      fail('所选助手回复已失效，请取消任务后重新选择');
+  }
   async get(u: User, id: string, m = this.db.manager) {
     const task = await this.lookup(m, u, id);
-    if (task.payload) await this.access(m, u, task.payload.start);
+    if (task.payload) {
+      await this.access(m, u, task.payload.start);
+      if (!(await this.validAnswers(m, u, task.payload)))
+        return { ...task, state: 'invalidated', payload: null };
+    }
     if (task.result) {
       const r = await this.site.inquiry(task.result.inquiryId, u, m);
       if (
@@ -186,18 +218,37 @@ export class Forms {
       const [existing] = await m.query<{ id: string }[]>(
         `SELECT id FROM website_ai_forms WHERE id=$1 OR
           (session_id=$2 AND owner_id=$3 AND identity_id=$4 AND state='processing'
-           AND ((payload->'start') - 'requestId')=($5::jsonb - 'requestId')) ORDER BY (id=$1) DESC LIMIT 1`,
+           AND ((payload->'start') - 'requestId') @> ($5::jsonb - 'requestId')
+           AND ((payload->'start') - 'requestId') <@ ($5::jsonb - 'requestId')) ORDER BY (id=$1) DESC LIMIT 1`,
         [q.requestId, q.sessionId, u.id, u.identityId, q],
       );
       if (existing) return this.get(u, existing.id, m);
       writable(s);
       await this.access(m, u, q);
-      const rows = await m.query<{ question: string }[]>(
-        "SELECT question FROM website_ai_turns WHERE session_id=$1 AND id=ANY($2::uuid[]) AND kind='chat' AND state<>'running' ORDER BY seq",
-        [s.id, q.messages],
+      const turns = await this.chat.formTurns(
+        m,
+        u,
+        q.messages.map((item) => item.turnId),
+        s.id,
       );
-      if (rows.length !== q.messages.length)
-        fail('请选择本人在当前会话发送的定稿，不能重复选择', 400);
+      const selected = turns.flatMap((t) =>
+        (['user', 'assistant'] as const)
+          .filter((role) =>
+            q.messages.some(
+              (item) => item.turnId === t.id && item.role === role,
+            ),
+          )
+          .map((role) => ({
+            turnId: t.id,
+            role,
+            content: role === 'user' ? t.question : t.answer,
+          })),
+      );
+      if (
+        selected.length !== q.messages.length ||
+        selected.some((item) => !item.content.trim())
+      )
+        fail('请勾选当前会话中可查看的消息，不能重复选择', 400);
       const turn = await this.chat.reserve(
         m,
         s,
@@ -207,8 +258,11 @@ export class Forms {
         'form',
       );
       const payload: Payload = {
-        start: q,
-        original: rows.map((r) => r.question),
+        start: {
+          ...q,
+          messages: selected.map(({ turnId, role }) => ({ turnId, role })),
+        },
+        original: selected.map((item) => item.content),
         fields: {},
         corrections: [],
         requests: [q.requestId],
@@ -224,59 +278,72 @@ export class Forms {
   private async extract(u: User, job: Job) {
     const {
       turn,
+      note,
       patch,
-      payload: { start: q, original, corrections, fields: before },
+      payload: { start: q, original, fields: before },
     } = job;
-    const note = corrections.at(-1) ?? '核对所选定稿';
-    let f = before;
-    if (patch) f = merge(f, patch);
-    else {
-      const source = corrections.length ? note : original.join('\n');
-      const groups = source.split(/\n(?=\s*(?:D(?:ay)?\s*\d+|第\s*\d+\s*天))/i);
-      const chunks: string[] = [];
-      for (const part of groups) {
-        if (chunks.length && chunks.at(-1)!.length + part.length < 6000)
-          chunks[chunks.length - 1] += '\n' + part;
-        else chunks.push(part);
-      }
-      if (chunks.length > 20) fail('请拆分为不超过 20 段的定稿', 400);
-      try {
-        for (const [index, part] of chunks.entries()) {
-          if (index > 0) {
-            const current = await this.lookup(this.db.manager, u, job.id);
-            if (
-              current.state !== 'processing' ||
-              current.version !== job.version
-            )
-              break;
-          }
-          const parsed = await this.models.json(
-            {
-              feature: 'assistant',
-              step: 'form',
-              userId: u.id,
-              sessionId: q.sessionId,
-              turnId: turn.id,
-            },
-            prompt,
-            {
-              draft: corrections.length
-                ? { ...before, customerName: undefined, contactInfo: undefined }
-                : undefined,
-              text: part,
-            },
-            fields.omit({ customerName: true, contactInfo: true }),
-          );
-          if (!corrections.length) {
-            parsed.unresolved = [
-              ...(f.unresolved ?? []),
-              ...(parsed.unresolved ?? []),
-            ];
+    if (job.previous && !note) return merge(before, patch!);
+
+    // 手填字段给本轮提取提供上下文，最终保存时仍以手填值为准。
+    const draft = patch ? merge(before, patch) : before;
+    const source =
+      note ??
+      original
+        .map(
+          (line, index) =>
+            (q.messages[index].role === 'assistant'
+              ? '【助手回复】'
+              : '【计调消息】') + line,
+        )
+        .join('\n');
+    const personal = contacts(
+      note ??
+        original.filter((_, i) => q.messages[i].role === 'user').join('\n'),
+    );
+    const groups = source.split(
+      /\n(?=\s*(?:D(?:ay)?\s*\d+|第\s*[\d一二三四五六七八九十百零两]+\s*天|【(?:助手回复|计调消息)】))/i,
+    );
+    const chunks: string[] = [];
+    for (const part of groups) {
+      if (chunks.length && chunks.at(-1)!.length + part.length < 6000)
+        chunks[chunks.length - 1] += '\n' + part;
+      else chunks.push(part);
+    }
+    if (chunks.length > 20) fail('请拆分为不超过 20 段的定稿', 400);
+    let f = draft;
+    try {
+      for (const [index, part] of chunks.entries()) {
+        if (index > 0) {
+          const current = await this.lookup(this.db.manager, u, job.id);
+          if (current.state !== 'processing' || current.version !== job.version)
+            break;
+        }
+        const parsed = await this.models.json(
+          {
+            feature: 'assistant',
+            step: 'form',
+            userId: u.id,
+            sessionId: q.sessionId,
+            turnId: turn.id,
+          },
+          prompt,
+          {
+            draft: note
+              ? { ...draft, customerName: undefined, contactInfo: undefined }
+              : undefined,
+            text: part,
+          },
+          fields.omit({ customerName: true, contactInfo: true }),
+        );
+        if (!note || index > 0) {
+          parsed.unresolved = [
+            ...(f.unresolved ?? []),
+            ...(parsed.unresolved ?? []),
+          ];
+          if (!note) {
             for (const d of parsed.days ?? [])
               if (f.days?.some((x) => x.number === d.number))
                 parsed.unresolved.push('D' + d.number + ' 重复，请确认');
-          }
-          if (!corrections.length) {
             for (const key of [
               'country',
               'plannedDays',
@@ -288,22 +355,23 @@ export class Forms {
                 parsed[key] != null &&
                 f[key] !== parsed[key]
               )
-                parsed.unresolved?.push(key + ' 在不同段落不一致，请核对');
+                parsed.unresolved.push(key + ' 在不同段落不一致，请核对');
             }
           }
-          f = merge(f, { ...parsed, ...contacts(part) });
         }
-      } catch {
-        f = {
-          ...f,
-          unresolved: [
-            ...(f.unresolved ?? []),
-            '提取未完成，请对照定稿补齐或手动更正',
-          ],
-        };
+        f = merge(f, parsed);
       }
+    } catch {
+      f = {
+        ...f,
+        unresolved: [
+          ...(f.unresolved ?? []),
+          '提取未完成，请对照定稿补齐或手动更正',
+        ],
+      };
     }
-    return f;
+    // 勾选解决的仅限上次待核项，本次新发现的问题继续保留。
+    return merge(f, { ...personal, ...patch, unresolved: f.unresolved });
   }
 
   private async fill(u: User, job: Job) {
@@ -317,8 +385,47 @@ export class Forms {
           return this.get(u, id, m);
         const session = await this.chat.session(m, u, q.sessionId, true);
         if (session.archived) fail('会话已归档，请恢复后再核对');
+        await this.checkAnswers(m, u, payload);
         const target = await this.access(m, u, q);
-        const result = await preview(m, this.site, u, extracted, target);
+        const config = await this.site.config(m, 'website');
+        const outline =
+          job.note ??
+          (!job.previous && payload.original.length === 1
+            ? payload.original[0]
+            : undefined);
+        const route =
+          outline &&
+          !payload.fields.days?.length &&
+          !extracted.serviceDates &&
+          !target.existing?.serviceDates
+            ? cityRangePlan(outline, config)
+            : undefined;
+        if (route) {
+          // 同时手工填写了个别日期时，仍为其余日期展开区间。
+          extracted.days = merge(
+            { days: route.days },
+            { days: job.patch?.days },
+          ).days;
+          extracted.plannedDays =
+            job.patch?.plannedDays !== undefined
+              ? job.patch.plannedDays
+              : (payload.fields.plannedDays ?? route.days.length);
+          if (!extracted.requirements) extracted.requirements = outline;
+        }
+        const result = await preview(
+          m,
+          this.site,
+          u,
+          extracted,
+          config,
+          target,
+        );
+        for (const d of route?.transfers ?? []) {
+          if (job.patch?.days?.some((day) => day.number === d.number)) continue;
+          result.changes.push(
+            `D${d.number} 同时出现在两段行程中，已按 ${d.depart} → ${d.end} 预填，请核对`,
+          );
+        }
         const state = result.issues.length ? 'incomplete' : 'ready';
         const next = { ...payload, fields: extracted, preview: result };
         await m.query(
@@ -367,13 +474,18 @@ export class Forms {
       z.discriminatedUnion('action', [
         z.strictObject({ version, action: z.literal('cancel') }),
         z.strictObject({ version, action: z.literal('move'), sessionId: uuid }),
-        z.strictObject({
-          version,
-          action: z.literal('correct'),
-          requestId: uuid,
-          note: text,
-          patch: fields.optional(),
-        }),
+        z
+          .strictObject({
+            version,
+            action: z.literal('correct'),
+            requestId: uuid,
+            note: text.optional(),
+            patch: fields.optional(),
+          })
+          .refine(
+            (v) => v.note || (v.patch && Object.keys(v.patch).length),
+            '请补充说明或修改表单',
+          ),
       ]),
       input,
     );
@@ -399,6 +511,7 @@ export class Forms {
       if (t.state === 'processing') fail('正在核对定稿，请稍后查看');
       await this.models.enabled('assistant');
       await this.access(m, u, p.start);
+      await this.checkAnswers(m, u, p);
       if (q.action === 'move') {
         if (q.sessionId === t.session_id) fail('请选择另一会话', 400);
         writable(await this.chat.session(m, u, q.sessionId, true));
@@ -414,13 +527,13 @@ export class Forms {
         m,
         session,
         q.requestId,
-        q.note,
+        q.note ?? '更新建单表单',
         [],
         'form',
       );
       const payload = {
         ...p,
-        corrections: [...p.corrections, q.note],
+        corrections: q.note ? [...p.corrections, q.note] : p.corrections,
         requests: [...p.requests, q.requestId],
       };
       await m.query(
@@ -432,6 +545,7 @@ export class Forms {
         version: t.version + 1,
         turn,
         payload,
+        note: q.note,
         patch: q.patch,
         previous: t,
       };
@@ -452,6 +566,7 @@ export class Forms {
         fail('请先完成核对');
       await this.models.enabled('assistant');
       writable(await this.chat.session(m, u, task.session_id, true));
+      await this.checkAnswers(m, u, p);
       const { plan, inquiry } = p.preview,
         src = p.start.source;
       const current = await one<{ version: number }>(

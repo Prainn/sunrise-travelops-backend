@@ -424,15 +424,51 @@ export class AssistantController {
     'website:inquiry:list',
   )
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '核对定稿' })
-  @ApiBody({ schema: { type: 'object' } })
+  @ApiOperation({ summary: '核对选中的计调消息和助手回复' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['requestId', 'sessionId', 'messages'],
+      additionalProperties: false,
+      properties: {
+        requestId: { type: 'string', format: 'uuid' },
+        sessionId: { type: 'string', format: 'uuid' },
+        messages: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 100,
+          uniqueItems: true,
+          description:
+            '当前会话中的普通对话，按轮次排序。同一轮可分别选择提问和有效回复。',
+          items: {
+            type: 'object',
+            required: ['turnId', 'role'],
+            additionalProperties: false,
+            properties: {
+              turnId: { type: 'string', format: 'uuid' },
+              role: { type: 'string', enum: ['user', 'assistant'] },
+            },
+          },
+        },
+        ownerId: { type: 'string', format: 'uuid' },
+        inquiryId: { type: 'string', format: 'uuid' },
+        source: {
+          type: 'object',
+          description: '明确关联的邮件或 WhatsApp 会话',
+        },
+      },
+    },
+  })
   start(@CurrentUser() u: User, @Body() b: unknown) {
     return this.forms.start(u, b);
   }
   @Get('forms/:id')
   @Permissions('website:knowledge:use')
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '查询建单结果' })
+  @ApiOperation({
+    summary: '查询建单结果',
+    description: '回复失效时返回 invalidated，隐藏表单，允许取消。',
+  })
   getForm(@CurrentUser() u: User, @Param('id', ParseUUIDPipe) id: string) {
     return this.forms.get(u, id);
   }
@@ -440,7 +476,37 @@ export class AssistantController {
   @Permissions('website:knowledge:use')
   @Header('Cache-Control', 'private, no-store')
   @ApiOperation({ summary: '处理建单任务' })
-  @ApiBody({ schema: { type: 'object' } })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['action', 'version'],
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['correct', 'cancel', 'move'] },
+        version: { type: 'integer', minimum: 1 },
+        requestId: {
+          type: 'string',
+          format: 'uuid',
+          description: '更正时必填',
+        },
+        sessionId: {
+          type: 'string',
+          format: 'uuid',
+          description: '移交时必填',
+        },
+        note: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 20000,
+          description: '补充说明，和表单修改至少提交一项',
+        },
+        patch: {
+          type: 'object',
+          description: '手填字段和完整的修改日，优先于同次补充的提取值',
+        },
+      },
+    },
+  })
   changeForm(
     @CurrentUser() u: User,
     @Param('id', ParseUUIDPipe) id: string,

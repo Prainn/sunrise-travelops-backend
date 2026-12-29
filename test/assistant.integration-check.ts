@@ -6,6 +6,8 @@ import { WebsiteService } from '../src/website/website.service';
 import { callContext, measured } from '../src/ai-review/call-meter';
 import { Models } from '../src/assistant/models.service';
 import { Chat } from '../src/assistant/chat.service';
+import type { Fields } from '../src/assistant/form-preview';
+import type { WebsiteItinerary } from '../src/website/website.types';
 import type { AuthenticatedUser } from '../src/auth/auth.types';
 import { DataSource } from 'typeorm';
 const h = new IsolationHarness({}, { aiReview: true, operationAudit: true });
@@ -15,7 +17,12 @@ type Task = {
   id: string;
   version: number;
   state: string;
-  payload: { preview: { issues: string[] } };
+  payload: {
+    original: string[];
+    corrections: string[];
+    fields: Fields;
+    preview: { issues: string[]; changes: string[]; coveredDays: number[] };
+  };
   result: { inquiryId: string; itineraryId: string };
 };
 type Session = {
@@ -597,6 +604,268 @@ async function checkBilling(
   );
 }
 
+async function checkFormMessages(a: Actor, b: Actor, inputs: string[]) {
+  const forms = base + '/forms';
+  const sessionId = (await h.call(a, 'POST', base + '/sessions', {}, 201)).id;
+  const question = '云南游，想核对一下路线';
+  const answer = '建议先游昆明，再去大理和丽江。';
+  const note =
+    '第一天在翠湖和昆明周边玩玩 第二天-第四天在大理 第四天-第七天在丽江 第八天返回昆明 送机';
+  const turnId = randomUUID(),
+    failed = randomUUID(),
+    ignored = randomUUID();
+  await h.db.query(
+    `INSERT INTO website_ai_turns(id,session_id,seq,kind,question,answer,state)
+     VALUES ($1,$2,1,'chat',$3,$4,'done'),($5,$2,2,'chat','未选择的提问','未选择的回复','done'),
+       ($6,$2,3,'chat','发送失败','请重试','failed')`,
+    [turnId, sessionId, question, answer, ignored, failed],
+  );
+  await h.db.query('UPDATE website_ai_sessions SET rounds=3 WHERE id=$1', [
+    sessionId,
+  ]);
+  const cities = ['昆明', '大理', '丽江'].map((nameZh, i) => ({
+    id: randomUUID(),
+    nameZh,
+    nameEn: ['Kunming', 'Dali', 'Lijiang'][i],
+    resourceId: null,
+    status: 'enabled',
+  }));
+  const attraction = {
+    id: randomUUID(),
+    cityId: cities[0].id,
+    resourceId: null,
+    parentId: null,
+    status: 'enabled',
+    nameZh: '翠湖',
+    nameEn: 'Green Lake',
+    kind: 'attraction',
+    chargeable: false,
+    price: '0.00',
+    descriptionZh: '',
+    descriptionEn: '',
+    recommendedMonths: [],
+  };
+  await h.db.query(
+    `UPDATE website_config_versions SET config=jsonb_set(jsonb_set(config,'{cities}',$1),'{attractions}',$2)
+     WHERE version=(SELECT version FROM website_config_current WHERE business_unit='website')`,
+    [JSON.stringify(cities), JSON.stringify([attraction])],
+  );
+  const user = { turnId, role: 'user' },
+    ai = { turnId, role: 'assistant' };
+  const start = (messages: unknown[]) => ({
+    sessionId,
+    requestId: randomUUID(),
+    messages,
+  });
+  const invalid = (messages: unknown[]) =>
+    h.call(a, 'POST', forms, start(messages), 400, 'VALIDATION_ERROR');
+  for (const selection of [
+    [],
+    [ai, ai],
+    [ai, { ...ai, turnId: ai.turnId.toUpperCase() }],
+    [user, user],
+    [{ ...ai, turnId: failed }],
+    [{ ...ai, turnId: randomUUID() }],
+    [{ ...ai, content: '伪造文本' }],
+    [{ ...user, role: 'system' }],
+  ])
+    await invalid(selection);
+  await h.call(b, 'POST', forms, start([ai]), 404, 'NOT_FOUND');
+  const another = await h.call(a, 'POST', base + '/sessions', {}, 201);
+  await h.call(
+    a,
+    'POST',
+    forms,
+    { ...start([ai, user]), sessionId: another.id },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const onlyAI = await h.call<Task>(a, 'POST', forms, start([ai]), 201);
+  assert.deepEqual(onlyAI.payload.original, [answer]);
+  assert(!inputs.at(-1)?.includes(question));
+  assert(inputs.at(-1)?.includes(answer));
+  await invalid([{ turnId: onlyAI.id, role: 'assistant' }]);
+  const body = start([ai, user]);
+  const task = await h.call<Task>(a, 'POST', forms, body, 201);
+  const path = forms + '/' + task.id;
+  assert.equal(task.state, 'incomplete');
+  assert.deepEqual(task.payload.original, [question, answer]);
+  assert(!inputs.at(-1)?.includes('未选择'));
+  await h.call(
+    a,
+    'POST',
+    path + '/confirm',
+    { version: 1, confirm: true },
+    409,
+    'CONFLICT',
+  );
+  const updates = {
+    action: 'correct',
+    version: 1,
+    requestId: randomUUID(),
+    note,
+    patch: {
+      customerName: '核对样例',
+      country: '马来西亚',
+      plannedDays: 8,
+      pax: 3,
+      requirements: '昆明大理丽江八天',
+      days: [
+        {
+          number: 6,
+          depart: 'Lijiang',
+          end: '丽江',
+          internal: '保留第六天手填内容',
+        },
+      ],
+      unresolved: [],
+    },
+  };
+  const calls = inputs.length;
+  const ready = await h.call<Task>(a, 'PUT', path, updates);
+  assert.equal(
+    ready.state,
+    'ready',
+    JSON.stringify(ready.payload.preview.issues),
+  );
+  assert.equal(inputs.length, calls + 1);
+  assert(inputs.at(-1)?.includes(note));
+  assert(!inputs.at(-1)?.includes('核对样例'));
+  assert.deepEqual(ready.payload.corrections, [note]);
+  assert.deepEqual(ready.payload.original, [question, answer]);
+  assert.equal(ready.payload.fields.requirements, updates.patch.requirements);
+  assert.deepEqual(ready.payload.preview.coveredDays, [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert(ready.payload.preview.changes.some((s) => s.includes('大理 → 丽江')));
+  assert.deepEqual((await h.call<Task>(a, 'GET', path)).payload, ready.payload);
+  assert.equal((await h.call<Task>(a, 'PUT', path, updates)).version, 2);
+  await h.call(
+    a,
+    'PUT',
+    path,
+    { action: 'correct', version: 2, requestId: randomUUID(), patch: {} },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const edited = await h.call<Task>(a, 'PUT', path, {
+    version: 2,
+    action: 'correct',
+    requestId: randomUUID(),
+    patch: {
+      days: [{ ...ready.payload.fields.days![2], internal: '内部提示' }],
+    },
+  });
+  assert.equal(edited.version, 3);
+  assert.deepEqual(edited.payload.corrections, [note]);
+  assert.equal(inputs.length, calls + 1);
+  await h.call(
+    a,
+    'POST',
+    path + '/confirm',
+    { version: 2, confirm: true },
+    409,
+    'CONFLICT',
+  );
+  const save = () =>
+    h.call<Task>(
+      a,
+      'POST',
+      path + '/confirm',
+      { version: 3, confirm: true },
+      201,
+    );
+  const [saved, retry] = await Promise.all([save(), save()]);
+  assert.deepEqual(saved.result, retry.result);
+  const inquiry = await h.call<{
+    status: string;
+    plannedDays: number;
+    pax: number;
+    requirements: string;
+  }>(a, 'GET', '/website/inquiries/' + saved.result.inquiryId);
+  assert.equal(inquiry.status, 'planning');
+  assert.equal(inquiry.plannedDays, 8);
+  assert.equal(inquiry.pax, 3);
+  assert.equal(inquiry.requirements, updates.patch.requirements);
+  const plan = await h.call<WebsiteItinerary>(
+    a,
+    'GET',
+    '/website/itineraries/' + saved.result.itineraryId,
+  );
+  assert.equal(plan.status, 'draft');
+  assert.deepEqual(
+    plan.days.map((d) => d.endCityId),
+    [0, 1, 1, 2, 2, 2, 2, 0].map((i) => cities[i].id),
+  );
+  assert.equal(plan.days[0].items[0].attractionId, attraction.id);
+  assert.equal(plan.days[0].items[0].feeState, 'UNKNOWN');
+  assert.equal(plan.days[2].internalRemark, '内部提示');
+  assert.equal(plan.days[3].departCityId, cities[1].id);
+  assert.equal(plan.days[5].internalRemark, '保留第六天手填内容');
+  assert.equal(plan.days[7].legs[0].isAirportDropoff, true);
+  const oldPath = forms + '/' + onlyAI.id;
+  const missing = await h.call<Task>(a, 'PUT', oldPath, {
+    action: 'correct',
+    version: 1,
+    requestId: randomUUID(),
+    patch: { plannedDays: 8 },
+  });
+  assert.deepEqual(
+    missing.payload.preview.issues.filter((s) => s.includes('D')),
+    ['请补充 D1–D8 安排'],
+  );
+  const cleared = await h.call<Task>(a, 'PUT', oldPath, {
+    action: 'correct',
+    version: 2,
+    requestId: randomUUID(),
+    patch: { plannedDays: null },
+  });
+  assert(cleared.payload.preview.issues.includes('请确认服务天数'));
+  assert(!cleared.payload.preview.issues.some((s) => s.includes('D1')));
+  const beforeExpiry = await h.call<Task>(a, 'PUT', oldPath, {
+    action: 'correct',
+    version: cleared.version,
+    requestId: randomUUID(),
+    patch: {
+      customerName: '测试',
+      country: '马来西亚',
+      plannedDays: 2,
+      days: [
+        { number: 1, depart: '昆明', end: '昆明' },
+        { number: 2, depart: '昆明', end: '大理' },
+      ],
+    },
+  });
+  assert.equal(beforeExpiry.state, 'ready');
+  // 旧引用失效后，预览、重新选择和提交都不能再取用回复，允许取消原任务。
+  await h.db.query('UPDATE website_ai_turns SET refs=$2 WHERE id=$1', [
+    turnId,
+    [randomUUID()],
+  ]);
+  await invalid([ai]);
+  const blocked = await h.call<Task>(a, 'GET', oldPath);
+  assert.equal(blocked.state, 'invalidated');
+  assert.equal(blocked.payload, null);
+  await h.call(
+    a,
+    'PUT',
+    oldPath,
+    { ...updates, version: beforeExpiry.version, requestId: randomUUID() },
+    409,
+    'CONFLICT',
+  );
+  await h.call(
+    a,
+    'POST',
+    oldPath + '/confirm',
+    { version: beforeExpiry.version, confirm: true },
+    409,
+    'CONFLICT',
+  );
+  await h.call(a, 'PUT', oldPath, {
+    version: beforeExpiry.version,
+    action: 'cancel',
+  });
+}
+
 async function main() {
   try {
     await h.start({
@@ -660,6 +929,7 @@ async function main() {
       [JSON.stringify([...cfg.cities, city]), cfg.version],
     );
     let calls = 0;
+    const formStub: { inputs: string[]; output?: object } = { inputs: [] };
     let duringModel: (() => Promise<void>) | undefined;
     function whileWaiting(check: () => Promise<void>) {
       duringModel = async () => {
@@ -675,6 +945,7 @@ async function main() {
       assert.equal(url, 'https://api.deepseek.com/chat/completions');
       const step = callContext.getStore()?.step;
       assert(typeof init?.body === 'string');
+      if (step === 'form') formStub.inputs.push(init.body);
       assert(!init.body.includes('13800138000'));
       if (step === 'answer') assert(!init.body.includes(resultId));
       if (general && step === 'answer')
@@ -687,12 +958,12 @@ async function main() {
             ? { scope: general }
             : { scope: 'knowledge', terms: ['避峰'] }
           : step === 'form'
-            ? {
+            ? (formStub.output ?? {
                 country: '马来西亚',
                 plannedDays: 1,
                 requirements: '测试城一日游',
                 days: [{ number: 1, depart: '测试城', end: '测试城' }],
-              }
+              })
             : step === 'extract'
               ? {
                   rows: [
@@ -1083,7 +1354,10 @@ async function main() {
     const startBody = {
       sessionId: s.id,
       requestId: randomUUID(),
-      messages: [q.requestId],
+      messages: [
+        { turnId: q.requestId, role: 'assistant' },
+        { turnId: q.requestId, role: 'user' },
+      ],
     };
     const formsPath = base + '/forms';
     whileWaiting(async () => {
@@ -1103,7 +1377,11 @@ async function main() {
           a,
           'POST',
           formsPath,
-          { ...startBody, requestId },
+          {
+            ...startBody,
+            requestId,
+            messages: [...startBody.messages].reverse(),
+          },
           201,
         );
         assert.equal(duplicate.id, running.id);
@@ -1137,7 +1415,7 @@ async function main() {
       {
         sessionId: s.id,
         requestId: randomUUID(),
-        messages: [q.requestId],
+        messages: [{ turnId: q.requestId, role: 'assistant' }],
         inquiryId: x.result.inquiryId,
       },
       201,
@@ -1394,7 +1672,7 @@ async function main() {
       );
       const start = () => ({
         sessionId,
-        messages: [message],
+        messages: [{ turnId: message, role: 'user' }],
         requestId: randomUUID(),
       });
       const forms = base + '/forms';
@@ -1583,6 +1861,8 @@ async function main() {
         assert.equal(inquiry.businessUnit, 'website');
       }
     }
+    formStub.output = { requirements: '云南游', unresolved: [] };
+    await checkFormMessages(a, b, formStub.inputs);
     await checkBilling(admin, manager, settings);
     console.log(
       'Assistant upgrade and isolation passed',

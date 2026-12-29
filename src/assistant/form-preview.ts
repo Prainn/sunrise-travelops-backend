@@ -30,7 +30,7 @@ const activity = z.strictObject({
   description: z.string().max(2000).default(''),
   manual: z.boolean().default(false),
 });
-const day = z.strictObject({
+export const formDay = z.strictObject({
   number: z.int().positive().max(365),
   depart: label.default(''),
   via: z.array(label).default([]),
@@ -78,16 +78,19 @@ export const fields = z.strictObject({
   contactInfo: z.string().max(500).optional(),
   country: label.optional(),
   requirements: z.string().max(20000).optional(),
-  plannedDays: z.int().positive().max(365).optional(),
+  plannedDays: z.int().positive().max(365).nullable().optional(),
   startDate: z.iso.date().nullable().optional(),
   serviceDates: z.array(z.iso.date()).min(1).max(365).nullable().optional(),
   pax: z.int().positive().max(10000).nullable().optional(),
   title: label.optional(),
-  days: z.array(day).max(365).optional(),
+  days: z.array(formDay).max(365).optional(),
   unresolved: z.array(z.string().max(500)).max(500).optional(),
 });
 export type Fields = z.infer<typeof fields>;
-export const prompt = `只提取用户定稿，不规划或补选，未提供的字段省略，不返回 null。不推断客户姓名、联系方式、国籍。返回 JSON 对象 {country:国家原名,requirements:可对客的明确需求说明,plannedDays:总天数,startDate:YYYY-MM-DD,serviceDates:仅自选不连续服务日数组,pax:总人数,title:标题,days:[{number:日序号,depart:出发城市,via:途经城市数组,end:结束城市,overnight:住宿城市,visits:[{name,description,show,fee}],transport:[{name,from:城市,to:城市,mode:hsr|private_vehicle|flight|other,fee,pickup:接机布尔,dropoff:送机布尔}],meals:[{slot:breakfast|lunch|dinner,name,fee}],hotels:[{name,tier:A|B|C|D,room,breakfast:布尔}],services:[{name,show,fee}],guide:导游语言,internal:仅内部备注}],unresolved:无法确定的歧义、无法保存的限制原文和日序号的字符串数组}。fee 只能 INCLUDED,EXCLUDED,OPTIONAL,SELF_PAY,RECOMMENDED,UNKNOWN。未说明费用用 UNKNOWN，未明确展示 show 为 false。不得把自订酒店写为我方酒店。保留备选、自理、不含及冲突。成本投诉和内部信息只能写 internal。按补充只输出变动字段，变动日返回完整当日，已解决事项从 unresolved 移除，不明内容不擅自推断。`;
+export const prompt = `只提取计调勾选的消息或本轮补充，不规划或补选。助手回复可作为行程草稿，不能把建议、提问或假设当作客户承诺，不从助手回复提取客户身份。计调明确更正优先。未提供的字段省略，不返回 null。不推断客户姓名、联系方式、国籍。
+返回 JSON 对象 {country:国家原名,requirements:可对客的明确需求说明,plannedDays:总天数,startDate:YYYY-MM-DD,serviceDates:仅自选不连续服务日数组,pax:总人数,title:标题,days:[{number:日序号,depart:出发城市,via:途经城市数组,end:结束城市,overnight:住宿城市,visits:[{name,description,show,fee}],transport:[{name,from:城市,to:城市,mode:hsr|private_vehicle|flight|other,fee,pickup:接机布尔,dropoff:送机布尔}],meals:[{slot:breakfast|lunch|dinner,name,fee}],hotels:[{name,tier:A|B|C|D,room,breakfast:布尔}],services:[{name,show,fee}],guide:导游语言,internal:仅内部备注}],unresolved:仍有歧义、无法保存的限制原文和日序号的字符串数组}。
+中文和数字日序都按天展开，区间含首尾，连续两段共用的边界日只写一次，当天从前一城市到后一城市。连续服务时当天从前一天结束城市出发。只说在某城玩也要写入 days，不编造酒店、景点或交通方式。明确送机在末日目的城市记录 dropoff=true，方式未定用 other。未知费用用 UNKNOWN，未明确展示 show 为 false。fee 只能 INCLUDED,EXCLUDED,OPTIONAL,SELF_PAY,RECOMMENDED,UNKNOWN。不得把自订酒店写为我方酒店。保留备选、自理、不含及冲突。成本投诉和内部信息只能写 internal。
+有 draft 时 text 是计调本次补充，只输出变动字段，变动日返回完整当日，保留未改内容。unresolved 只列尚未解决的歧义，已全部解决时返回 []。缺少必填字段由系统另行校验。不要以猜测填补空白。`;
 export function merge(a: Fields, b: Fields) {
   const days = new Map((a.days ?? []).map((d) => [d.number, d]));
   const seen = new Set<number>(),
@@ -120,6 +123,7 @@ export async function preview(
   site: WebsiteService,
   u: User,
   f: Fields,
+  config: WebsiteConfig,
   {
     existing,
     ownerId,
@@ -128,7 +132,6 @@ export async function preview(
 ) {
   const issues = [...(f.unresolved ?? [])],
     changes: string[] = [];
-  const config = await site.config(m, 'website');
   const visible = [
     f.title,
     f.requirements,
@@ -211,6 +214,7 @@ export async function preview(
     });
     if (!issues.length) issues.push(...problems(inquiry));
   }
+  let previousEndCityId: string | undefined;
   const days = (f.days ?? []).map((d, i) => {
     const at = 'D' + d.number + ' ';
     const find = <
@@ -247,14 +251,17 @@ export async function preview(
       overnightCityId = d.overnight ? city(d.overnight) : null;
     const route = [departCityId, ...viaCityIds, endCityId, overnightCityId];
     if (
-      i &&
-      f.days?.[i - 1].end !== d.depart &&
+      previousEndCityId &&
+      departCityId &&
+      f.days?.[i - 1].number === d.number - 1 &&
+      previousEndCityId !== departCityId &&
       (!inquiry.serviceDates ||
-        Date.parse(inquiry.serviceDates[i]) -
-          Date.parse(inquiry.serviceDates[i - 1]) ===
+        Date.parse(inquiry.serviceDates[d.number - 1]) -
+          Date.parse(inquiry.serviceDates[d.number - 2]) ===
           86400000)
     )
       issues.push(at + '与前一天结束城市不衔接');
+    previousEndCityId = endCityId;
     const items = d.visits.map((v) => {
       const a = v.manual
         ? undefined
@@ -358,11 +365,19 @@ export async function preview(
       guideLanguage: d.guide,
     };
   });
-  for (let n = 1; n <= inquiry.plannedDays; n++)
-    if (!days.some((d) => d.dayNumber === n))
-      issues.push('请补充 D' + n + ' 安排');
-  if (days.some((d) => d.dayNumber > inquiry.plannedDays) || !days.length)
-    issues.push('请核对逐日安排与服务天数');
+  const covered = new Set(days.map((d) => d.dayNumber));
+  for (let n = 1; n <= inquiry.plannedDays; n++) {
+    if (covered.has(n)) continue;
+    const first = n;
+    while (n < inquiry.plannedDays && !covered.has(n + 1)) n++;
+    issues.push('请补充 D' + first + (n > first ? '–D' + n : '') + ' 安排');
+  }
+  if (
+    inquiry.plannedDays &&
+    days.some((d) => d.dayNumber > inquiry.plannedDays)
+  )
+    issues.push('请核对超出服务天数的逐日安排');
+  if (!days.length && !inquiry.plannedDays) issues.push('请补充逐日安排');
   const plan = plainToInstance(WebsiteCreateItineraryDto, {
     inquiryVersion: existing?.version ?? 1,
     title: f.title ?? '',
