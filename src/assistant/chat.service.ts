@@ -85,6 +85,23 @@ export function compress(rows: Turn[]) {
   }
   return head;
 }
+function searchSnippet(message: string | null, keyword: string) {
+  if (!message) return null;
+  // Mask the whole message before clipping, including contacts across the cut.
+  const safe = mask(message);
+  const index = safe.toLowerCase().indexOf(keyword.toLowerCase());
+  if (index < 0) return null;
+  const before = Array.from(safe.slice(0, index));
+  const after = Array.from(safe.slice(index + keyword.length));
+  return (
+    (before.length > 8 ? '…' : '') +
+    before.slice(-8).join('') +
+    safe.slice(index, index + keyword.length) +
+    after.slice(0, 64).join('') +
+    (after.length > 64 ? '…' : '')
+  );
+}
+
 function describe(s: Session) {
   return {
     id: s.id,
@@ -153,16 +170,60 @@ export class Chat {
       }),
       input,
     );
-    const result = await queryPage<Session>(
+    const keyword = mask(q.keyword.trim());
+    const params: unknown[] = [...owner(u), q.archived];
+    const scope = `${ownership} AND ($4::boolean IS NULL OR s.archived=$4)`;
+    let select = `SELECT s.* FROM website_ai_sessions s WHERE ${scope}`;
+    if (keyword) {
+      params.push(keyword);
+      // Check only matching replies with dependencies, in one batch before pagination.
+      const standalone = "t.sources='[]' AND cardinality(t.refs)=0";
+      const answer =
+        "t.state='done' AND position(lower($5) in lower(t.answer))>0";
+      const candidates = await this.db.query<
+        Pick<Turn, 'id' | 'refs' | 'sources'>[]
+      >(
+        `SELECT t.id,t.refs,t.sources FROM website_ai_sessions s
+         JOIN website_ai_turns t ON t.session_id=s.id
+         WHERE ${scope} AND NOT (${standalone}) AND ${answer}`,
+        params,
+      );
+      const allowed: string[] = [];
+      if (candidates.length) {
+        const { readable } = await this.visibleReplies(
+          this.db.manager,
+          u,
+          candidates,
+        );
+        for (const turn of candidates)
+          if (readable(turn)) allowed.push(turn.id);
+      }
+      params.push(allowed);
+      const question = 'position(lower($5) in lower(t.question))>0';
+      select = `SELECT s.*,hit.message FROM website_ai_sessions s
+        LEFT JOIN LATERAL (
+          SELECT CASE WHEN ${question} THEN t.question ELSE t.answer END AS message
+          FROM website_ai_turns t WHERE t.session_id=s.id
+            AND (${question} OR (${answer} AND ((${standalone}) OR t.id=ANY($6::uuid[]))))
+          ORDER BY t.seq LIMIT 1
+        ) hit ON true
+        WHERE ${scope} AND (position(lower($5) in lower(s.title))>0 OR hit.message IS NOT NULL)`;
+    }
+    const result = await queryPage<Session & { message: string | null }>(
       this.db,
       q,
-      `SELECT * FROM website_ai_sessions s WHERE ${ownership} AND ($4::boolean IS NULL OR archived=$4) AND (position(lower($5) in lower(title))>0 OR EXISTS(SELECT 1 FROM website_ai_turns t WHERE t.session_id=s.id AND (position(lower($5) in lower(t.question))>0 OR (t.sources='[]' AND cardinality(t.refs)=0 AND position(lower($5) in lower(t.answer))>0))))`,
-      [...owner(u), q.archived, mask(q.keyword)],
+      select,
+      params,
       'updated_at DESC,id',
     );
     return {
       ...result,
-      list: result.list.map(describe),
+      list: result.list.map((session) => ({
+        ...describe(session),
+        ...(keyword && {
+          searchSnippet: searchSnippet(session.message, keyword),
+        }),
+      })),
       enabled: (await this.models.current()).assistant,
     };
   }
@@ -183,7 +244,7 @@ export class Chat {
   private async visibleReplies(
     m: EntityManager,
     u: User,
-    turns: Turn[],
+    turns: Pick<Turn, 'refs' | 'sources'>[],
     continued?: string | null,
   ) {
     const validRefs = await m.query<{ id: string }[]>(
@@ -204,7 +265,8 @@ export class Chat {
     );
     return {
       continuedValid: !continued || valid(continued),
-      readable: (t: Turn) => t.refs.every(valid) && t.sources.every(current),
+      readable: (t: Pick<Turn, 'refs' | 'sources'>) =>
+        t.refs.every(valid) && t.sources.every(current),
     };
   }
   async formTurns(

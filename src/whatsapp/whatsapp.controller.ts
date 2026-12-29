@@ -38,6 +38,7 @@ import { UpdateIntegrationRuntimeDto } from '../common/integration-runtime';
 import { WhatsappService } from './whatsapp.service';
 import {
   AssignChatDto,
+  ChatDetailQuery,
   ChatListQuery,
   ChatStateDto,
   ChatVersionDto,
@@ -191,12 +192,14 @@ export class WhatsappController {
     return this.service.linkBusiness(id, input, u);
   }
   @Get('conversations/:id')
+  @Header('Cache-Control', 'private, no-store')
   @Permissions('whatsapp:conversation:list')
   detail(
     @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: ChatDetailQuery,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.detail(id, user);
+    return this.service.detail(id, user, query.keyword);
   }
   @Get('conversations/:id/messages')
   @Permissions('whatsapp:conversation:list')

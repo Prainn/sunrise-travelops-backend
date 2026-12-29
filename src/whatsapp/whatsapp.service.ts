@@ -115,7 +115,8 @@ function unreadCountSql(conversationId: 'c.id' | '$1') {
 }
 
 // Match the latest text on each bubble, including edits of imported messages.
-const searchableMessages = `
+function searchableMessages(conversationId: 'c.id' | '$1') {
+  return `
     WITH edits AS (
       SELECT DISTINCT ON (coalesce(original.id,e.id)) coalesce(original.id,e.id) AS id,
         CASE WHEN jsonb_typeof(e.attachment#>'{edit,message,text,body}')='string'
@@ -128,15 +129,16 @@ const searchableMessages = `
               AND h.kind='history_import' AND h.state='done'
               AND h.payload#>>'{record,UniqueMessageId}'=e.attachment#>>'{edit,original_message_id}'
           ))
-      WHERE e.conversation_id=c.id AND (e.kind='edit' OR e.attachment->>'type'='edit')
+      WHERE e.conversation_id=${conversationId} AND (e.kind='edit' OR e.attachment->>'type'='edit')
       ORDER BY coalesce(original.id,e.id),e.occurred_at DESC,e.seq DESC
     )
-    SELECT m.occurred_at,m.seq AS sort_id,0 AS part,
+    SELECT m.id,m.occurred_at,m.seq AS sort_id,0 AS part,
       CASE WHEN edits.id IS NOT NULL THEN edits.body
            WHEN m.kind NOT IN ('reaction','edit') AND m.attachment->>'type' IS DISTINCT FROM 'edit'
            THEN ${messageTextSql('m')} END AS body
     FROM whatsapp_messages m LEFT JOIN edits ON edits.id=m.id
-    WHERE m.conversation_id=c.id`;
+    WHERE m.conversation_id=${conversationId}`;
+}
 
 @Injectable()
 export class WhatsappService {
@@ -338,18 +340,26 @@ export class WhatsappService {
       chatFail('CONFLICT', '当前会话不能回复', 409);
   }
 
-  async detail(id: string, user: AuthenticatedUser) {
+  async detail(id: string, user: AuthenticatedUser, keyword?: string) {
     const c = await this.conversation(id, user);
-    const [related, [{ unreadCount }], { outboundEnabled }] = await Promise.all(
-      [
+    const term = keyword?.trim();
+    const [related, [{ unreadCount }], { outboundEnabled }, searchMatches] =
+      await Promise.all([
         this.related(this.db.manager, c),
         this.db.query<{ unreadCount: number }[]>(
           `SELECT ${unreadCountSql('$1')} AS "unreadCount"`,
           [c.id],
         ),
         this.runtime.state(),
-      ],
-    );
+        term
+          ? this.db.query<{ id: string; seq: string }[]>(
+              `SELECT id,sort_id::text AS seq FROM (${searchableMessages('$1')}) hits
+               WHERE strpos(lower(body),lower($2))>0
+               ORDER BY occurred_at DESC,sort_id DESC`,
+              [c.id, term],
+            )
+          : undefined,
+      ]);
     const ownOrManager = chatManager(user) || c.ownerId === user.id;
     const formed = related.tours.some((t) => t.conversationId === c.id);
     const assignmentBlockedReason = chatAssignmentBlockedReason(
@@ -365,6 +375,7 @@ export class WhatsappService {
     return {
       ...c,
       ...related,
+      searchMatches,
       ledger: user.permissions.includes('ledger:direct:list')
         ? related.ledger
         : null,
@@ -459,7 +470,7 @@ export class WhatsappService {
           'p.bsuid',
           'u.nickname',
         ],
-        searchableMessages,
+        searchableMessages('c.id'),
       );
       where.push(search.filter);
       // A manual contact name hides the username in the normal list title.

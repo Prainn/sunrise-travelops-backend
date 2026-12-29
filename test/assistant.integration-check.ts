@@ -221,6 +221,36 @@ async function checkHistory(a: Actor) {
   } finally {
     logger.logQuery = log;
   }
+  const search = async (keyword: string) => {
+    const { list } = await h.call<{
+      list: { id: string; searchSnippet?: string | null }[];
+    }>(
+      a,
+      'GET',
+      base + '/sessions?archived=false&keyword=' + encodeURIComponent(keyword),
+    );
+    return list.find((row) => row.id === sid);
+  };
+  assert.equal((await search('EXAMPLE'))?.searchSnippet, 'example');
+  assert.equal((await search('synthetic'))?.searchSnippet, null);
+  assert(!('searchSnippet' in (await search(''))!));
+  await h.db.query(
+    "UPDATE website_ai_turns SET question='First a+b? 13800138000',answer='Later A+B?' WHERE session_id=$1 AND seq=2",
+    [sid],
+  );
+  assert.equal(
+    (await search('a+b?'))?.searchSnippet,
+    'First a+b? [联系方式已隐藏]',
+  );
+  await h.db.query(
+    "UPDATE website_kb_entries SET state='disabled', published=NULL WHERE id=$1",
+    [kid],
+  );
+  assert.equal(await search('example'), undefined);
+  assert.equal(
+    (await search('a+b?'))?.searchSnippet,
+    'First a+b? [联系方式已隐藏]',
+  );
 }
 
 async function checkUsage(manager: Actor, a: Actor, b: Actor) {
@@ -1305,11 +1335,16 @@ async function main() {
     };
     const answer = await h.call<Session>(a, 'POST', session + '/turns', q, 201);
     assert.match(answer.turns[0].answer, /测试完成/);
-    await h.call(
-      a,
-      'GET',
-      base + '/sessions?keyword=' + encodeURIComponent('避峰'),
+    const query = base + '/sessions?keyword=' + encodeURIComponent('避峰');
+    const matches = await h.call<{
+      list: { id: string; searchSnippet: string }[];
+    }>(a, 'GET', query);
+    assert.match(
+      matches.list.find((row) => row.id === s.id)!.searchSnippet,
+      /避峰/,
     );
+    assert.doesNotMatch(JSON.stringify(matches), /13800138000|测试客人/);
+    assert.equal((await h.call<{ total: number }>(b, 'GET', query)).total, 0);
     const live = await h.call<{ list: { id: string; content: Checked }[] }>(
       a,
       'GET',

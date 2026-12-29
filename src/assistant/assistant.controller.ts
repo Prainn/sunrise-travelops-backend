@@ -338,7 +338,13 @@ export class AssistantController {
   @Get('sessions')
   @Permissions('website:knowledge:use')
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '查询本人会话' })
+  @ApiOperation({
+    summary: '查询本人会话',
+    description:
+      '按标题和可见消息搜索。搜索时列表项的 searchSnippet 为首条匹配消息的脱敏片段，无片段时为 null。',
+  })
+  @ApiQuery({ name: 'keyword', required: false, type: String })
+  @ApiQuery({ name: 'archived', required: false, enum: ['true', 'false'] })
   sessions(@CurrentUser() u: User, @Query() q: unknown) {
     return this.chat.list(u, q);
   }
