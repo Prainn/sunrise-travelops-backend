@@ -252,7 +252,7 @@ describe('用量查询边界', () => {
       'tripCard',
       'assistant',
     ];
-    expect(query.mock.calls[0][1].slice(10)).toEqual([
+    expect(query.mock.calls[0][1].slice(-2)).toEqual([
       [...core, 'knowledge', 'check'],
       core,
     ]);

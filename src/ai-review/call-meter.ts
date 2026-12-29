@@ -1,3 +1,4 @@
+import type { BillingKey } from './billing-key';
 import { Logger } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -22,6 +23,7 @@ export async function measured<T extends { usage: unknown }>(
   model: string,
   context: Call | undefined,
   run: () => Promise<T>,
+  key?: BillingKey,
 ) {
   if (!db || !context) return run();
   const id = randomUUID(),
@@ -44,8 +46,15 @@ export async function measured<T extends { usage: unknown }>(
     const elapsed = Date.now() - start.getTime();
     const save = () =>
       db.query(
-        `INSERT INTO website_ai_calls(id,started_at,elapsed_ms,user_id,session_id,turn_id,feature,step,model,outcome,retry,usage,context_tokens)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT(id) DO NOTHING`,
+        `WITH known AS (
+    SELECT id FROM website_ai_keys WHERE provider=$14 AND fingerprint=$15
+  ), registered AS (
+    INSERT INTO website_ai_keys(provider,fingerprint,suffix)
+    SELECT $14,$15,$16 WHERE $14::text IS NOT NULL AND NOT EXISTS(SELECT 1 FROM known)
+    ON CONFLICT(provider,fingerprint) DO UPDATE SET suffix=excluded.suffix RETURNING id
+  )
+  INSERT INTO website_ai_calls(id,started_at,elapsed_ms,user_id,session_id,turn_id,feature,step,model,outcome,retry,usage,context_tokens,key_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,(SELECT id FROM known UNION ALL SELECT id FROM registered)) ON CONFLICT(id) DO NOTHING`,
         [
           id,
           start,
@@ -60,6 +69,9 @@ export async function measured<T extends { usage: unknown }>(
           context.retry ?? 0,
           usage,
           context.contextTokens,
+          key?.provider,
+          key?.fingerprint,
+          key?.suffix,
         ],
       );
     // A write may have committed before the connection failed. Never retry the provider.
