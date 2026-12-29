@@ -219,6 +219,7 @@ async function main() {
       };
     }
     assert.equal(kind, 'language');
+    const isEmail = prompt.includes('closing') && prompt.includes('signature');
     if (input.startsWith('房费为1035元'))
       return {
         usage,
@@ -226,9 +227,7 @@ async function main() {
         content: JSON.stringify({
           sourceLanguage: 'zh',
           result: 'The room costs RMB 1035.',
-          ...(prompt.includes('英文商务邮件')
-            ? { closing: 'Best', signature: '' }
-            : {}),
+          ...(isEmail ? { closing: 'Best', signature: '' } : {}),
         }),
       };
     if (input === 'bad generation')
@@ -251,12 +250,10 @@ async function main() {
               : input === untranslated
                 ? 'Stay 2晚 for 1035元. Walk 3英里 or 4公里 in 5小时 and 6分钟.'
                 : 'As a photographer, you pay RMB 600–RMB 1,400.',
-          ...(prompt.includes('英文商务邮件')
-            ? { closing: 'Best', signature: '' }
-            : {}),
+          ...(isEmail ? { closing: 'Best', signature: '' } : {}),
         }),
       };
-    if (prompt.includes('英文商务邮件')) {
+    if (isEmail) {
       assert(!prompt.includes('Taylor'));
       return {
         usage,
