@@ -1,3 +1,4 @@
+import { activateKey, billingKey, providers } from './billing-key';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -49,6 +50,28 @@ export class ReviewSettings {
     private readonly config: ConfigService,
     private readonly provider: DeepSeek,
   ) {}
+  billingKey(provider: (typeof providers)[number], key: string) {
+    return billingKey(this.config, provider, key);
+  }
+
+  async onApplicationBootstrap() {
+    for (const provider of providers) {
+      const table =
+        provider === 'deepseek'
+          ? 'website_ai_settings'
+          : 'website_assistant_settings';
+      await this.db.transaction(async (m) => {
+        const [row] = await m.query<Pick<Settings, 'encrypted_key'>[]>(
+          `SELECT encrypted_key FROM ${table} WHERE id=1 AND encrypted_key IS NOT NULL
+           AND NOT EXISTS(SELECT 1 FROM website_ai_keys WHERE provider=$1 AND active) FOR UPDATE`,
+          [provider],
+        );
+        if (row)
+          await activateKey(m, this.billingKey(provider, this.key(row)), true);
+      });
+    }
+  }
+
   private master() {
     return Buffer.from(
       hkdfSync(
@@ -169,6 +192,8 @@ export class ReviewSettings {
           input.messageTranslationEnabled,
         ],
       );
+      if (input.apiKey)
+        await activateKey(m, this.billingKey('deepseek', input.apiKey));
       return this.view(user, m);
     });
   }

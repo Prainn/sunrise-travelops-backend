@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { type Actor, IsolationHarness } from './business-isolation.harness';
 import { ReviewSettings } from '../src/ai-review/review-settings.service';
 import { WebsiteService } from '../src/website/website.service';
-import { callContext } from '../src/ai-review/call-meter';
+import { callContext, measured } from '../src/ai-review/call-meter';
 import { Models } from '../src/assistant/models.service';
 import { Chat } from '../src/assistant/chat.service';
 import type { AuthenticatedUser } from '../src/auth/auth.types';
@@ -468,6 +468,132 @@ async function checkUsage(manager: Actor, a: Actor, b: Actor) {
   assert.equal(
     (await get('sessions', '&sessionId=' + paid)).list[0].ownerName,
     user.username,
+  );
+}
+
+async function checkBilling(
+  admin: Actor,
+  manager: Actor,
+  settings: ReviewSettings,
+) {
+  const root = '/website/ai-reviews/settings';
+  const path = base + '/usage?view=features';
+  type Option = {
+    provider: string;
+    id: string;
+    current: boolean;
+    suffix: string;
+    activatedAt: string | null;
+  };
+  async function report(filter = '') {
+    const result = await h.call<{
+      billingKeys: Option[];
+      summary: UsageMetrics;
+    }>(manager, 'GET', path + filter);
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /fingerprint|synthetic|local-simulation|private-/,
+    );
+    return result;
+  }
+  async function rotate(apiKey: string) {
+    const { version, model, prompt } = await settings.current();
+    await h.call(admin, 'PUT', root, {
+      version,
+      model,
+      prompt,
+      apiKey,
+      enabled: true,
+      translationEnabled: false,
+      polishEnabled: false,
+      suggestionEnabled: false,
+      messageTranslationEnabled: false,
+    });
+  }
+  const keyA = 'private-first-abcd',
+    keyB = 'private-second-abcd';
+  const bill = (key: string) =>
+    measured(
+      h.db,
+      'deepseek-flash',
+      { feature: 'check' },
+      () =>
+        Promise.resolve({
+          usage: { total: 7, input: 5, output: 2, estimatedCost: 0.01 },
+        }),
+      settings.billingKey('deepseek', key),
+    );
+  await settings.onApplicationBootstrap();
+  await settings.onApplicationBootstrap();
+  assert.equal((await report()).billingKeys.filter((k) => k.current).length, 2);
+  await rotate(keyA);
+  const first = (await report()).billingKeys.find(
+    (k) => k.provider === 'deepseek' && k.current,
+  )!;
+  await bill(keyB);
+  assert.equal((await report('&keyId=' + first.id)).summary.tokens, 0);
+  await rotate(keyA);
+  assert.equal(
+    (await report()).billingKeys.find((k) => k.id === first.id)?.activatedAt,
+    first.activatedAt,
+  );
+  await rotate(keyB);
+  await bill(keyA);
+  const current = await report('&provider=deepseek&keyId=current');
+  const second = current.billingKeys.find(
+    (k) => k.provider === 'deepseek' && k.current,
+  )!;
+  assert.notEqual(first.id, second.id);
+  assert.equal(first.suffix, second.suffix);
+  assert.equal(current.summary.tokens, 7);
+  assert.equal((await report('&keyId=' + first.id)).summary.tokens, 7);
+  assert.equal(
+    (await report('&provider=bailian&keyId=' + first.id)).summary.tokens,
+    0,
+  );
+  assert.equal(
+    (await report('&keyId=history')).summary.tokens! +
+      (await report('&keyId=current')).summary.tokens!,
+    (await report()).summary.tokens,
+  );
+  assert.equal(
+    (await report('&to=2020-01-01&keyId=unassigned&provider=deepseek')).summary
+      .tokens,
+    215,
+  );
+  // Old calls on opposite sides of the confirmed change remain with the original key.
+  await h.db.query(
+    "UPDATE website_ai_keys SET inferred_from='2026-12-29 14:16:03.970+08',registered_at='2026-12-29 16:00+08' WHERE id=$1",
+    [second.id],
+  );
+  await h.db.query(`
+    INSERT INTO website_ai_calls(id,started_at,elapsed_ms,feature,step,model,outcome,retry,usage)
+    SELECT gen_random_uuid(),stamp::timestamptz,100,'check','generate','deepseek-flash','success',0,'{"total":11,"input":8,"output":3,"estimatedCost":0.01}'
+    FROM (VALUES ('2026-12-29 14:16:03.969+08'),('2026-12-29 14:16:03.970+08')) t(stamp)`);
+  assert.equal((await report('&keyId=' + second.id)).summary.tokens, 18);
+  await rotate(keyA);
+  assert.equal(
+    (await report('&provider=deepseek&keyId=current')).summary.tokens,
+    7,
+  );
+  assert.equal((await report('&keyId=' + second.id)).summary.tokens, 18);
+  const vectors = await report('&provider=bailian&keyId=current');
+  assert(vectors.summary.calls > 0);
+  await h.call(
+    manager,
+    'GET',
+    path + '&provider=other',
+    undefined,
+    400,
+    'VALIDATION_ERROR',
+  );
+  await h.call(
+    manager,
+    'GET',
+    path + '&keyId=abcd',
+    undefined,
+    400,
+    'VALIDATION_ERROR',
   );
 }
 
@@ -1457,6 +1583,7 @@ async function main() {
         assert.equal(inquiry.businessUnit, 'website');
       }
     }
+    await checkBilling(admin, manager, settings);
     console.log(
       'Assistant upgrade and isolation passed',
       h.requests,

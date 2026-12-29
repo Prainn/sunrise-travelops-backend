@@ -1,3 +1,4 @@
+import { activateKey } from '../ai-review/billing-key';
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { z } from 'zod';
@@ -151,6 +152,7 @@ export class Models {
         ],
       );
       if (!n) fail('设置已改变');
+      if (key) await activateKey(m, this.settings.billingKey('bailian', key));
     });
     return this.view(u);
   }
@@ -232,63 +234,69 @@ export class Models {
   private async embedMany(s: Settings, values: string[], c: Call) {
     const key = this.settings.key(s);
     if (!key || !s.workspace) throw new ReviewFailure('未配置百炼');
-    const r = await measured(this.db, s.model, c, async () => {
-      const res = await fetch(
-        'https://' +
-          s.workspace +
-          '.' +
-          s.region +
-          '.maas.aliyuncs.com/compatible-mode/v1/embeddings',
-        {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(15000),
-          headers: {
-            Authorization: 'Bearer ' + key,
-            'Content-Type': 'application/json',
+    const r = await measured(
+      this.db,
+      s.model,
+      c,
+      async () => {
+        const res = await fetch(
+          'https://' +
+            s.workspace +
+            '.' +
+            s.region +
+            '.maas.aliyuncs.com/compatible-mode/v1/embeddings',
+          {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(15000),
+            headers: {
+              Authorization: 'Bearer ' + key,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: s.model,
+              input: values.map((value) => mask(value)),
+              dimensions: s.dimensions,
+              encoding_format: 'float',
+            }),
           },
-          body: JSON.stringify({
-            model: s.model,
-            input: values.map((value) => mask(value)),
-            dimensions: s.dimensions,
-            encoding_format: 'float',
-          }),
-        },
-      );
-      if (!res.ok) throw new ReviewFailure('百炼请求失败 HTTP ' + res.status);
-      const data = z
-        .object({
-          data: z
-            .array(
-              z.object({
-                index: z.int().nonnegative(),
-                embedding: z.array(z.number()).length(s.dimensions),
-              }),
-            )
-            .length(values.length),
-          usage: z.object({ total_tokens: z.int().nonnegative() }).optional(),
-        })
-        .parse(await res.json());
-      const ordered = data.data.sort((a, b) => a.index - b.index);
-      if (ordered.some((item, i) => item.index !== i))
-        throw new ReviewFailure('向量序号异常');
-      const count = data.usage?.total_tokens;
-      return {
-        vectors: ordered.map((item) => item.embedding),
-        usage:
-          count === undefined
-            ? null
-            : {
-                input: count,
-                output: 0,
-                total: count,
-                estimatedCost:
-                  s.model === 'qwen3.7-text-embedding'
-                    ? (count * 0.000525) / 1000
-                    : null,
-              },
-      };
-    });
+        );
+        if (!res.ok) throw new ReviewFailure('百炼请求失败 HTTP ' + res.status);
+        const data = z
+          .object({
+            data: z
+              .array(
+                z.object({
+                  index: z.int().nonnegative(),
+                  embedding: z.array(z.number()).length(s.dimensions),
+                }),
+              )
+              .length(values.length),
+            usage: z.object({ total_tokens: z.int().nonnegative() }).optional(),
+          })
+          .parse(await res.json());
+        const ordered = data.data.sort((a, b) => a.index - b.index);
+        if (ordered.some((item, i) => item.index !== i))
+          throw new ReviewFailure('向量序号异常');
+        const count = data.usage?.total_tokens;
+        return {
+          vectors: ordered.map((item) => item.embedding),
+          usage:
+            count === undefined
+              ? null
+              : {
+                  input: count,
+                  output: 0,
+                  total: count,
+                  estimatedCost:
+                    s.model === 'qwen3.7-text-embedding'
+                      ? (count * 0.000525) / 1000
+                      : null,
+                },
+        };
+      },
+      this.settings.billingKey('bailian', key),
+    );
     return r.vectors;
   }
   *indexBatches(s: Settings, rows: IndexItem[]) {
