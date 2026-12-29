@@ -1,3 +1,5 @@
+import { ConfigService } from '@nestjs/config';
+import { billingKey } from './billing-key';
 import { Optional } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { callContext, measured } from './call-meter';
@@ -93,7 +95,10 @@ export function languageUsage(generation: Usage, review: Usage) {
 export class ReviewFailure extends Error {}
 @Injectable()
 export class DeepSeek {
-  constructor(@Optional() private db?: DataSource) {}
+  constructor(
+    @Optional() private db?: DataSource,
+    @Optional() private config?: ConfigService,
+  ) {}
   complete(...args: Parameters<DeepSeek['request']>) {
     const c = callContext.getStore();
     return measured(
@@ -107,6 +112,7 @@ export class DeepSeek {
           }
         : undefined,
       () => this.request(...args),
+      this.config ? billingKey(this.config, 'deepseek', args[0]) : undefined,
     );
   }
   private async request(

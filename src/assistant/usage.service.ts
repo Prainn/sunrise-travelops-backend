@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { z } from 'zod';
 import { reviewsSql } from '../ai-review/review-usage-summary';
+import { providers } from '../ai-review/billing-key';
 import { ReviewSettings } from '../ai-review/review-settings.service';
 import { paging, read, uuid, type User } from './shared';
 
@@ -42,43 +43,69 @@ const query = z
       .optional(),
     sessionId: uuid.optional(),
     turnId: uuid.optional(),
+    provider: z.enum(providers).optional(),
+    keyId: z
+      .union([
+        z.enum(['current', 'history', 'unassigned']),
+        uuid.transform((id) => id.toLowerCase()),
+      ])
+      .optional(),
     model: z.string().max(80).optional(),
     outcome: z.string().max(30).optional(),
     sort: z
       .enum(['cost', 'turnCost', 'input', 'retryCost', 'time'])
       .default('cost'),
   })
+  .refine((q) => q.view === 'features' || (!q.provider && !q.keyId), {
+    message: '仅费用总览可按服务商或密钥筛选',
+  })
   .refine((q) => !q.feature || !q.features, {
     path: ['features'],
     message: 'feature 和 features 只能传一个',
   })
   .refine((q) => !q.from || !q.to || q.from <= q.to);
+// On the confirmed DeepSeek switch date production had no earlier daily-only
+// usage. Use that day's per-call data instead of charging a whole day to one key.
 const base =
   reviewsSql +
   `,
- cfg AS (SELECT installed_at,cutover FROM website_assistant_settings WHERE id=1),
+ cfg AS (SELECT installed_at,cutover,
+    least(cutover,(SELECT date_trunc('day',inferred_from,'Asia/Shanghai') FROM website_ai_keys WHERE inferred_from IS NOT NULL)) AS detail_since
+    FROM website_assistant_settings WHERE id=1),
  raw AS NOT MATERIALIZED (
  SELECT id,started_at,user_id,session_id,turn_id,feature,step,model,outcome,retry,elapsed_ms,context_tokens,
  (usage->>'input')::numeric input,(usage->>'output')::numeric output,(usage->>'total')::numeric tokens,(usage->>'cacheHit')::numeric hits,(usage->>'estimatedCost')::numeric cost,
- (usage->'unitRatesPerMillion'->>2)::numeric output_rate
+ (usage->'unitRatesPerMillion'->>2)::numeric output_rate,key_id
  FROM website_ai_calls,cfg WHERE CASE
-   WHEN feature IN ('tripCard','suggestion','translation') THEN started_at>=cutover
+   WHEN feature IN ('tripCard','suggestion','translation') THEN started_at>=detail_since
    WHEN feature IN ('review','language') THEN started_at>=installed_at
    ELSE true END
- UNION ALL SELECT id,created_at,actor_id,NULL,NULL,'review','legacy',model,status,0,NULL,NULL,input_tokens,output_tokens,tokens,hits,cost,output_rate FROM valued,cfg WHERE created_at<installed_at
+ UNION ALL SELECT id,created_at,actor_id,NULL,NULL,'review','legacy',model,status,0,NULL,NULL,input_tokens,output_tokens,tokens,hits,cost,output_rate,NULL FROM valued,cfg WHERE created_at<installed_at
  UNION ALL SELECT id,created_at,actor_id,NULL,NULL,'language','legacy',model,status,0,NULL,NULL,(usage->>'input')::numeric,(usage->>'output')::numeric,(usage->>'total')::numeric,
- (usage->>'cacheHit')::numeric,(usage->>'estimatedCost')::numeric,(usage->'unitRatesPerMillion'->>2)::numeric FROM website_language_tasks,cfg WHERE created_at<installed_at
- UNION ALL SELECT NULL,day::timestamp AT TIME ZONE 'Asia/Shanghai',NULL,NULL,NULL,feature,'daily','unknown','unknown',0,NULL,NULL,input_tokens,output_tokens,total_tokens,NULL,cost,NULL FROM whatsapp_ai_usage_daily,cfg WHERE day::timestamp AT TIME ZONE 'Asia/Shanghai'<cutover
- UNION ALL SELECT NULL,day::timestamp AT TIME ZONE 'Asia/Shanghai',NULL,NULL,NULL,'tripCard','daily','unknown','unknown',0,NULL,NULL,input_tokens,output_tokens,total_tokens,NULL,cost,NULL FROM trip_card_ai_usage_daily,cfg WHERE day::timestamp AT TIME ZONE 'Asia/Shanghai'<cutover
+ (usage->>'cacheHit')::numeric,(usage->>'estimatedCost')::numeric,(usage->'unitRatesPerMillion'->>2)::numeric,NULL FROM website_language_tasks,cfg WHERE created_at<installed_at
+ UNION ALL SELECT NULL,day::timestamp AT TIME ZONE 'Asia/Shanghai',NULL,NULL,NULL,feature,'daily','unknown','unknown',0,NULL,NULL,input_tokens,output_tokens,total_tokens,NULL,cost,NULL,NULL FROM whatsapp_ai_usage_daily,cfg WHERE day::timestamp AT TIME ZONE 'Asia/Shanghai'<detail_since
+ UNION ALL SELECT NULL,day::timestamp AT TIME ZONE 'Asia/Shanghai',NULL,NULL,NULL,'tripCard','daily','unknown','unknown',0,NULL,NULL,input_tokens,output_tokens,total_tokens,NULL,cost,NULL,NULL FROM trip_card_ai_usage_daily,cfg WHERE day::timestamp AT TIME ZONE 'Asia/Shanghai'<detail_since
+ ), attributed AS NOT MATERIALIZED (
+ SELECT raw.*,coalesce(raw.key_id,
+   CASE WHEN model LIKE 'deepseek%' THEN (SELECT id FROM website_ai_keys k
+     WHERE raw.started_at>=k.inferred_from AND raw.started_at<k.registered_at) END) AS billed_key
+ FROM raw
  ), priced AS NOT MATERIALIZED (
- SELECT raw.*,
+ SELECT attributed.*,
    CASE WHEN hits BETWEEN 0 AND input THEN input-hits END AS misses,
    CASE WHEN output=0 AND cost IS NOT NULL THEN 0
         WHEN output*output_rate/1000000 BETWEEN 0 AND cost THEN output*output_rate/1000000
    END AS output_cost
- FROM raw
+ FROM attributed
  ), filtered AS (SELECT *, cost-output_cost AS input_cost, (started_at AT TIME ZONE 'Asia/Shanghai')::date AS day FROM priced
- WHERE ($1::date IS NULL OR started_at>=$1::date::timestamp AT TIME ZONE 'Asia/Shanghai') AND ($2::date IS NULL OR started_at<($2::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai')
+ WHERE ($9::text IS NULL OR $9=coalesce((SELECT provider FROM website_ai_keys WHERE id=billed_key),
+   CASE WHEN model IN ('qwen3.7-text-embedding','text-embedding-v4') THEN 'bailian' ELSE 'deepseek' END))
+ AND ($10::text IS NULL OR CASE $10
+   WHEN 'current' THEN billed_key IN (SELECT id FROM website_ai_keys WHERE active)
+   WHEN 'history' THEN billed_key IS NULL OR billed_key IN (SELECT id FROM website_ai_keys WHERE NOT active)
+   WHEN 'unassigned' THEN billed_key IS NULL
+   ELSE billed_key::text=$10 END)
+ AND ($1::date IS NULL OR started_at>=$1::date::timestamp AT TIME ZONE 'Asia/Shanghai') AND ($2::date IS NULL OR started_at<($2::date+1)::timestamp AT TIME ZONE 'Asia/Shanghai')
  AND ($3::uuid IS NULL OR user_id=$3) AND ($4::text[] IS NULL OR feature=ANY($4)) AND ($5::uuid IS NULL OR session_id=$5)
  AND ($6::text IS NULL OR model=$6) AND ($7::text IS NULL OR outcome=$7) AND ($8::uuid IS NULL OR turn_id=$8))`;
 const sums = `count(*)::int records,count(id)::int calls,count(DISTINCT day)::int "activeDays",count(DISTINCT session_id)::int "activeSessions",count(DISTINCT turn_id)::int rounds,
@@ -140,6 +167,8 @@ export class Usage {
         q.model,
         q.outcome,
         q.turnId,
+        q.provider,
+        q.keyId,
       ];
     const dimension = {
       features: 'feature',
@@ -166,10 +195,10 @@ export class Usage {
     if (q.view === 'features') {
       pageParams.push(usageFeatures, coreFeatures);
       rows = `SELECT f.feature k, coalesce(a.stats,to_jsonb(empty_stats)) stats, f.ord
-        FROM unnest($11::text[]) WITH ORDINALITY f(feature,ord)
+        FROM unnest($13::text[]) WITH ORDINALITY f(feature,ord)
         LEFT JOIN a ON a.k=f.feature
         CROSS JOIN (SELECT ${sums} FROM filtered WHERE false) empty_stats
-        WHERE a.k IS NOT NULL OR ($4::text[] IS NULL AND f.feature=ANY($12::text[]))`;
+        WHERE a.k IS NOT NULL OR ($4::text[] IS NULL AND f.feature=ANY($14::text[]))`;
     }
     if (q.view === 'calls')
       rows = `SELECT f.id::text k, jsonb_build_object(
@@ -197,11 +226,18 @@ export class Usage {
     const order = q.view === 'features' ? 'ord' : `${metric} DESC NULLS LAST,k`;
     sql += `, rows AS (${rows}),
       summary AS (SELECT ${sums} FROM filtered),
-      page AS (SELECT * FROM rows ORDER BY ${order} LIMIT $9 OFFSET $10)
+      page AS (SELECT * FROM rows ORDER BY ${order} LIMIT $11 OFFSET $12)
       ${q.view === 'sessions' ? sessionPage : ''}
       SELECT (SELECT count(*)::int FROM rows) total,
         (SELECT to_jsonb(summary) FROM summary) summary,
         (SELECT cutover FROM cfg) cutover,
+        ${
+          q.view === 'features'
+            ? `coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'provider',provider,'suffix',suffix,
+          'current',active,'activatedAt',activated_at,'registeredAt',registered_at,'inferredFrom',inferred_from)
+          ORDER BY active DESC,activated_at DESC NULLS LAST,registered_at DESC,id) FROM website_ai_keys),'[]') AS "billingKeys",`
+            : ''
+        }
         coalesce((SELECT jsonb_agg(jsonb_build_object('key',k)||stats ORDER BY ${order}) FROM ${q.view === 'sessions' ? 'details' : 'page'}),'[]') list`;
     const [response] = await this.db.query<Record<string, unknown>[]>(sql, [
       ...params,
