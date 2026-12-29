@@ -1,4 +1,8 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { recordTripCardUsage } from '../ai-review/review-usage-summary';
 import { businessRules, identifierRules } from '../ai-review/language-output';
@@ -163,7 +167,7 @@ function problems(batch: CardField[]) {
 export class CardAI {
   constructor(
     private settings: ReviewSettings,
-    private provider: DeepSeek,
+    @Inject(DeepSeek) private provider: Pick<DeepSeek, 'complete'>,
     private db: DataSource,
   ) {}
   private async ask(instruction: string, input: unknown, review = false) {

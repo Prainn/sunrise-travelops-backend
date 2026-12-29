@@ -33,7 +33,7 @@ interface Business {
   ledgerInputs: Record<string, unknown>[];
 }
 const businesses: Business[] = [];
-let root: Actor, admin: Actor, executive: Actor;
+let root: Actor, admin: Actor;
 let countryId: string, receivingGroupId: string;
 let pickupFlightId: string, dropFlightId: string;
 let groups = 0;
@@ -79,8 +79,8 @@ async function deny(
 }
 
 async function fixtures() {
-  [root, admin, executive] = await Promise.all(
-    ['ROOT', 'ADMIN', 'EXECUTIVE'].map((role) => h.actor('headquarters', role)),
+  [root, admin] = await Promise.all(
+    ['ROOT', 'ADMIN'].map((role) => h.actor('headquarters', role)),
   );
   [{ id: countryId }] = await h.db.query<{ id: string }[]>(
     `INSERT INTO system_business_dictionary_items(type_id,code,name,english_name) SELECT id,'MYS','马来西亚','Malaysia' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id`,
@@ -298,7 +298,7 @@ async function ledgers() {
           );
           assert.equal(peer.capabilities.canEdit, actor !== b.a);
         }
-        for (const who of [root, admin, executive])
+        for (const who of [root, admin])
           await h.page(
             who,
             `/ledgers/direct?businessUnit=${b.unit}`,
@@ -398,7 +398,7 @@ async function ledgers() {
           await deny(b.a, 'PUT', `/ledgers/direct/${peer.id}/operation`, {
             version: peer.version,
           });
-          for (const who of [root, admin, executive]) {
+          for (const who of [root, admin]) {
             await deny(who, 'PUT', `/ledgers/direct/${peer.id}`, {
               ...b.ledgerInputs[1],
               version: peer.version,
@@ -495,7 +495,7 @@ async function inquiries() {
         await h.page(b.a, path, [b.inquiries[0].id]);
         await h.page(b.a, `${path}?ownerId=${b.b.id}`, []);
         await h.page(b.manager, path, ids(b.inquiries), 1);
-        for (const who of [root, admin, executive])
+        for (const who of [root, admin])
           await h.page(
             who,
             `${path}?businessUnit=${b.unit}`,
@@ -644,11 +644,10 @@ async function inquiries() {
             );
           }
           await deny(b.resource, 'GET', path);
-          for (const who of [admin, executive])
-            await deny(who, 'PUT', `${path}/${b.inquiries[0].id}`, {
-              ...b.inquiryInputs[0],
-              version: b.inquiries[0].version,
-            });
+          await deny(admin, 'PUT', `${path}/${b.inquiries[0].id}`, {
+            ...b.inquiryInputs[0],
+            version: b.inquiries[0].version,
+          });
           if (b.unit !== 'shengxu') {
             const foreignUnit = b.unit === 'linxi' ? 'website' : 'linxi';
             for (const endpoint of [
@@ -767,7 +766,7 @@ async function tours() {
         await h.page(b.a, '/tours', [b.tours[0].id]);
         await h.page(b.manager, '/tours', ids(b.tours), 1);
         await h.page(b.a, `/tours?collectCoordinatorId=${b.b.id}`, []);
-        for (const who of [root, admin, executive])
+        for (const who of [root, admin])
           await h.page(who, `/tours?businessUnit=${b.unit}`, ids(b.tours), 1);
         for (const kind of ['collectCoordinator', 'operator']) {
           await h.page(b.a, `/tours/filter-options?kind=${kind}`, [b.a.id]);
@@ -847,15 +846,13 @@ async function tours() {
             `/tours/filter-options?kind=operator&businessUnit=${b.unit}`,
             [],
           );
-          for (const who of [admin, executive]) {
-            await deny(who, 'PUT', `/tours/${b.tours[0].id}`, {
-              ...update,
-              version: b.tours[0].version,
-            });
-            await deny(who, 'POST', `/tours/${b.tours[0].id}/cancel`, {
-              version: b.tours[0].version,
-            });
-          }
+          await deny(admin, 'PUT', `/tours/${b.tours[0].id}`, {
+            ...update,
+            version: b.tours[0].version,
+          });
+          await deny(admin, 'POST', `/tours/${b.tours[0].id}/cancel`, {
+            version: b.tours[0].version,
+          });
           await deny(b.resource, 'GET', '/tours');
           const linked = linkedTourInput(b);
           const sourceActor = businesses.find(
@@ -1431,14 +1428,7 @@ async function boundaries() {
         }
       });
       const shengxuAgencies = sx.agencies.map((agency) => agency.agencyId);
-      for (const actor of [
-        sx.a,
-        sx.manager,
-        sx.resource,
-        root,
-        admin,
-        executive,
-      ])
+      for (const actor of [sx.a, sx.manager, sx.resource, root, admin])
         await h.page(
           actor,
           '/resources/selections/agencies',

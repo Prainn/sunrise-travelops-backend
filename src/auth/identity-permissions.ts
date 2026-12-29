@@ -17,17 +17,19 @@ import {
 } from './permissions';
 import type { CoordinatorDuty } from '../users/coordinator-assignment';
 import { LoginScope } from '../users/user-identity.entity';
+const knowledge = [
+  'website:knowledge:list',
+  'website:knowledge:edit',
+  'website:knowledge:import',
+  'website:knowledge:review',
+  'website:knowledge:publish',
+  'website:knowledge:disable',
+  'website:knowledge:download',
+  'website:knowledge:use',
+];
 const userPermissions = ADMIN_PERMISSIONS.filter((p) =>
   p.startsWith('sys:user:'),
 );
-const reads = [
-  ...ADMIN_PERMISSIONS.filter(
-    (p) => p.endsWith(':list') && p !== 'sys:operation-log:list',
-  ),
-  'itinerary:download',
-  'tour:list',
-  'tour:rating:list',
-];
 export const ROLE_PERMISSIONS: Record<string, readonly string[]> = {
   ROOT: [
     'sys:oss:list',
@@ -45,7 +47,6 @@ export const ROLE_PERMISSIONS: Record<string, readonly string[]> = {
     'itinerary:download',
     ...TOUR_PERMISSIONS,
   ],
-  EXECUTIVE: reads,
   ADMIN: [
     'sys:oss:list',
     'sys:oss:create',
@@ -105,7 +106,6 @@ const websiteCoordinatorPermissions = [
 const WEBSITE_ROLE_PERMISSIONS: Record<string, readonly string[]> = {
   ROOT: WEBSITE_PERMISSIONS,
   ADMIN: [...websiteReads, 'website:config:update'],
-  EXECUTIVE: websiteReads,
   BUSINESS_MANAGER: [
     ...websiteCoordinatorPermissions,
     'website:inquiry:transfer',
@@ -149,52 +149,40 @@ function rolePermissions(
         !p.startsWith('mail:') &&
         !BOSS_DENIED_PERMISSIONS.includes(p),
     );
-  const summaryPermissions = (
-    scope === 'headquarters'
-      ? roles.some((role) => ['ROOT', 'ADMIN', 'EXECUTIVE'].includes(role))
-      : roles.some((role) =>
-          ['BUSINESS_MANAGER', 'COORDINATOR', 'RESOURCE_MANAGER'].includes(
-            role,
-          ),
-        )
-  )
-    ? ['ledger:summary:list']
-    : [];
+  const headquarters = scope === 'headquarters';
+  const allowedRoles = headquarters
+    ? ['ROOT', 'ADMIN']
+    : ['BUSINESS_MANAGER', 'COORDINATOR', 'RESOURCE_MANAGER'];
+  const selected = roles.filter((role) => allowedRoles.includes(role));
+  if (!selected.length) return [];
+  const summaryPermissions = ['ledger:summary:list'];
   const visitPermissions =
     (scope === 'website' &&
       roles.some((role) =>
         ['BUSINESS_MANAGER', 'COORDINATOR'].includes(role),
       )) ||
-    (scope === 'headquarters' &&
-      roles.some((role) => ['ROOT', 'ADMIN', 'EXECUTIVE'].includes(role)))
+    headquarters
       ? ['website:visit:list', 'website:visit:export']
       : [];
-  const ledgerPermissions =
-    scope === 'headquarters'
-      ? roles.some((role) => ['ROOT', 'ADMIN', 'EXECUTIVE'].includes(role))
-        ? LEDGER_PERMISSIONS.filter(
-            (p) =>
-              p.endsWith(':list') ||
-              (roles.includes('ROOT') && p.endsWith(':create')),
-          )
-        : []
-      : roles.some((role) => ['BUSINESS_MANAGER', 'COORDINATOR'].includes(role))
-        ? LEDGER_PERMISSIONS.filter(
-            (p) =>
-              p.startsWith(
-                scope === 'shengxu' ? 'ledger:shengxu:' : 'ledger:direct:',
-              ) &&
-              (!p.endsWith(':review') || roles.includes('BUSINESS_MANAGER')),
-          )
-        : [];
-  const allowedRoles =
-    scope === 'headquarters'
-      ? ['ROOT', 'ADMIN', 'EXECUTIVE']
-      : ['BUSINESS_MANAGER', 'COORDINATOR', 'RESOURCE_MANAGER'];
-  const selected = roles.filter((role) => allowedRoles.includes(role));
-  if (scope === 'headquarters' && selected.includes('ROOT'))
+  const ledgerPermissions = headquarters
+    ? LEDGER_PERMISSIONS.filter(
+        (p) =>
+          p.endsWith(':list') ||
+          (roles.includes('ROOT') && p.endsWith(':create')),
+      )
+    : roles.some((role) => ['BUSINESS_MANAGER', 'COORDINATOR'].includes(role))
+      ? LEDGER_PERMISSIONS.filter(
+          (p) =>
+            p.startsWith(
+              scope === 'shengxu' ? 'ledger:shengxu:' : 'ledger:direct:',
+            ) &&
+            (!p.endsWith(':review') || roles.includes('BUSINESS_MANAGER')),
+        )
+      : [];
+  if (headquarters && selected.includes('ROOT'))
     return [
       ...ROLE_PERMISSIONS.ROOT,
+      ...knowledge,
       'website:customer:list',
       'website:customer:update',
       'website:ai-review:submit',
@@ -207,15 +195,27 @@ function rolePermissions(
       ...ledgerPermissions,
       ...visitPermissions,
     ];
-  if (scope === 'headquarters' && selected.includes('EXECUTIVE'))
-    return [
-      ...reads,
-      ...websiteReads,
-      ...summaryPermissions,
-      ...ledgerPermissions,
-      ...visitPermissions,
-    ];
   return [
+    ...(scope === 'website'
+      ? selected.includes('BUSINESS_MANAGER')
+        ? knowledge
+        : [
+            ...(selected.includes('COORDINATOR')
+              ? [
+                  'website:knowledge:list',
+                  'website:knowledge:edit',
+                  'website:knowledge:use',
+                ]
+              : []),
+            ...(selected.includes('RESOURCE_MANAGER')
+              ? [
+                  'website:knowledge:list',
+                  'website:knowledge:edit',
+                  'website:knowledge:import',
+                ]
+              : []),
+          ]
+      : []),
     ...(scope === 'website' &&
     selected.some((role) => ['BUSINESS_MANAGER', 'COORDINATOR'].includes(role))
       ? [
@@ -298,6 +298,7 @@ export function effectiveAccountPermissions(
     return Object.keys(PERMISSION_DEFINITIONS).sort();
   return effectivePermissions(scope, roles, coordinatorDuty).filter(
     (p) =>
+      (!p.startsWith('website:knowledge:') || scope === 'website') &&
       (!p.startsWith('website:customer:') || scope === 'website') &&
       (!p.startsWith('website:ai-review:') ||
         (scope === 'website' &&

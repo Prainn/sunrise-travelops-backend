@@ -469,9 +469,7 @@ export function allowedMenuKeys(scope: LoginScope, roles: string[]): string[] {
 }
 
 export function roleMenuKeys(role: string): string[] {
-  const scopes: LoginScope[] = ['ROOT', 'BOSS', 'ADMIN', 'EXECUTIVE'].includes(
-    role,
-  )
+  const scopes: LoginScope[] = ['ROOT', 'BOSS', 'ADMIN'].includes(role)
     ? ['headquarters']
     : ['shengxu', 'linxi', 'website'];
   return [

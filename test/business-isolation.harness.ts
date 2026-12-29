@@ -311,10 +311,6 @@ export class IsolationHarness {
       [identityId, id, username, scope, role === 'COORDINATOR' ? duty : null],
     );
     await this.db.query(
-      `INSERT INTO roles(code,name) VALUES($1,$1) ON CONFLICT(code) DO NOTHING`,
-      [role],
-    );
-    await this.db.query(
       `INSERT INTO identity_roles(identity_id,role_id) SELECT $1,id FROM roles WHERE code=$2`,
       [identityId, role],
     );

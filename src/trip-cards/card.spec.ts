@@ -377,6 +377,7 @@ describe('manual trip cards', () => {
     customerName: '某某一家',
     pax: 2,
     ownerId: 'owner',
+    operatorId: 'operator',
     startDate: '2028-02-28',
     days: [
       {

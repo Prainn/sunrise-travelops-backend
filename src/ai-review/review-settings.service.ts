@@ -60,7 +60,7 @@ export class ReviewSettings {
       ),
     );
   }
-  private seal(value: string) {
+  seal(value: string) {
     const iv = randomBytes(12),
       cipher = createCipheriv('aes-256-gcm', this.master(), iv);
     const bytes = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
@@ -68,7 +68,7 @@ export class ReviewSettings {
       .map((x) => x.toString('base64'))
       .join('.');
   }
-  key(s: Settings) {
+  key(s: Pick<Settings, 'encrypted_key'>) {
     if (!s.encrypted_key) return '';
     const [iv, tag, bytes] = s.encrypted_key
       .split('.')

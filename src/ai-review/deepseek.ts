@@ -1,3 +1,6 @@
+import { Optional } from '@nestjs/common';
+import { DataSource } from 'typeorm';
+import { callContext, measured } from './call-meter';
 import { Injectable } from '@nestjs/common';
 import type { Model } from './review.dto';
 // CNY per million tokens at off-peak rates: cache hit, cache miss, output.
@@ -90,7 +93,23 @@ export function languageUsage(generation: Usage, review: Usage) {
 export class ReviewFailure extends Error {}
 @Injectable()
 export class DeepSeek {
-  async complete(
+  constructor(@Optional() private db?: DataSource) {}
+  complete(...args: Parameters<DeepSeek['request']>) {
+    const c = callContext.getStore();
+    return measured(
+      this.db,
+      args[1],
+      c
+        ? {
+            ...c,
+            step:
+              c.step ?? (args[4] === 'language-review' ? 'review' : 'generate'),
+          }
+        : undefined,
+      () => this.request(...args),
+    );
+  }
+  private async request(
     apiKey: string,
     model: Model,
     system: string,

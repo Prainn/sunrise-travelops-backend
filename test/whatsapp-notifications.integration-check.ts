@@ -17,6 +17,7 @@ import { Conversation } from '../src/whatsapp/whatsapp.types';
 import { NotificationDigestsService } from '../src/notifications/notification-digests.service';
 import { FeishuNotificationWindows1796256021000 } from '../src/migrations/1796256021000-FeishuNotificationWindows';
 import {
+  NOTIFICATION_TYPES,
   NotificationWindow,
   NotificationType,
 } from '../src/notifications/notification-settings';
@@ -70,7 +71,7 @@ async function main() {
   const events = h.get(WhatsappEvents);
   const admin = await h.actor('headquarters', 'ADMIN');
   const root = await h.actor('headquarters', 'ROOT');
-  const executive = await h.actor('headquarters', 'EXECUTIVE');
+  const boss = await h.actor('headquarters', 'BOSS');
   const manager = await h.actor('website', 'BUSINESS_MANAGER');
   const manager2 = await h.actor('website', 'BUSINESS_MANAGER');
   const duplicateManager = await h.actor('website', 'BUSINESS_MANAGER');
@@ -184,7 +185,10 @@ async function main() {
         before,
       );
       const upgraded = await settings();
-      assert.equal(upgraded.length, 13);
+      assert.deepEqual(
+        upgraded.map((row) => row.type).sort(),
+        Object.keys(NOTIFICATION_TYPES).sort(),
+      );
       assert(upgraded.every((row) => row.sendWindow === null));
       assert.equal(
         upgraded.find((row) => row.type === 'linxi_ledger_operate')?.version,
@@ -193,9 +197,10 @@ async function main() {
     },
   );
   await check(
-    'settings require HQ ADMIN/ROOT, validate DTO/type, reject stale versions',
+    'settings require HQ ADMIN/ROOT/BOSS, validate DTO/type, reject stale versions',
     async () => {
       await h.call(root, 'GET', '/system/notifications');
+      await h.call(boss, 'GET', '/system/notifications');
       await h.call(
         undefined,
         'GET',
@@ -204,7 +209,7 @@ async function main() {
         401,
         'AUTH_TOKEN_INVALID',
       );
-      for (const actor of [manager, a, unrelated, executive]) {
+      for (const actor of [manager, a, unrelated]) {
         await h.call(
           actor,
           'GET',
@@ -291,7 +296,8 @@ async function main() {
       assert.equal(page.total, 2);
       assert.equal(new Set(page.list.map((r) => r.username)).size, 2);
       assert(page.list.every((r) => r.sentAt));
-      await h.call(executive, 'GET', records, undefined, 403, 'AUTH_FORBIDDEN');
+      await h.call(boss, 'GET', records);
+      await h.call(manager, 'GET', records, undefined, 403, 'AUTH_FORBIDDEN');
     },
   );
   await check(

@@ -79,24 +79,23 @@ function manager(
   price: string | null,
 ) {
   return {
-    find: jest
-      .fn()
-      .mockImplementation((entity: unknown) =>
-        Promise.resolve(
-          entity === CityEntity
-            ? [{ name: '杭州', status: ResourceStatus.Enabled }]
-            : [],
-        ),
+    find: jest.fn().mockImplementation((entity: unknown) =>
+      Promise.resolve(
+        entity === CityEntity
+          ? [{ name: '杭州', status: ResourceStatus.Enabled }]
+          : [
+              {
+                id: resourceId,
+                name: '资源当前名称',
+                description,
+                price,
+                status: ResourceStatus.Enabled,
+                deletedAt: null,
+                unit: type === 'restaurant' ? 'personMeal' : 'personVisit',
+              },
+            ],
       ),
-    findOne: jest.fn().mockResolvedValue({
-      id: resourceId,
-      name: '资源当前名称',
-      description,
-      price,
-      status: ResourceStatus.Enabled,
-      deletedAt: null,
-      unit: type === 'restaurant' ? 'personMeal' : 'personVisit',
-    }),
+    ),
   } as unknown as EntityManager;
 }
 

@@ -192,7 +192,8 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
     const page = await this.provider.list(folder, start, end, cursor, size);
     if (page.hasMore && (!page.nextCursor || page.nextCursor === cursor))
       throw new Error('ALI_MAIL_INVALID_CURSOR');
-    const ids = [...new Set((page.messages ?? []).map((row) => row.id))];
+    const listed = new Map((page.messages ?? []).map((row) => [row.id, row]));
+    const ids = [...listed.keys()];
     if (ids.length) {
       const known = await this.db.query<{ provider_id: string }[]>(
         'SELECT provider_id FROM mail_messages WHERE provider_id = ANY($1::text[]) UNION ALL SELECT provider_id FROM mail_suppressed_ids WHERE mailbox=$2 AND provider_id=ANY($1::text[])',
@@ -200,19 +201,30 @@ export class MailSync implements OnModuleInit, OnModuleDestroy {
       );
       // Include locally deleted messages so their provider IDs stay suppressed.
       const existing = new Set(known.map((row) => row.provider_id));
-      for (const id of ids) {
-        if (existing.has(id)) continue;
-        try {
-          const remote = await this.provider.message(id, inbound);
-          const accepted = await this.db.transaction(async (m) => {
-            if (!(await this.syncEnabled(folder, m))) return false;
-            await this.ingest(m, remote, inbound);
-            return true;
-          });
-          if (!accepted) return undefined;
-        } catch (error) {
-          if (!(error instanceof AliMailError && error.status === 404))
-            throw error;
+      const pending = ids.filter((id) => !existing.has(id));
+      // Fetch two messages at a time, but ingest in folder order to preserve thread binding.
+      for (let i = 0; i < pending.length; i += 2) {
+        const fetched = await Promise.allSettled(
+          pending
+            .slice(i, i + 2)
+            .map(async (id) =>
+              this.provider.message(id, inbound, listed.get(id)),
+            ),
+        );
+        for (const result of fetched) {
+          try {
+            if (result.status === 'rejected') throw result.reason;
+            const remote = result.value;
+            const accepted = await this.db.transaction(async (m) => {
+              if (!(await this.syncEnabled(folder, m))) return false;
+              await this.ingest(m, remote, inbound);
+              return true;
+            });
+            if (!accepted) return undefined;
+          } catch (error) {
+            if (!(error instanceof AliMailError && error.status === 404))
+              throw error;
+          }
         }
       }
     }

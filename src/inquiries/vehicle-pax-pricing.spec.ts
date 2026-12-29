@@ -134,13 +134,18 @@ describe('PAX vehicle pricing', () => {
       // Reuse an authoritative vehicle snapshot when switching into itinerary mode.
       const queryManager = {
         ...manager,
-        findOneBy: jest.fn().mockResolvedValue({
-          id: '196fda0c-4337-4d78-b948-71e27ad31aa9',
-          name: 'bus',
-          seats: 30,
-          status: 'enabled',
-          serviceLevel: 'standard',
-        }),
+        find: jest.fn().mockResolvedValue(
+          [
+            '196fda0c-4337-4d78-b948-71e27ad31aa8',
+            '196fda0c-4337-4d78-b948-71e27ad31aa9',
+          ].map((id) => ({
+            id,
+            name: 'bus',
+            seats: 30,
+            status: 'enabled',
+            serviceLevel: 'standard',
+          })),
+        ),
       } as unknown as EntityManager;
       const saved = await validation.normalize(queryManager, next, old);
       expect(saved.confirmVehicleModeChange).toBeUndefined();

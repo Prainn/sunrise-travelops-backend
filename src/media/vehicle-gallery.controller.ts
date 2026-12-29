@@ -1,3 +1,4 @@
+import { BatchUpload, checkBatch, uploadImages } from '../common/batch-upload';
 import { CreateTransportDto } from '../resources/transports/dto/transport.dto';
 import {
   Body,
@@ -11,6 +12,7 @@ import {
   Put,
   Query,
   UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -150,6 +152,17 @@ export class VehicleGalleryController {
     };
   }
 
+  @Post('photos/batch')
+  @Permissions('website:config:update')
+  @BatchUpload()
+  uploadBatch(
+    @UploadedFiles() files: Express.Multer.File[],
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    this.check(user);
+    checkBatch(files);
+    return uploadImages(files, (file) => this.savePhoto(file, user));
+  }
   @Post('photos')
   @Permissions('website:config:update')
   @UseInterceptors(FileInterceptor('file', managementImageUploadOptions))
@@ -172,6 +185,9 @@ export class VehicleGalleryController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     this.check(user);
+    return this.savePhoto(file, user);
+  }
+  private async savePhoto(file: Express.Multer.File, user: AuthenticatedUser) {
     const f = imageFile(file);
     const asset = await this.media.upload(
       f.buffer,

@@ -273,7 +273,7 @@ async function main() {
     );
     const passwordHash = await argon2.hash('legacy-password');
     for (const [key, username, dept, role] of [
-      ['root', 'sunrise', 1, 'ROOT'],
+      ['root', 'mango', 1, 'ROOT'],
       ['owner', 'houyue', 3, 'COORDINATOR'],
       ['other', 'second', 3, 'COORDINATOR'],
     ] as const) {
@@ -628,6 +628,38 @@ async function main() {
     // Keep the migrated legacy snapshot for migration assertions. New saves must
     // submit one use per person and distinct custom restaurant names.
     const editablePlan = structuredClone(migrated.data);
+    editablePlan.paxTiers = [10];
+    const hotel = editablePlan.hotelPlans[0].hotels[0];
+    editablePlan.hotelPlans[0].hotels = editablePlan.dailyPlans
+      .filter((day) => day.overnightDestination)
+      .map((day) => ({ ...hotel, dayId: day.id }));
+    for (const vehicle of editablePlan.vehiclePlans) {
+      vehicle.quotationMode = 'itinerary';
+      vehicle.totalPrice = null;
+      vehicle.paxPrices = [
+        { pax: 10, totalPrice: 1234.56, pricingMode: 'manual' },
+      ];
+      for (const range of vehicle.arrangements) {
+        range.paxPrices = [
+          {
+            pax: 10,
+            totalPrice: range.totalPrice ?? 1000,
+            vehicles: [
+              {
+                vehicleId: ids.vehicle,
+                vehicleName: '历史车型',
+                seats: 50,
+                quantity: 1,
+              },
+            ],
+          },
+        ];
+        range.totalPrice = null;
+        range.vehicles = [];
+      }
+    }
+    for (const option of editablePlan.quote.options)
+      option.paxPrices = [{ pax: 10, adultUnitPrice: 2000 }];
     editablePlan.dailyPlans.forEach((day, index) => {
       day.items.forEach((item) => {
         item.quantity = 1;
@@ -810,6 +842,21 @@ async function main() {
         r.endDate,
       ]),
     );
+    db.migrations.splice(0, db.migrations.length, ...all);
+    // The retirement explicitly rejects populated legacy projections. The
+    // synthetic quote has already proved the backfill. Keep its frozen snapshot.
+    await assert.rejects(db.runMigrations(), /Legacy quote columns hold data/);
+    await db.query('DELETE FROM quote_lines WHERE quote_id=$1', [ids.quote]);
+    await db.query('DELETE FROM quote_options WHERE quote_id=$1', [ids.quote]);
+    await db.query(
+      'UPDATE itinerary_quotes SET hotel_guest_count=NULL,hotel_room_count=NULL WHERE id=$1',
+      [ids.quote],
+    );
+    assert.equal(
+      (await db.runMigrations()).length,
+      all.length - beforeRetirement.length,
+    );
+    assert.equal((await db.runMigrations()).length, 0);
     const auth = new AuthService(
       db.getRepository(UserEntity),
       new JwtService(),
@@ -827,9 +874,9 @@ async function main() {
       id: string,
       scope: 'headquarters' | 'shengxu' | 'linxi' | 'website',
     ) => {
-      const identity = await db.manager.findOneByOrFail(UserIdentityEntity, {
-        userId: id,
-        scope,
+      const identity = await db.manager.findOneOrFail(UserIdentityEntity, {
+        where: { userId: id, scope },
+        relations: { roles: true },
       });
       // getCurrentUser requires a live account session.
       const sessionId = randomUUID();
@@ -842,7 +889,10 @@ async function main() {
         id,
         identity.id,
         scope,
-        allowedMenuKeys(scope, []),
+        allowedMenuKeys(
+          scope,
+          identity.roles.filter((r) => r.isEnabled).map((r) => r.code),
+        ),
         sessionId,
         1,
       );
@@ -858,6 +908,10 @@ async function main() {
     );
     const role = async (code: string) =>
       (await db.manager.findOneByOrFail(RoleEntity, { code })).id;
+    const [{ id: businessGroupId }] = await db.query<{ id: string }[]>(
+      'SELECT id FROM business_groups ORDER BY name LIMIT 1',
+    );
+    let nextCode = 0;
     const createUser = async (
       username: string,
       scope: 'headquarters' | 'shengxu' | 'linxi' | 'website',
@@ -870,13 +924,20 @@ async function main() {
           password: 'other-password',
           nickname: username,
           englishName: username,
-          tourCode: 'T1',
+          tourCode: 'T' + ++nextCode,
           avatar: '',
           gender: 0,
           mobile: '',
           email: '',
           status: 1,
-          identities: [{ scope, deptId, roleIds: [await role(code)] }],
+          identities: [
+            {
+              scope,
+              deptId,
+              roleIds: [await role(code)],
+              ...(scope === 'linxi' ? { businessGroupId } : {}),
+            },
+          ],
         },
         root,
       );
@@ -891,15 +952,7 @@ async function main() {
       'BUSINESS_MANAGER',
     );
     const adminUser = await createUser('sysadmin', 'headquarters', 1, 'ADMIN');
-    // Seed the retired role only for the historical identity/permission fixture.
-    await db.query(
-      "INSERT INTO roles(code,name) VALUES ('EXECUTIVE','总经办') ON CONFLICT(code) DO NOTHING",
-    );
-    const exec = await createUser('boss', 'headquarters', 4, 'ADMIN');
-    await db.query(
-      'UPDATE identity_roles SET role_id=$1 WHERE identity_id=$2',
-      [await role('EXECUTIVE'), exec.identities[0].id],
-    );
+    const mixedUser = await createUser('mixed', 'headquarters', 4, 'ADMIN');
     const multipleIdentities = {
       englishName: 'Multi',
       tourCode: 'MU',
@@ -913,7 +966,7 @@ async function main() {
         {
           scope: 'headquarters' as const,
           deptId: 4,
-          roleIds: [await role('EXECUTIVE')],
+          roleIds: [await role('ADMIN')],
         },
         {
           scope: 'linxi' as const,
@@ -931,22 +984,22 @@ async function main() {
         },
         root,
       ),
-      /一个账号只能有一个登录范围和部门/,
+      /一个账号只能有一个业务范围和部门/,
     );
     await assert.rejects(
-      management.update(exec.id, multipleIdentities, root),
-      /一个账号只能有一个登录范围和部门/,
+      management.update(mixedUser.id, multipleIdentities, root),
+      /一个账号只能有一个业务范围和部门/,
     );
     assert.equal(
-      (await management.getFormData(exec.id, root)).identities.length,
+      (await management.getFormData(mixedUser.id, root)).identities.length,
       1,
     );
     // Historical mixed identities remain readable; seed that legacy state directly.
     await db.manager.save(
       UserIdentityEntity,
       db.manager.create(UserIdentityEntity, {
-        userId: exec.id,
-        username: 'boss',
+        userId: mixedUser.id,
+        username: 'mixed',
         scope: 'linxi',
         deptId: 5,
         roles: [
@@ -955,10 +1008,12 @@ async function main() {
       }),
     );
     const system = await current(adminUser.id, 'headquarters');
-    const executive = await current(exec.id, 'headquarters');
-    assert(!executive.permissions.includes('inquiry:update'));
+    const headquartersIdentity = await current(mixedUser.id, 'headquarters');
+    assert(!headquartersIdentity.permissions.includes('inquiry:update'));
     assert(
-      (await current(exec.id, 'linxi')).permissions.includes('inquiry:update'),
+      (await current(mixedUser.id, 'linxi')).permissions.includes(
+        'inquiry:update',
+      ),
     );
     await assert.rejects(
       auth.login(
@@ -1003,34 +1058,37 @@ async function main() {
     const a = await actor(owner),
       b = await actor(other),
       sys = await actor(system),
-      boss = await actor(executive),
       head = await actor(await current(manager.id, 'shengxu'));
     assert.equal((await service.list(new InquiryQuery(), b)).total, 0);
     await assert.rejects(service.detail(ids.inquiry, b));
     await assert.rejects(
       service.detail(ids.inquiry, await actor(await current(lx.id, 'linxi'))),
     );
-    for (const reader of [sys, boss]) {
-      assert.equal((await service.list(new InquiryQuery(), reader)).total, 1);
-      await assert.rejects(
-        service.copy(ids.draft, { version: 1, title: 'blocked' }, reader),
-      );
-      await assert.rejects(
-        service.saveItinerary(
-          ids.draft,
-          { ...migrated.data, version: 1 },
-          reader,
-        ),
-      );
-      await assert.rejects(
-        service.confirmPdf(
-          ids.quoted,
-          { version: 1, inquiryVersion: 1 },
-          reader,
-        ),
-      );
-      assert.deepEqual(await service.pdfData(ids.quoted, reader), snapshot);
-    }
+    assert.equal((await service.list(new InquiryQuery(), sys)).total, 1);
+    await assert.rejects(
+      service.copy(ids.draft, { version: 1, title: 'blocked' }, sys),
+    );
+    await assert.rejects(
+      service.saveItinerary(ids.draft, { ...migrated.data, version: 1 }, sys),
+    );
+    await assert.rejects(
+      service.confirmPdf(ids.quoted, { version: 1, inquiryVersion: 1 }, sys),
+    );
+    const exported = await service.pdfData(ids.quoted, sys);
+    assert.equal(exported.inquiry.code, snapshot.inquiry.code);
+    assert.equal(exported.itinerary.id, snapshot.itinerary.id);
+    assert.equal(exported.exportLanguage, 'zh');
+    assert(!('profit' in exported.calculation.options[0]));
+    assert(!('internalRemark' in exported.inquiry));
+    assert.deepEqual(
+      (
+        await db.query<{ snapshot: unknown }[]>(
+          'SELECT snapshot FROM itinerary_quotes WHERE id=$1',
+          [ids.quote],
+        )
+      )[0].snapshot,
+      snapshot,
+    );
     await assert.rejects(management.getFormData(ids.root, system));
     await assert.rejects(
       management.resetPassword(ids.root, 'bad-password', system),
@@ -1045,9 +1103,10 @@ async function main() {
         ids.owner,
         {
           ...userForm,
-          tourCode: userForm.tourCode ?? 'T1',
+          tourCode: userForm.tourCode ?? 'HY',
           identities: userForm.identities.map((i) => ({
             ...i,
+            coordinatorDuty: null,
             deptId: i.deptId!,
           })),
           status: 0,
@@ -1162,7 +1221,16 @@ async function main() {
       },
       a,
     );
-    assert.equal(frozen.itinerary.dailyPlans[0].items[0].unitCost, 90);
+    assert(!('unitCost' in frozen.itinerary.dailyPlans[0].items[0]));
+    assert.equal(
+      (
+        await db.query<{ snapshot: PdfData }[]>(
+          'SELECT snapshot FROM itinerary_quotes WHERE itinerary_id=$1',
+          [ids.draft],
+        )
+      )[0].snapshot.itinerary.dailyPlans[0].items[0].unitCost,
+      90,
+    );
     assert.equal(
       (
         await db.query<Array<{ n: number }>>(
@@ -1187,9 +1255,10 @@ async function main() {
       ids.owner,
       {
         ...userForm,
-        tourCode: userForm.tourCode ?? 'T1',
+        tourCode: userForm.tourCode ?? 'HY',
         identities: userForm.identities.map((i) => ({
           ...i,
+          coordinatorDuty: null,
           deptId: i.deptId!,
         })),
         status: 0,
@@ -1211,7 +1280,8 @@ async function main() {
     assert(
       publicCities.every(
         (city) =>
-          Object.keys(city).sort().join(',') === 'id,name,province,status',
+          Object.keys(city).sort().join(',') ===
+          'englishName,id,name,province,status',
       ),
     );
     await assert.rejects(
@@ -1229,7 +1299,7 @@ async function main() {
             ...migrated.data.hotelPlans[0],
             hotels: [
               {
-                ...migrated.data.hotelPlans[0].hotels[0],
+                ...editablePlan.hotelPlans[0].hotels[0],
                 unitCost: 900,
                 referenceBasis: 'hotel_individual',
               },
@@ -1293,7 +1363,6 @@ async function main() {
         type: 'restaurant' as const,
         resourceId: restaurantId,
         resourceName: '验证餐厅',
-        priceName: '验证桌餐',
         unit: 'table',
         unitCost: 100,
         dinerCount: 8,
@@ -1305,7 +1374,6 @@ async function main() {
         type: 'attraction' as const,
         resourceId: attractionId,
         resourceName: '验证景点',
-        priceName: '验证门票',
         unit: 'person',
         unitCost: 40,
         dinerCount: null,
@@ -1341,7 +1409,7 @@ async function main() {
       const validated = await validateResource();
       const item = validated.dailyPlans[0].items[0];
       assert.equal(item.resourceName, resource.resourceName);
-      assert.equal(item.priceName, resource.priceName);
+      assert.equal(item.priceName, '');
       assert.equal(item.unit, resource.unit);
       assert.equal(item.dinerCount, resource.dinerCount);
       assert.equal(item.referencePrice, resource.unitCost);
@@ -1423,6 +1491,8 @@ async function main() {
         const access = await new JwtService().signAsync(
           {
             sub: user.id,
+            sid: user.sessionId,
+            sv: user.sessionVersion,
             identityId: user.identityId,
             scope: user.scope,
             type: 'access',
@@ -1454,48 +1524,42 @@ async function main() {
         before: '85.12',
         after: '90.00',
       });
-      for (const reader of [system, executive]) {
-        assert.equal(
-          (await request('POST', '/inquiries', reader, {})).status,
-          403,
-        );
-        assert.equal(
-          (await request('PUT', `/inquiries/${ids.inquiry}`, reader, {}))
-            .status,
-          403,
-        );
-        assert.equal(
-          (await request('POST', `/itineraries/${copy.id}/copy`, reader, {}))
-            .status,
-          403,
-        );
-        assert.equal(
-          (await request('PUT', `/itineraries/${copy.id}`, reader, {})).status,
-          403,
-        );
-        assert.equal(
-          (
-            await request(
-              'POST',
-              `/itineraries/${ids.quoted}/confirm-pdf`,
-              reader,
-              {},
-            )
-          ).status,
-          403,
-        );
-        assert.equal(
-          (await request('GET', `/itineraries/${ids.quoted}/pdf-data`, reader))
-            .status,
-          200,
-        );
-      }
       assert.equal(
-        (await request('POST', '/users', executive, {})).status,
+        (await request('POST', '/inquiries', system, {})).status,
         403,
       );
       assert.equal(
-        (await request('POST', '/resources/hotels', executive, {})).status,
+        (await request('PUT', `/inquiries/${ids.inquiry}`, system, {})).status,
+        403,
+      );
+      assert.equal(
+        (await request('POST', `/itineraries/${copy.id}/copy`, system, {}))
+          .status,
+        403,
+      );
+      assert.equal(
+        (await request('PUT', `/itineraries/${copy.id}`, system, {})).status,
+        403,
+      );
+      assert.equal(
+        (
+          await request(
+            'POST',
+            `/itineraries/${ids.quoted}/confirm-pdf`,
+            system,
+            {},
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (await request('GET', `/itineraries/${ids.quoted}/pdf-data`, system))
+          .status,
+        200,
+      );
+      assert.equal((await request('POST', '/users', other, {})).status, 403);
+      assert.equal(
+        (await request('POST', '/resources/hotels', other, {})).status,
         403,
       );
       assert.equal(
@@ -1683,24 +1747,13 @@ async function main() {
       assert.equal(updatedPerson.status, 'disabled');
       assert.ok(updatedPerson.version > person.version);
       assert.equal(
-        (
-          await request(
-            'POST',
-            '/resources/guide-people',
-            executive,
-            personInput,
-          )
-        ).status,
+        (await request('POST', '/resources/guide-people', other, personInput))
+          .status,
         403,
       );
       assert.equal(
-        (
-          await request(
-            'GET',
-            `/resources/guide-people/${person.id}`,
-            executive,
-          )
-        ).status,
+        (await request('GET', `/resources/guide-people/${person.id}`, system))
+          .status,
         200,
       );
       assert.equal(
@@ -1813,6 +1866,12 @@ async function main() {
       for (const path of [
         `/resources/agencies/${ids.agency}`,
         `/resources/agencies/${ids.agency}/contacts`,
+      ]) {
+        for (const user of [websiteResources, lxActor])
+          assert.equal((await request('GET', path, user)).status, 403, path);
+        assert.equal((await request('GET', path, root)).status, 200, path);
+      }
+      for (const path of [
         `/resources/hotels/${ids.hotel}`,
         `/resources/transports/${ids.vehicle}`,
       ])
@@ -1843,16 +1902,20 @@ async function main() {
           .sort()
           .join(),
       );
+      const [country] = await db.query<{ id: string }[]>(
+        `INSERT INTO system_business_dictionary_items(type_id,code,name,english_name)
+         SELECT id,'CHN','中国','China' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id`,
+      );
       const sharedAgencyResponse = await request(
         'POST',
         '/resources/agencies',
         root,
         {
-          businessUnit: 'linxi',
-          coordinatorId: lx.id,
+          businessUnit: 'shengxu',
+          coordinatorId: other.id,
           name: '共享旅行社',
           city: '昆明',
-          countryItemId: null,
+          countryItemId: country.id,
           email: '',
           status: 'enabled',
           remark: '',
@@ -1876,12 +1939,12 @@ async function main() {
             lxActor,
           )
         ).status,
-        200,
+        403,
       );
       const contactResponse = await request(
         'POST',
         `/inquiries/contacts/${sharedAgency.id}`,
-        lxActor,
+        other,
         { name: '共享联系人', phone: '123456' },
       );
       assert.equal(
@@ -1892,25 +1955,16 @@ async function main() {
       const sharedContact = (
         (await contactResponse.json()) as { data: { id: string } }
       ).data;
-      const [country] = await db.query<{ id: string }[]>(
-        `INSERT INTO system_business_dictionary_items(type_id,code,name,english_name)
-         SELECT id,'CHN','中国','China' FROM system_business_dictionary_types WHERE code='country-region' RETURNING id`,
-      );
-      const sharedInquiryResponse = await request(
-        'POST',
-        '/inquiries',
-        lxActor,
-        {
-          agencyId: sharedAgency.id,
-          contactId: sharedContact.id,
-          sourceChannel: 'Email',
-          originalMessage: '共享资源，询盘独立',
-          countryItemId: country.id,
-          plannedDays: 3,
-          internalRemark: '',
-          lostReason: '',
-        },
-      );
+      const sharedInquiryResponse = await request('POST', '/inquiries', other, {
+        agencyId: sharedAgency.id,
+        contactId: sharedContact.id,
+        sourceChannel: 'Email',
+        originalMessage: '共享资源，询盘独立',
+        countryItemId: country.id,
+        plannedDays: 3,
+        internalRemark: '',
+        lostReason: '',
+      });
       assert.equal(
         sharedInquiryResponse.status,
         201,
@@ -1920,7 +1974,7 @@ async function main() {
         (await sharedInquiryResponse.json()) as { data: { id: string } }
       ).data;
       const previousInquiry = await httpData<Record<string, unknown>>(
-        await request('GET', `/inquiries/${sharedInquiry.id}`, lxActor),
+        await request('GET', `/inquiries/${sharedInquiry.id}`, other),
       );
       const agencyCoordinator = await createUser(
         'agency-move-coordinator',
@@ -1936,7 +1990,7 @@ async function main() {
           version: sharedAgency.version,
           businessUnit: 'shengxu',
           coordinatorId: agencyCoordinator.id,
-          name: '改业务后的旅行社',
+          name: '变更计调后的旅行社',
           city: '昆明',
           countryItemId: null,
           email: 'new@example.com',
@@ -1949,13 +2003,17 @@ async function main() {
         200,
         await changedAgency.clone().text(),
       );
+      // Simulate a historical cross-business reference. New agencies are Shengxu only.
+      await db.query(
+        "UPDATE resource_agencies SET business_unit='linxi',coordinator_id=$1 WHERE id=$2",
+        [lx.id, sharedAgency.id],
+      );
       const newContact = await httpData<{ id: string }>(
-        await request(
-          'POST',
-          `/inquiries/contacts/${sharedAgency.id}`,
-          lxActor,
-          { name: '旧询盘新联系人', phone: '654321' },
-        ),
+        await request('POST', `/inquiries/contacts/${sharedAgency.id}`, other, {
+          inquiryId: sharedInquiry.id,
+          name: '旧询盘新联系人',
+          phone: '654321',
+        }),
         201,
       );
       const contactUpdate = {
@@ -1973,7 +2031,7 @@ async function main() {
         await request(
           'PUT',
           `/inquiries/${sharedInquiry.id}`,
-          lxActor,
+          other,
           contactUpdate,
         ),
       );
@@ -1993,7 +2051,7 @@ async function main() {
       const foreignContact = await request(
         'PUT',
         `/inquiries/${sharedInquiry.id}`,
-        lxActor,
+        other,
         {
           ...contactUpdate,
           version: maintained.version,
@@ -2004,7 +2062,7 @@ async function main() {
       const foreignAgency = await request(
         'PUT',
         `/inquiries/${sharedInquiry.id}`,
-        lxActor,
+        other,
         {
           ...contactUpdate,
           version: maintained.version,
@@ -2013,7 +2071,7 @@ async function main() {
         },
       );
       assert.equal(foreignAgency.status, 400);
-      const newInquiry = await request('POST', '/inquiries', lxActor, {
+      const newInquiry = await request('POST', '/inquiries', other, {
         ...contactUpdate,
         version: undefined,
       });
@@ -2033,15 +2091,16 @@ async function main() {
             webActor,
           )
         ).status,
-        200,
+        403,
       );
       assert.equal(
         (await request('GET', `/inquiries/${sharedInquiry.id}`, webActor))
           .status,
-        404,
+        403,
       );
       assert.equal(
-        (await request('GET', `/inquiries/${sharedInquiry.id}`, other)).status,
+        (await request('GET', `/inquiries/${sharedInquiry.id}`, lxActor))
+          .status,
         404,
       );
       assert.equal(
@@ -2052,7 +2111,7 @@ async function main() {
         (
           await request(
             'GET',
-            `/users/${exec.id}`,
+            `/users/${mixedUser.id}`,
             await current(manager.id, 'shengxu'),
           )
         ).status,
@@ -2072,7 +2131,12 @@ async function main() {
         englishName: 'Cleanup',
         tourCode: 'CL',
         identities: [
-          { scope: 'linxi', deptId: 5, roleIds: [coordinatorRole.id] },
+          {
+            scope: 'linxi',
+            deptId: 5,
+            roleIds: [coordinatorRole.id],
+            businessGroupId,
+          },
         ],
       };
       assert.equal(

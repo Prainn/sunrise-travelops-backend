@@ -32,12 +32,35 @@ import {
   UpdateHotelDto,
 } from './dto/hotel.dto';
 import { HotelsService } from './hotels.service';
+import {
+  IsArray,
+  ArrayMinSize,
+  ArrayMaxSize,
+  ArrayUnique,
+  IsUUID,
+} from 'class-validator';
+class HotelDetailsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(500)
+  @ArrayUnique()
+  @IsUUID('all', { each: true })
+  ids: string[];
+}
 @ApiTags('Resources')
 @ApiBearerAuth()
 @ApiCommonErrorResponses()
 @Controller('resources/hotels')
 export class HotelsController {
   constructor(private readonly service: HotelsService) {}
+  @Post('details')
+  @HttpCode(200)
+  @Permissions('resource:hotel:list')
+  @ApiOperation({ summary: '批量读取酒店详情' })
+  @ApiSuccessResponse({ type: HotelResponse, isArray: true })
+  details(@Body() body: HotelDetailsDto) {
+    return this.service.details(body.ids);
+  }
   @Get()
   @Permissions('resource:hotel:list')
   @ApiOperation({ summary: 'List hotels' })

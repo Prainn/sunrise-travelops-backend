@@ -1,3 +1,4 @@
+import { BatchUpload, checkBatch } from '../common/batch-upload';
 import {
   BusinessCandidateQuery,
   LinkBusinessDto,
@@ -14,6 +15,7 @@ import {
   Put,
   Query,
   UploadedFile,
+  UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -114,6 +116,17 @@ export class WhatsappController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.service.documentPreview(id, messageId, user);
+  }
+  @Post('conversations/:id/images/batch')
+  @Permissions('whatsapp:message:send')
+  @BatchUpload()
+  uploadBatch(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFiles() files: Express.Multer.File[],
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    checkBatch(files);
+    return this.service.uploadImages(id, files, user);
   }
   @Post('conversations/:id/images')
   @Permissions('whatsapp:message:send')

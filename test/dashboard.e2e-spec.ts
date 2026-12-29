@@ -94,7 +94,7 @@ describe('Dashboard HTTP contract (no database)', () => {
     );
     app.useGlobalFilters(new ApiExceptionFilter());
     app.useGlobalInterceptors(new ResponseInterceptor(new Reflector()));
-    await app.init();
+    await app.listen(0, '127.0.0.1');
     server = app.getHttpServer() as Server;
     token = module.get(JwtService).sign({
       sub: 'actor',
@@ -114,7 +114,7 @@ describe('Dashboard HTTP contract (no database)', () => {
       scopeName: '',
       deptId: null,
       deptName: '',
-      roles: ['EXECUTIVE'],
+      roles: ['ADMIN'],
       menuKeys: [],
       permissions: [],
     };

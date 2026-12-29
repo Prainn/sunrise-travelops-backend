@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 /** Only connects to the disposable PostgreSQL container on localhost:55439. */
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
@@ -449,6 +450,18 @@ async function run() {
     const moreChildren = await scoped(() =>
       service.list({ page: 2, pageSize: 20, parentId: treeParents[0].id }),
     );
+    const refreshed = await scoped(() =>
+      service.branches([
+        { parentId: treeParents[0].id, offset: 0, limit: 40 },
+        { parentId: treeParents[0].id, offset: 20, limit: 20 },
+        { parentId: randomUUID(), offset: 0, limit: 20 },
+      ]),
+    );
+    assert.deepEqual(refreshed, [
+      { list: [...children.list, ...moreChildren.list], total: 21 },
+      { list: moreChildren.list, total: 21 },
+      { list: [], total: 0 },
+    ]);
     assert.equal(children.total, 21);
     assert.equal(children.list.length, 20);
     assert.equal(moreChildren.list.length, 1);

@@ -5,7 +5,6 @@ import {
   money,
   profiles,
   standalone,
-  batch,
   reject,
 } from './catalog.schema';
 import { missing } from './catalog-read';
@@ -101,20 +100,5 @@ export function retainProfiles(c: Catalog, config: WebsiteConfig) {
     for (let i = records.length - 1; i >= 0; i--)
       if (!keep.has(records[i].id)) records.splice(i, 1);
   }
-}
-export function changeTrains(
-  c: Catalog,
-  input: ReturnType<typeof batch.parse>,
-) {
-  const ids = new Set(input.ids);
-  for (const t of c.trains) {
-    if (!ids.delete(t.id)) continue;
-    if (input.status) t.status = input.status;
-    if (input.pending !== undefined)
-      t.evidence = { ...t.evidence, pending: input.pending };
-    if (input.start) t.start = input.start;
-    if (input.end) t.end = input.end;
-  }
-  if (ids.size) missing();
 }
 export type Snapshot = WebsiteConfig & { catalog?: Catalog };

@@ -1,3 +1,5 @@
+import { Reflector } from '@nestjs/core';
+import { callContext, MeterFeature } from '../../ai-review/call-meter';
 import {
   CallHandler,
   ExecutionContext,
@@ -9,6 +11,7 @@ import { Observable } from 'rxjs';
 
 @Injectable()
 export class HttpLogContextInterceptor implements NestInterceptor {
+  private readonly reflector = new Reflector();
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (context.getType() === 'http') {
       const http = context.switchToHttp();
@@ -18,12 +21,15 @@ export class HttpLogContextInterceptor implements NestInterceptor {
         context: context.getClass().name,
         handler: context.getHandler().name,
         params: request.params,
-        query: context.getClass().name.startsWith('Whatsapp')
-          ? undefined
-          : request.query,
+        query:
+          context.getClass().name.startsWith('Whatsapp') ||
+          context.getClass().name === 'AssistantController'
+            ? undefined
+            : request.query,
         body: [
           'TripCardsController',
           'GuestTripController',
+          'AssistantController',
           'InspectionAlertController',
           'OperationLogsController',
           'WhatsappController',
@@ -33,8 +39,18 @@ export class HttpLogContextInterceptor implements NestInterceptor {
           ? undefined
           : (request.body as unknown),
       };
+      const name = this.reflector.get(MeterFeature, context.getHandler());
+      if (name)
+        return new Observable((subscriber) =>
+          callContext.run(
+            {
+              feature: name,
+              userId: (request as Request & { user?: { id: string } }).user?.id,
+            },
+            () => next.handle().subscribe(subscriber),
+          ),
+        );
     }
-
     return next.handle();
   }
 }
