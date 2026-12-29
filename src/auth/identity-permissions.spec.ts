@@ -20,8 +20,8 @@ describe('headquarters permissions', () => {
     );
   });
 
-  it.each(['ADMIN', 'EXECUTIVE'])('%s can only read tours', (role) => {
-    const permissions = effectivePermissions('headquarters', [role]);
+  it('ADMIN can only read tours', () => {
+    const permissions = effectivePermissions('headquarters', ['ADMIN']);
     expect(permissions).toContain('tour:list');
     for (const permission of TOUR_PERMISSIONS.filter(
       (p) => !p.endsWith(':list'),
@@ -30,28 +30,23 @@ describe('headquarters permissions', () => {
     }
   });
 
-  it.each([['EXECUTIVE'], ['ADMIN'], ['EXECUTIVE', 'ADMIN']])(
-    'keeps inquiry and itinerary operations read-only for %j',
-    (...roles: string[]) => {
-      const permissions = effectivePermissions('headquarters', roles);
-      expect(permissions).toEqual(
-        expect.arrayContaining([
-          'inquiry:list',
-          'itinerary:list',
-          'itinerary:download',
-        ]),
-      );
-      expect(
-        permissions.filter(
-          (p) =>
-            (p.startsWith('inquiry:') || p.startsWith('itinerary:')) &&
-            !['inquiry:list', 'itinerary:list', 'itinerary:download'].includes(
-              p,
-            ),
-        ),
-      ).toEqual([]);
-    },
-  );
+  it('keeps inquiry and itinerary operations read-only for ADMIN', () => {
+    const permissions = effectivePermissions('headquarters', ['ADMIN']);
+    expect(permissions).toEqual(
+      expect.arrayContaining([
+        'inquiry:list',
+        'itinerary:list',
+        'itinerary:download',
+      ]),
+    );
+    expect(
+      permissions.filter(
+        (p) =>
+          (p.startsWith('inquiry:') || p.startsWith('itinerary:')) &&
+          !['inquiry:list', 'itinerary:list', 'itinerary:download'].includes(p),
+      ),
+    ).toEqual([]);
+  });
 });
 
 const websitePermissions = (
@@ -95,6 +90,9 @@ describe('independent website permissions', () => {
       'website:itinerary:download',
       'website:itinerary:list',
       'website:itinerary:update',
+      'website:knowledge:edit',
+      'website:knowledge:list',
+      'website:knowledge:use',
     ]);
     expect(
       effectivePermissions('website', [
@@ -119,10 +117,13 @@ describe('independent website permissions', () => {
     expect(permissions).not.toContain('website:config:update');
   });
 
-  it('restricts website resource managers to website configuration', () => {
+  it('restricts website resource managers to website configuration and knowledge intake', () => {
     expect(websitePermissions('website', ['RESOURCE_MANAGER'])).toEqual([
       'website:config:list',
       'website:config:update',
+      'website:knowledge:edit',
+      'website:knowledge:import',
+      'website:knowledge:list',
     ]);
     expect(effectivePermissions('website', ['RESOURCE_MANAGER'])).toContain(
       'resource:hotel:update',
@@ -139,24 +140,14 @@ describe('independent website permissions', () => {
     ]);
   });
 
-  it.each([{ roles: ['EXECUTIVE'] }, { roles: ['EXECUTIVE', 'ADMIN'] }])(
-    'keeps headquarters executive grants read-only for $roles',
-    ({ roles }) => {
-      expect(websitePermissions('headquarters', roles).sort()).toEqual([
-        'website:config:list',
-        'website:inquiry:list',
-        'website:itinerary:download',
-        'website:itinerary:list',
-      ]);
-      expect(effectivePermissions('headquarters', roles)).not.toContain(
-        'inquiry:create',
-      );
-    },
-  );
+  it('does not grant permissions for a retired role', () => {
+    expect(effectivePermissions('headquarters', ['EXECUTIVE'])).toEqual([]);
+    expect(effectivePermissions('headquarters', [])).toEqual([]);
+  });
 
   it('allows root to operate website business and configuration', () => {
     const permissions = websitePermissions('headquarters', ['ROOT']);
-    expect(permissions).toHaveLength(18);
+    expect(permissions).toHaveLength(26);
     expect(permissions).toEqual(
       expect.arrayContaining([
         'website:ai-review:list',
@@ -171,7 +162,7 @@ describe('independent website permissions', () => {
   });
 });
 
-it('linxi roles share website business grants except for AI review access', () => {
+it('linxi roles share website business grants except for independent customer, AI and knowledge access', () => {
   for (const role of ['COORDINATOR', 'BUSINESS_MANAGER', 'RESOURCE_MANAGER']) {
     const website = websitePermissions('website', [role]);
     const reviewPermissions = website.filter((p) =>
@@ -188,6 +179,7 @@ it('linxi roles share website business grants except for AI review access', () =
       website.filter(
         (p) =>
           !p.startsWith('website:ai-review:') &&
+          !p.startsWith('website:knowledge:') &&
           !p.startsWith('website:customer:'),
       ),
     );
@@ -198,7 +190,7 @@ it('linxi roles share website business grants except for AI review access', () =
 });
 
 describe('ledger permissions', () => {
-  it.each([['ROOT'], ['ROOT', 'ADMIN'], ['ROOT', 'EXECUTIVE']])(
+  it.each([['ROOT'], ['ROOT', 'ADMIN']])(
     'only grants headquarters ROOT ledger reads and creation for %j',
     (...roles: string[]) => {
       expect(
@@ -214,9 +206,9 @@ describe('ledger permissions', () => {
       ]);
     },
   );
-  it.each(['ADMIN', 'EXECUTIVE'])('headquarters %s is read-only', (role) => {
+  it('headquarters ADMIN has read-only ledger access', () => {
     expect(
-      effectivePermissions('headquarters', [role])
+      effectivePermissions('headquarters', ['ADMIN'])
         .filter((p) => p.startsWith('ledger:'))
         .sort(),
     ).toEqual([
@@ -294,7 +286,6 @@ describe('retired grants', () => {
       for (const role of [
         'ROOT',
         'ADMIN',
-        'EXECUTIVE',
         'BUSINESS_MANAGER',
         'COORDINATOR',
         'RESOURCE_MANAGER',

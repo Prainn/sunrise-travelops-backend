@@ -382,8 +382,26 @@ async function main() {
   );
   const chat = `/whatsapp/conversations/${cid}`;
   const batchPath = `${chat}/image-message-batches`;
-  const first = await upload(`${chat}/images`);
-  const second = await upload(`${chat}/images`);
+  const batchForm = new FormData();
+  for (const content of [bytes, Buffer.from('invalid'), bytes])
+    batchForm.append(
+      'files',
+      new Blob([new Uint8Array(content)], { type: 'image/png' }),
+      'batch.png',
+    );
+  const uploaded = await h.call<{ ok: boolean; value: Resource }[]>(
+    actor,
+    'POST',
+    chat + '/images/batch',
+    batchForm,
+    201,
+  );
+  assert.deepEqual(
+    uploaded.map((row) => row.ok),
+    [true, false, true],
+  );
+  const first = uploaded[0].value,
+    second = uploaded[2].value;
   const expired = await upload(`${chat}/images`);
   const fresh = await upload(`${chat}/images`);
   const managed = await upload('/system/oss/resources');
@@ -907,6 +925,18 @@ async function main() {
     413,
     'PAYLOAD_TOO_LARGE',
   );
+  const galleryForm = new FormData();
+  for (const name of ['first.png', 'second.png'])
+    galleryForm.append(
+      'files',
+      new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
+      name,
+    );
+  const savedPhotos = await h.call<
+    { ok: boolean; value: { assetId: string } }[]
+  >(root, 'POST', gallery + '/photos/batch', galleryForm, 201);
+  assert.equal(savedPhotos.length, 2);
+  assert(savedPhotos.every((photo) => photo.ok && photo.value.assetId));
   const photos = [];
   for (let i = 0; i < 3; i++) {
     const form =

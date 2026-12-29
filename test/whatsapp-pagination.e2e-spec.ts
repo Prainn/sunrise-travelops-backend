@@ -32,7 +32,10 @@ describe('Standalone WhatsApp pagination without a business database', () => {
         WhatsappRegistryService,
         {
           provide: ConfigService,
-          useValue: { getOrThrow: () => 'test-token' },
+          useValue: new ConfigService({
+            LYNX_VISITS_SOURCE_MODE: 'database',
+            WHATSAPP_RESOLVER_TOKEN: 'test-token',
+          }),
         },
         {
           provide: getRepositoryToken(LynxVisit),
@@ -49,7 +52,7 @@ describe('Standalone WhatsApp pagination without a business database', () => {
       }),
     );
     app.enableCors(createCorsOptions(['https://business.example']));
-    await app.init();
+    await app.listen(0, '127.0.0.1');
   });
   beforeEach(() => {
     jest.clearAllMocks();

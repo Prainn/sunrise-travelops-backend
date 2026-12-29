@@ -69,6 +69,18 @@ export function identityDefaults(identity: UserIdentityEntity) {
     if (scope !== 'website' || !roles.includes('BUSINESS_MANAGER'))
       eligible.delete('website:ai-review:list');
   }
+  for (const code of Object.keys(PERMISSION_DEFINITIONS))
+    if (code.startsWith('website:knowledge:')) {
+      if (
+        scope === 'website' &&
+        roles.some((r) =>
+          ['BUSINESS_MANAGER', 'COORDINATOR', 'RESOURCE_MANAGER'].includes(r),
+        )
+      )
+        eligible.add(code);
+      else if (!isFullAdministrator({ scope, roles, username }))
+        eligible.delete(code);
+    }
   eligible.delete(MANAGE_IDENTITY_ACCESS);
   return { roles, permissions, eligible };
 }

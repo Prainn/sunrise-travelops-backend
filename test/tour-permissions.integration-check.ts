@@ -37,7 +37,6 @@ async function run() {
     const roles = [
       'ROOT',
       'ADMIN',
-      'EXECUTIVE',
       'BUSINESS_MANAGER',
       'COORDINATOR',
       'RESOURCE_MANAGER',
@@ -73,7 +72,7 @@ async function run() {
       );
       assert.deepEqual(
         links.map((row: { code: string }) => row.code),
-        ['ADMIN', 'BUSINESS_MANAGER', 'COORDINATOR', 'EXECUTIVE', 'ROOT'],
+        ['ADMIN', 'BUSINESS_MANAGER', 'COORDINATOR', 'ROOT'],
       );
       const [permission] = await db.query<{ count: number }[]>(
         "SELECT count(*)::int AS count FROM permissions WHERE code='tour:rating:list'",

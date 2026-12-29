@@ -111,57 +111,62 @@ export function diagnoseGuide(
   return { reasons, canOverride, scheduleConflictToken: token };
 }
 
-export async function loadGuideAvailability(
+type AvailabilityQuery = Pick<
+  TourGuideQueryDto,
+  | 'keyword'
+  | 'language'
+  | 'serviceStartDate'
+  | 'serviceEndDate'
+  | 'excludeTourId'
+  | 'otherServices'
+  | 'page'
+  | 'pageSize'
+>;
+export async function loadGuideAvailabilities(
   manager: EntityManager,
-  query: Pick<
-    TourGuideQueryDto,
-    | 'keyword'
-    | 'language'
-    | 'serviceStartDate'
-    | 'serviceEndDate'
-    | 'excludeTourId'
-    | 'otherServices'
-    | 'page'
-    | 'pageSize'
-  >,
-  guideId?: string,
-): Promise<{ total: number; rows: GuideAvailabilityRow[] }> {
-  const siblings: GuideBusyInputDto[] = query.otherServices ?? [];
-  const excluded = siblings
-    .filter(
-      (s) =>
-        s.serviceStartDate <= query.serviceEndDate &&
-        s.serviceEndDate >= query.serviceStartDate,
-    )
-    .map((s) => s.guideId);
-  const [result] = await manager.query<
-    { total: number; rows: GuideAvailabilityRow[] }[]
-  >(
-    `WITH candidates AS (
+  requests: { query: AvailabilityQuery; guideId?: string }[],
+) {
+  if (!requests.length) return [];
+  const params = requests.map(({ query, guideId }, idx) => {
+    const siblings: GuideBusyInputDto[] = query.otherServices ?? [];
+    const excluded = siblings
+      .filter(
+        (s) =>
+          s.serviceStartDate <= query.serviceEndDate &&
+          s.serviceEndDate >= query.serviceStartDate,
+      )
+      .map((s) => s.guideId);
+
+    return {
+      idx,
+      start_day: query.serviceStartDate,
+      end_day: query.serviceEndDate,
+      excluded_tour: query.excludeTourId,
+      keyword: query.keyword?.trim() ?? '',
+      guide: guideId,
+      lang: query.language.trim(),
+      excluded,
+      lim: query.pageSize,
+      off: (query.page - 1) * query.pageSize,
+    };
+  });
+  return manager.query<{ total: number; rows: GuideAvailabilityRow[] }[]>(
+    `SELECT r.total,r.rows FROM jsonb_to_recordset($1::jsonb)
+ AS q(idx int,start_day date,end_day date,excluded_tour uuid,keyword text,guide uuid,lang text,excluded uuid[],lim int,off bigint)
+ CROSS JOIN LATERAL (WITH candidates AS (
     SELECT g.id,g.code,g.name,g.language,g.status,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('startDate',l.start_date::text,'endDate',l.end_date::text) ORDER BY l.start_date,l.end_date,l.id)
-        FROM resource_guide_leaves l WHERE l.guide_person_id=g.id AND l.deleted_at IS NULL AND l.start_date<=$2::date AND l.end_date>=$1::date),'[]'::jsonb) AS leaves,
+        FROM resource_guide_leaves l WHERE l.guide_person_id=g.id AND l.deleted_at IS NULL AND l.start_date<=q.end_day::date AND l.end_date>=q.start_day::date),'[]'::jsonb) AS leaves,
       COALESCE((SELECT jsonb_agg(jsonb_build_object('serviceId',s.id,'tourNo',t.tour_no,'businessUnit',t.business_unit,
         'serviceStartDate',s.service_start_at::date::text,'serviceEndDate',s.service_end_at::date::text) ORDER BY s.id)
         FROM tour_guide_services s JOIN tours t ON t.id=s.tour_id WHERE s.guide_id=g.id AND t.status='active'
-          AND s.service_start_at::date<=$2::date AND s.service_end_at::date>=$1::date AND ($3::uuid IS NULL OR t.id<>$3)),'[]'::jsonb) AS tours
+          AND s.service_start_at::date<=q.end_day::date AND s.service_end_at::date>=q.start_day::date AND (q.excluded_tour::uuid IS NULL OR t.id<>q.excluded_tour)),'[]'::jsonb) AS tours
     FROM resource_guide_people g WHERE g.deleted_at IS NULL
-      AND ($5::uuid IS NULL OR g.id=$5) AND ($4::text='' OR strpos(lower(g.name),lower($4))>0)
-  ), eligible AS (SELECT * FROM candidates WHERE $5::uuid IS NOT NULL OR $4::text<>'' OR
-    (status='enabled' AND btrim(language)=$6 AND leaves='[]'::jsonb AND tours='[]'::jsonb AND NOT(id=ANY($7::uuid[]))))
+      AND (q.guide::uuid IS NULL OR g.id=q.guide) AND (q.keyword::text='' OR strpos(lower(g.name),lower(q.keyword))>0)
+  ), eligible AS (SELECT * FROM candidates WHERE q.guide::uuid IS NOT NULL OR q.keyword::text<>'' OR
+    (status='enabled' AND btrim(language)=q.lang AND leaves='[]'::jsonb AND tours='[]'::jsonb AND NOT(id=ANY(q.excluded::uuid[]))))
   SELECT (SELECT count(*)::int FROM eligible) AS total,
-    COALESCE((SELECT jsonb_agg(p ORDER BY p.code,p.id) FROM (SELECT * FROM eligible ORDER BY code,id LIMIT $8 OFFSET $9) p),'[]'::jsonb) AS rows`,
-    [
-      query.serviceStartDate,
-      query.serviceEndDate,
-      query.excludeTourId ?? null,
-      query.keyword?.trim() ?? '',
-      guideId ?? null,
-      query.language.trim(),
-      excluded,
-      query.pageSize,
-      (query.page - 1) * query.pageSize,
-    ],
+    COALESCE((SELECT jsonb_agg(p ORDER BY p.code,p.id) FROM (SELECT * FROM eligible ORDER BY code,id LIMIT q.lim OFFSET q.off) p),'[]'::jsonb) AS rows) r ORDER BY q.idx`,
+    [JSON.stringify(params)],
   );
-  return result;
 }

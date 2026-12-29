@@ -1,5 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
-  batch,
   emptyCatalog,
   parse,
   querySchema,
@@ -9,7 +9,6 @@ import {
 } from './catalog.schema';
 import { readCatalog } from './catalog-read';
 import {
-  changeTrains,
   editProfile,
   editStandalone,
   projectAttractionPrices,
@@ -92,7 +91,11 @@ import {
   validateWebsiteConfig,
 } from './website-engine';
 import { quotedHotelDays } from './website-nightly-pricing';
-import { loadWebsiteDetails, saveWebsiteDetails } from './website.persistence';
+import {
+  loadWebsiteDetails,
+  loadWebsiteDetailsBatch,
+  saveWebsiteDetails,
+} from './website.persistence';
 import { sameServiceDates, websiteDayDate } from './website-service-dates';
 import { WEBSITE_LOG_ACTIONS } from './website.types';
 import { websiteLogChanges } from './website-log-changes';
@@ -442,6 +445,14 @@ export class WebsiteService {
     return { inquiry, itinerary };
   }
   private readonly immutableConfigCache = new Map<string, WebsiteConfig>();
+  private cacheVersion(key: string, config: WebsiteConfig) {
+    this.immutableConfigCache.delete(key);
+    this.immutableConfigCache.set(key, config);
+    if (this.immutableConfigCache.size > 16) {
+      const oldest = this.immutableConfigCache.keys().next().value;
+      if (oldest !== undefined) this.immutableConfigCache.delete(oldest);
+    }
+  }
   async config(
     manager: EntityManager,
     businessUnit: WebsiteBusinessUnit,
@@ -453,8 +464,7 @@ export class WebsiteService {
     if (cacheable) {
       const hit = this.immutableConfigCache.get(cacheKey);
       if (hit) {
-        this.immutableConfigCache.delete(cacheKey);
-        this.immutableConfigCache.set(cacheKey, hit);
+        this.cacheVersion(cacheKey, hit);
         return hit;
       }
     }
@@ -468,13 +478,7 @@ export class WebsiteService {
       fail('NOT_FOUND', '独立站资源版本不存在', HttpStatus.NOT_FOUND, {
         configVersion: version,
       });
-    if (cacheable) {
-      this.immutableConfigCache.set(cacheKey, rows[0].config);
-      if (this.immutableConfigCache.size > 16) {
-        const oldest = this.immutableConfigCache.keys().next().value;
-        if (oldest !== undefined) this.immutableConfigCache.delete(oldest);
-      }
-    }
+    if (cacheable) this.cacheVersion(cacheKey, rows[0].config);
     return rows[0].config;
   }
   async getConfig(
@@ -631,7 +635,7 @@ export class WebsiteService {
     if (this.businessUnit(user, requested) !== 'website')
       fail('AUTH_FORBIDDEN', '仅限独立站资源', HttpStatus.FORBIDDEN);
   }
-  private async snapshot(
+  async snapshot(
     manager: EntityManager,
     businessUnit: WebsiteBusinessUnit,
     version?: number,
@@ -675,33 +679,6 @@ export class WebsiteService {
         currentVersion: old.version,
       });
     return { old, catalog };
-  }
-  async batchTrains(
-    input: unknown,
-    user: AuthenticatedUser,
-    requested?: WebsiteBusinessUnit,
-  ) {
-    this.permission(user, 'website:config:update');
-    this.websiteOnly(user, requested);
-    const update = parse(batch, input);
-    return this.db.transaction(async (manager) => {
-      const { old, catalog } = await this.lockedConfig(
-        manager,
-        'website',
-        update.version,
-      );
-      const next = structuredClone(catalog);
-      changeTrains(next, update);
-      const saved = await this.appendConfig(
-        manager,
-        old,
-        user,
-        'website',
-        next,
-        catalog,
-      );
-      return { version: saved.version, ids: update.ids, group: 'trains' };
-    });
   }
   async mutateConfigRecord(
     action: 'create' | 'update' | 'delete',
@@ -1084,11 +1061,12 @@ export class WebsiteService {
   async owners(
     user: AuthenticatedUser,
     requested?: WebsiteBusinessUnit,
+    manager = this.db.manager,
   ): Promise<OwnerOption[]> {
     this.permission(user, 'website:inquiry:list');
     const businessUnit = this.businessUnit(user, requested);
     const scope = this.allInquiries(user) ? '' : ' AND u.id=$2';
-    return this.db.manager.query<OwnerOption[]>(
+    return manager.query<OwnerOption[]>(
       `SELECT DISTINCT u.id,u.nickname AS name,u.username FROM users u
       JOIN user_identities i ON i.user_id=u.id JOIN identity_roles ir ON ir.identity_id=i.id JOIN roles r ON r.id=ir.role_id
       WHERE u.deleted_at IS NULL AND u.status='enabled' AND i.scope=$1
@@ -1707,18 +1685,45 @@ export class WebsiteService {
       `SELECT ${itineraryColumns} FROM website_itineraries WHERE inquiry_id=$1 ORDER BY created_at DESC,id DESC`,
       [inquiryId],
     );
-    return Promise.all(
-      rows.map(async (row) =>
-        this.itineraryResponse(
-          {
-            ...row,
-            ...(await loadWebsiteDetails(this.db.manager, row.id)),
-          },
-          inquiry,
-          user,
-        ),
-      ),
+    if (!rows.length) return [];
+    const details = await loadWebsiteDetailsBatch(
+      this.db.manager,
+      rows.map((r) => r.id),
     );
+    const versions = [...new Set(rows.map((row) => row.configVersion))];
+    const configs = new Map<number, WebsiteConfig>();
+    const missing = versions.filter((version) => {
+      const cached = this.immutableConfigCache.get(
+        `${inquiry.businessUnit}:${version}`,
+      );
+      if (cached) configs.set(version, cached);
+      return !cached;
+    });
+    if (missing.length) {
+      const snapshots = await this.db.manager.query<
+        { version: number; config: WebsiteConfig }[]
+      >(
+        "SELECT version,config-'catalog' AS config FROM website_config_versions WHERE business_unit=$1 AND version=ANY($2::int[])",
+        [inquiry.businessUnit, missing],
+      );
+      for (const { version, config } of snapshots) {
+        configs.set(version, config);
+        this.cacheVersion(`${inquiry.businessUnit}:${version}`, config);
+      }
+    }
+    return rows.map((row, index) => {
+      const config = configs.get(row.configVersion);
+      if (!config || row.businessUnit !== inquiry.businessUnit)
+        fail('NOT_FOUND', '独立站资源版本不存在', HttpStatus.NOT_FOUND, {
+          configVersion: row.configVersion,
+        });
+      return this.formatItinerary(
+        { ...row, ...details[index] },
+        inquiry,
+        user,
+        config,
+      );
+    });
   }
   async itineraryDetail(id: string, user: AuthenticatedUser) {
     const { inquiry, itinerary } = await this.itinerary(id, user);
@@ -1735,6 +1740,14 @@ export class WebsiteService {
       itinerary.businessUnit,
       itinerary.configVersion,
     );
+    return this.formatItinerary(itinerary, inquiry, user, config);
+  }
+  private formatItinerary(
+    itinerary: WebsiteItinerary,
+    inquiry: WebsiteInquiry,
+    user: AuthenticatedUser,
+    config: WebsiteConfig,
+  ): WebsiteItineraryResponse {
     const mutable =
       itinerary.status === 'draft' &&
       !inquiry.hasActiveTour &&
@@ -1961,10 +1974,9 @@ export class WebsiteService {
             ),
           );
         if (
-          validate &&
-          (!configured ||
-            configured.cityId !== hotel.cityId ||
-            (!retained && configured.status !== 'enabled'))
+          !configured ||
+          configured.cityId !== hotel.cityId ||
+          (!retained && configured.status !== 'enabled')
         )
           invalid('所选独立站酒店不可用或与住宿城市不一致', {
             configHotelId: hotel.configHotelId,
@@ -2201,24 +2213,119 @@ export class WebsiteService {
       manager,
     );
   }
+  async assistantPreview(
+    m: EntityManager,
+    input: WebsiteItineraryInput,
+    inquiry: WebsiteInquiryInput,
+    user: AuthenticatedUser,
+  ) {
+    this.permission(user, 'website:itinerary:create');
+    await this.inquiryDestinations(m, inquiry, 'website');
+    return this.preparePlan(
+      m,
+      input,
+      { ...inquiry, businessUnit: 'website' } as WebsiteInquiry,
+      undefined,
+      true,
+    );
+  }
+  async assistantResources(
+    m: EntityManager,
+    version: number,
+    items: {
+      group: string;
+      action: 'create' | 'update';
+      record: Record<string, unknown>;
+      profile?: Record<string, unknown>;
+    }[],
+    user: AuthenticatedUser,
+  ) {
+    this.permission(user, 'website:config:update');
+    this.websiteOnly(user, 'website');
+    const { old, catalog } = await this.lockedConfig(m, 'website', version),
+      next = structuredClone(old),
+      updated = structuredClone(catalog);
+    for (const { group: g, action, record, profile } of items) {
+      if (typeof record.id !== 'string') reject('请指定资源 ID');
+      if (Object.hasOwn(standalone, g)) {
+        if (profile) reject('独立资料没有附加字段');
+        editStandalone(updated, next, g, action, record.id, record);
+        continue;
+      }
+      const group = this.configGroup(g);
+      const value = plainToInstance(configRecordTypes[group], record);
+      const errors = validateSync(value, {
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      });
+      if (errors.length) throw createValidationException(errors);
+      const rows: WebsiteConfigRecord[] = next[group],
+        i = rows.findIndex((r) => r.id === value.id);
+      if (action === 'create') {
+        if (i !== -1 || rows.length >= configGroupLimits[group])
+          reject('资源重复或数量已达上限');
+        rows.push(value);
+      } else {
+        if (i < 0) reject('原资源不存在');
+        rows[i] = value;
+      }
+      if (profile) editProfile(updated, group, value.id, profile);
+    }
+    for (const a of updated.attractions)
+      if (
+        a.referenceTicketId !==
+        catalog.attractions.find((r) => r.id === a.id)?.referenceTicketId
+      )
+        reject('导入不能改选行程参考票种');
+    const saved = await this.writeConfig(
+      m,
+      next,
+      old,
+      user,
+      'website',
+      updated,
+      catalog,
+    );
+    // Compare after address and ticket projections. Rejecting here rolls back the whole batch.
+    for (const { group, action, record } of items) {
+      if (action !== 'update') continue;
+      const key = group as keyof Catalog;
+      const current = (config: WebsiteConfig, profiles: Catalog) => [
+        Object.hasOwn(standalone, key)
+          ? null
+          : config[this.configGroup(key)].find((r) => r.id === record.id),
+        profiles[key].find((r) => r.id === record.id),
+      ];
+      if (
+        isDeepStrictEqual(
+          JSON.parse(JSON.stringify(current(old, catalog))),
+          JSON.parse(JSON.stringify(current(saved, updated))),
+        )
+      )
+        reject('资源没有变化，请修改后再导入。保留原值请忽略该候选。');
+    }
+    return saved;
+  }
   async createItinerary(
     inquiryId: string,
     input: WebsiteCreateItineraryDto,
     user: AuthenticatedUser,
+    tx?: EntityManager,
   ) {
     this.permission(user, 'website:itinerary:create');
-    return this.db.transaction(async (manager) => {
+    const create = async (manager: EntityManager) => {
       const inquiry = await this.inquiry(inquiryId, user, manager, true);
       await this.mutable(inquiry, manager);
       this.version(inquiry.version, input.inquiryVersion);
       return this.insertItinerary(
         manager,
         inquiryId,
-        await this.preparePlan(manager, input, inquiry),
+        await this.preparePlan(manager, input, inquiry, undefined, Boolean(tx)),
         user,
         'itinerary_created',
       );
-    });
+    };
+    return tx ? create(tx) : this.db.transaction(create);
   }
   private async savePlan(
     manager: EntityManager,

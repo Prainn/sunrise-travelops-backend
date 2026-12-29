@@ -6,7 +6,7 @@ import {
 } from '../customers/customer-access';
 import { isHeadquartersBusinessAdmin } from '../auth/account-access';
 import { cancelInquiryReminders } from '../inquiries/follow-ups';
-import { diagnoseGuide, loadGuideAvailability } from './guide-availability';
+import { diagnoseGuide, loadGuideAvailabilities } from './guide-availability';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   guideServicesJson,
@@ -596,52 +596,74 @@ export class ToursService {
     query: TourGuideQueryDto,
     user: AuthenticatedUser,
   ): Promise<TourGuideSearchResponse> {
+    return (await this.availableGuideBatch([query], user))[0];
+  }
+  async availableGuideBatch(
+    queries: TourGuideQueryDto[],
+    user: AuthenticatedUser,
+  ) {
+    const query = queries[0];
+    if (
+      queries.some(
+        (q) =>
+          q.businessUnit !== query.businessUnit ||
+          q.excludeTourId !== query.excludeTourId,
+      )
+    )
+      invalid('仅支持同一团队的服务段');
     this.require(user, 'tour:list');
     if (!this.unitAllowed(user, query.businessUnit)) forbidden();
     const existing = query.excludeTourId
       ? await this.get(query.excludeTourId, user)
       : null;
     if (existing && existing.businessUnit !== query.businessUnit) forbidden();
-    try {
-      validateServiceDates(query.serviceStartDate, query.serviceEndDate);
-      for (const other of query.otherServices ?? [])
-        validateServiceDates(other.serviceStartDate, other.serviceEndDate);
-    } catch {
-      invalid('服务起止日期无效');
+    for (const query of queries) {
+      try {
+        validateServiceDates(query.serviceStartDate, query.serviceEndDate);
+        for (const other of query.otherServices ?? [])
+          validateServiceDates(other.serviceStartDate, other.serviceEndDate);
+      } catch {
+        invalid('服务起止日期无效');
+      }
     }
-    const { total, rows } = await loadGuideAvailability(this.db.manager, query);
-    const result: TourGuideSearchResponse = {
-      status: 'not_found',
-      message: '未找到符合条件的导游',
-      matchedCount: total,
-      total,
-      page: query.page,
-      pageSize: query.pageSize,
-      list: [],
-      unavailable: [],
-    };
-    for (const row of rows) {
-      const option = {
-        id: row.id,
-        code: row.code,
-        name: row.name,
-        language: row.language,
+    const results = await loadGuideAvailabilities(
+      this.db.manager,
+      queries.map((query) => ({ query })),
+    );
+    return results.map(({ total, rows }, i) => {
+      const query = queries[i];
+      const result: TourGuideSearchResponse = {
+        status: 'not_found',
+        message: '未找到符合条件的导游',
+        matchedCount: total,
+        total,
+        page: query.page,
+        pageSize: query.pageSize,
+        list: [],
+        unavailable: [],
       };
-      const diagnosis = diagnoseGuide(row, query);
-      if (diagnosis.reasons.length)
-        result.unavailable.push({ ...option, ...diagnosis });
-      else result.list.push(option);
-    }
-    if (result.list.length) {
-      result.status = 'available';
-      result.message = '已找到可用导游';
-    } else if (result.unavailable.length) {
-      result.status = 'unavailable';
-      result.message = '匹配的导游当前均不可用，请查看具体原因';
-    }
-    return result;
+      for (const row of rows) {
+        const option = {
+          id: row.id,
+          code: row.code,
+          name: row.name,
+          language: row.language,
+        };
+        const diagnosis = diagnoseGuide(row, query);
+        if (diagnosis.reasons.length)
+          result.unavailable.push({ ...option, ...diagnosis });
+        else result.list.push(option);
+      }
+      if (result.list.length) {
+        result.status = 'available';
+        result.message = '已找到可用导游';
+      } else if (result.unavailable.length) {
+        result.status = 'unavailable';
+        result.message = '匹配的导游当前均不可用，请查看具体原因';
+      }
+      return result;
+    });
   }
-
   // ---------- writes ----------
   private schedule(
     start: string,

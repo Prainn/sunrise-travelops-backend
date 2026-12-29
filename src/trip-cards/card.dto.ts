@@ -217,7 +217,7 @@ class ManualBasics {
   @IsString() @MaxLength(300) @Matches(/\S/u) title: string;
   @IsInt() @Min(1) @Max(500) pax: number;
   @IsUUID() ownerId: string;
-  @IsOptional() @IsUUID() operatorId?: string;
+  @IsUUID() operatorId: string;
 }
 
 export class UpdateManualCard extends ManualBasics {

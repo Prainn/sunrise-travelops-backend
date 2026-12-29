@@ -141,7 +141,6 @@ async function run() {
     actor('coordinator', 'website', 'COORDINATOR');
     actor('manager', 'website', 'BUSINESS_MANAGER');
     actor('admin', 'headquarters', 'ADMIN');
-    actor('executive', 'headquarters', 'EXECUTIVE');
     actor('mango', 'headquarters', 'ROOT');
     actor('sunrise', 'headquarters', 'BOSS');
     actor('linxi', 'linxi', 'COORDINATOR');
@@ -251,7 +250,7 @@ async function run() {
       0,
     );
     const confirmed = await Promise.all(
-      ['coordinator', 'manager', 'admin', 'executive', 'mango'].map((name) =>
+      ['coordinator', 'manager', 'admin', 'mango'].map((name) =>
         call(name, `/${visit}/confirm`, 'POST'),
       ),
     );
@@ -262,7 +261,7 @@ async function run() {
       1,
     );
     await call('admin', `/${visit}/confirm`, 'POST');
-    await call('executive', `/${unconvertedVisit}/confirm`, 'POST');
+    await call('manager', `/${unconvertedVisit}/confirm`, 'POST');
     const refreshed = (await call('coordinator', '')).list;
     assert.equal(refreshed.find((row) => row.id === visit)?.confirmed, true);
     assert.equal(refreshed.find((row) => row.id === visit)?.converted, true);

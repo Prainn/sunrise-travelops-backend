@@ -182,11 +182,8 @@ export class AgenciesService {
     return input.businessUnit;
   }
 
-  async list(
-    query: AgencyQueryDto,
-  ): Promise<PageResult<AgencyListItemResponse>> {
-    const page = actualPage(query);
-    const builder = this.agencies
+  private listBuilder() {
+    return this.agencies
       .createQueryBuilder('agency')
       .leftJoinAndSelect('agency.parent', 'parent')
       .leftJoin('agency.country', 'country')
@@ -199,7 +196,50 @@ export class AgenciesService {
       )
       .orderBy('agency_sequence', 'ASC')
       .addOrderBy('agency.code', 'ASC')
-      .addOrderBy('agency.id', 'ASC')
+      .addOrderBy('agency.id', 'ASC');
+  }
+  async branches(
+    ranges: { parentId: string; offset: number; limit: number }[],
+  ) {
+    const ranked = await this.dataSource.query<
+      { idx: number; ids: string[]; total: number }[]
+    >(
+      `WITH requested AS (SELECT * FROM jsonb_to_recordset($1::jsonb) AS q(idx int,"parentId" uuid,"offset" bigint,"limit" int)),
+ ranked AS (SELECT id,parent_id,row_number() OVER(PARTITION BY parent_id ORDER BY CAST(SUBSTRING(code FROM '[0-9]+$') AS bigint),code,id) AS rn
+ FROM resource_agencies WHERE deleted_at IS NULL AND parent_id IN (SELECT "parentId" FROM requested))
+ SELECT q.idx, count(r.id)::int AS total,
+ COALESCE(array_agg(r.id ORDER BY rn) FILTER(WHERE rn>q."offset" AND rn<=q."offset"+q."limit"),'{}') AS ids
+ FROM requested q LEFT JOIN ranked r ON r.parent_id=q."parentId" GROUP BY q.idx ORDER BY q.idx`,
+      [JSON.stringify(ranges.map((range, idx) => ({ ...range, idx })))],
+    );
+    const ids = ranked.flatMap((row) => row.ids);
+    const entities = ids.length
+      ? await this.listBuilder()
+          .where('agency.id IN (:...ids)', { ids })
+          .getMany()
+      : [];
+    const names = await this.coordinatorNames(
+      entities.map((entity) => entity.coordinatorId),
+    );
+    const map = new Map(
+      entities.map((entity) => [
+        entity.id,
+        this.toListResponse(
+          entity,
+          names.get(entity.coordinatorId ?? '') ?? null,
+        ),
+      ]),
+    );
+    return ranked.map(({ total, ids }) => ({
+      total,
+      list: ids.flatMap((id) => map.get(id) ?? []),
+    }));
+  }
+  async list(
+    query: AgencyQueryDto,
+  ): Promise<PageResult<AgencyListItemResponse>> {
+    const page = actualPage(query);
+    const builder = this.listBuilder()
       .skip((page - 1) * query.pageSize)
       .take(query.pageSize);
     if (query.parentOnly === 'true')

@@ -76,7 +76,6 @@ async function main() {
     pass('旧结构/已操作旧台账升级保留全部原字段，重复迁移无操作');
     const root = await h.actor('headquarters', 'ROOT');
     const admin = await h.actor('headquarters', 'ADMIN');
-    const executive = await h.actor('headquarters', 'EXECUTIVE');
     const [country] = await h.db.query<
       { id: string }[]
     >(`INSERT INTO system_business_dictionary_items(type_id,code,name,english_name)
@@ -237,7 +236,7 @@ async function main() {
         'AUTH_FORBIDDEN',
       );
       pass(`${unit} 已成团新增原子生成团，继承台账人员，计调不能撤销`);
-      for (const actor of [unrelated, root, admin, executive, resource])
+      for (const actor of [unrelated, root, admin, resource])
         await h.call(
           actor,
           'POST',

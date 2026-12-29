@@ -1,3 +1,4 @@
+import { MeterFeature } from './call-meter';
 import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
 import {
   Body,
@@ -17,7 +18,13 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { InquiryDocumentUploadFilter } from '../inquiries/inquiry-document-upload.filter';
 import type { InquiryDocumentFile } from '../inquiries/parse-inquiry-document';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
-import { ApiTags, ApiBearerAuth, ApiBody, ApiConsumes } from '@nestjs/swagger';
+import {
+  ApiOperation,
+  ApiTags,
+  ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
+} from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { Permissions } from '../auth/decorators/permissions.decorator';
@@ -60,6 +67,7 @@ export class ReviewController {
     return this.language.tools(user);
   }
 
+  @MeterFeature('language')
   @Post('language-tasks')
   @HttpCode(202)
   @Permissions('website:ai-review:submit')
@@ -88,6 +96,7 @@ export class ReviewController {
     return this.language.list(query, user);
   }
 
+  @MeterFeature('review')
   @Post('document-reviews')
   @HttpCode(202)
   @Permissions('website:ai-review:submit')
@@ -139,6 +148,7 @@ export class ReviewController {
   save(@Body() dto: ReviewSettingsDto, @CurrentUser() u: AuthenticatedUser) {
     return this.settings.save(dto, u);
   }
+  @MeterFeature('check')
   @Post('ai-reviews/check-key')
   @HttpCode(200)
   @Permissions('website:ai-review:manage')
@@ -156,6 +166,10 @@ export class ReviewController {
     return this.reviews.usageSummary(u);
   }
   @Get('ai-reviews/cost-overview')
+  @ApiOperation({
+    deprecated: true,
+    description: '请改用 GET /api/website/assistant/usage?view=features',
+  })
   @Permissions('website:ai-review:list')
   overview(@Query() q: CostOverviewDto, @CurrentUser() u: AuthenticatedUser) {
     return this.reviews.overview(q, u);
@@ -190,6 +204,7 @@ export class ReviewController {
   ) {
     return this.reviews.history(id, query, u);
   }
+  @MeterFeature('review')
   @Post('itineraries/:id/ai-review')
   @HttpCode(202)
   @Permissions('website:itinerary:update')

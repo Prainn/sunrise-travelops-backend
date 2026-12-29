@@ -139,10 +139,7 @@ async function run() {
       db.migrations.length,
       ...all.filter(
         (m) =>
-          ![
-            'UpdateWebsiteInquiryFields1792886400000',
-            'AddWebsiteVisitLedger1792972800000',
-          ].includes(m.name ?? m.constructor.name),
+          Number((m.name ?? m.constructor.name).slice(-13)) < 1792886400000,
       ),
     );
     await db.runMigrations();
@@ -152,7 +149,7 @@ async function run() {
     await actor('noCode', 'website', null);
     await actor('digits', 'website', 'AS1');
     await actor('root', 'headquarters', 'ROOT', 'ROOT');
-    await actor('readonly', 'headquarters', 'READ', 'EXECUTIVE');
+    await actor('readonly', 'headquarters', 'READ', 'ADMIN');
     await actor('shengxu', 'shengxu', 'SX');
     await db.query(
       `INSERT INTO system_business_dictionary_items(type_id,code,name,english_name) SELECT id,'MYS','马来西亚','Malaysia' FROM system_business_dictionary_types WHERE code='country-region'`,
@@ -197,8 +194,7 @@ async function run() {
       db.migrations.length,
       ...all.filter(
         (m) =>
-          (m.name ?? m.constructor.name) !==
-          'AddWebsiteVisitLedger1792972800000',
+          Number((m.name ?? m.constructor.name).slice(-13)) < 1792972800000,
       ),
     );
     assert.equal((await db.runMigrations()).length, 1);
@@ -216,7 +212,10 @@ async function run() {
       [timeOnly, owner, country.id],
     );
     db.migrations.splice(0, db.migrations.length, ...all);
-    assert.equal((await db.runMigrations()).length, 1);
+    assert.equal(
+      (await db.runMigrations())[0].name,
+      'AddWebsiteVisitLedger1792972800000',
+    );
     for (const [id, expected] of [
       [legacy, '2024-02-29 23:59'],
       [emptyPhone, '2026-10-21 00:00'],

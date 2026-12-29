@@ -5,6 +5,7 @@ import {
   languageOutput,
   languagePrompt,
   NumberMismatch,
+  numberReviewPrompt,
 } from './language-output';
 import type { LanguageTaskDto } from './language.dto';
 
@@ -342,6 +343,16 @@ describe('复用固定规则', () => {
     expect(mail).toMatch(/sourceLanguage.*result.*closing.*signature/);
     expect(mail).toContain('结束语逗号后的署名');
     expect(mail).toContain('无则空字符串');
+  });
+
+  it('中英文复核仅目标语言不同', () => {
+    const zh = numberReviewPrompt('translate', 'en');
+    const en = numberReviewPrompt('translate', 'zh');
+    expect(zh).toContain('本次目标语言是简体中文。unitsCorrect');
+    expect(zh.indexOf('本次目标语言是简体中文')).toBeGreaterThan(
+      zh.indexOf('RMB 1,035'),
+    );
+    expect(zh.replace('本次目标语言是简体中文', '本次目标语言是英语')).toBe(en);
   });
 });
 

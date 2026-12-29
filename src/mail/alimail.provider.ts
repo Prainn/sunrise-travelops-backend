@@ -155,7 +155,7 @@ export class AliMailProvider {
     });
     if (cursor) query.set('cursor', cursor);
     return this.json<{
-      messages?: { id: string }[];
+      messages?: AliMessage[];
       hasMore: boolean;
       nextCursor?: string;
     }>(
@@ -169,9 +169,13 @@ export class AliMailProvider {
   private messagePath(mailbox: string, id: string) {
     return mailboxPath(mailbox) + '/messages/' + encodeURIComponent(id);
   }
-  async message(id: string, inbound: boolean): Promise<RemoteMail> {
+  async message(
+    id: string,
+    inbound: boolean,
+    listed?: AliMessage,
+  ): Promise<RemoteMail> {
     const path = this.messagePath(MAILBOX, id);
-    const base = (await this.json<{ message: AliMessage }>(path)).message;
+
     // This tenant rejects comma-separated projections. Fetch optional fields individually.
     const fields: (keyof AliMessage)[] = [
       'from',
@@ -186,12 +190,24 @@ export class AliMailProvider {
       'replyTo',
       inbound ? 'receivedDateTime' : 'sentDateTime',
     ];
-    for (const key of fields) {
-      if (base[key] !== undefined) continue;
-      const data = await this.json<{ message: AliMessage }>(
-        path + '?$select=' + key,
+    // A complete folder row needs no message lookup. Never use a preview as the body.
+    const base =
+      listed && fields.every((key) => listed[key] !== undefined)
+        ? listed
+        : {
+            ...listed,
+            ...(await this.json<{ message: AliMessage }>(path)).message,
+          };
+    const missing = fields.filter((key) => base[key] === undefined);
+    for (let i = 0; i < missing.length; i += 2) {
+      await Promise.all(
+        missing.slice(i, i + 2).map(async (key) => {
+          const data = await this.json<{ message: AliMessage }>(
+            path + '?$select=' + key,
+          );
+          Object.assign(base, { [key]: data.message[key] });
+        }),
       );
-      Object.assign(base, { [key]: data.message[key] });
     }
     const headers = Object.fromEntries(
       Object.entries(base.internetMessageHeaders ?? {}).map(([k, v]) => [

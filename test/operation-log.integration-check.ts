@@ -136,6 +136,7 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
     {
       requestId: randomUUID(),
       ownerId: actor.id,
+      operatorId: actor.id,
       customerName: 'audit-private-name',
       title: 'audit-private-title',
       pax: 1,
@@ -253,7 +254,7 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
   );
   const moved = await h.call(actor, 'PUT', manual, {
     ...basics,
-    operatorId: undefined,
+    operatorId: actor.id,
     version: updated.version,
     title: 'audit-private-changed',
     startDate: '2099-01-04',
@@ -266,7 +267,7 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
   }>(actor, 'GET', path);
   assert.equal(after.status, 'draft');
   assert.equal(after.link, link);
-  assert.equal(after.operatorId, null);
+  assert.equal(after.operatorId, actor.id);
   assert.equal(after.draft.days[0].date, '2099-01-04');
   assert.deepEqual(after.draft.guests, draft.guests);
   assert.deepEqual(await guest(session), verified);
@@ -345,6 +346,76 @@ async function verifyTripCardLogs(h: IsolationHarness, admin: Actor) {
   assert.equal(detail(denied.list[0]).recordId, id);
 }
 
+async function verifyManualOperators(h: IsolationHarness) {
+  const owner = await h.actor('website', 'COORDINATOR', 'reception');
+  const operator = await h.actor('website', 'COORDINATOR', 'operation');
+  const both = await h.actor('website');
+  const outside = await h.actor('linxi');
+  const base = '/website/trip-cards';
+  type Options = { operators: { id: string }[] };
+  const checkOptions = ({ operators }: Options) => {
+    const ids = operators.map((item) => item.id);
+    assert(ids.includes(operator.id) && ids.includes(both.id));
+    assert(!ids.includes(owner.id) && !ids.includes(outside.id));
+  };
+  checkOptions(await h.call<Options>(owner, 'GET', base + '/manual-options'));
+  const basics = {
+    ownerId: owner.id,
+    customerName: 'test',
+    title: 'test',
+    pax: 1,
+    startDate: '2099-01-01',
+  };
+  const create = {
+    ...basics,
+    requestId: randomUUID(),
+    days: [{ cities: [{ id: null, name: '昆明' }], attractionIds: [] }],
+  };
+  for (const operatorId of [undefined, null, '', owner.id, outside.id]) {
+    await h.call(
+      owner,
+      'POST',
+      base,
+      { ...create, operatorId },
+      400,
+      'VALIDATION_ERROR',
+    );
+  }
+  const { id } = await h.call(
+    owner,
+    'POST',
+    base,
+    { ...create, operatorId: operator.id },
+    201,
+  );
+  const path = base + '/' + id + '/manual';
+  const locked = await h.call<Options>(operator, 'GET', path);
+  assert.deepEqual(locked.operators, []);
+  // A historical card may not have an operator yet.
+  await h.db.query('UPDATE trip_cards SET manual_operator=NULL WHERE id=$1', [
+    id,
+  ]);
+  const record = await h.call<
+    Options & { version: number; operatorId: string | null }
+  >(owner, 'GET', path);
+  checkOptions(record);
+  assert.equal(record.operatorId, null);
+  const update = { ...basics, version: record.version };
+  for (const operatorId of [undefined, null, '', owner.id, outside.id]) {
+    await h.call(
+      owner,
+      'PUT',
+      path,
+      { ...update, operatorId },
+      400,
+      'VALIDATION_ERROR',
+    );
+  }
+  await h.call(owner, 'PUT', path, { ...update, operatorId: both.id });
+  const saved = await h.call<{ operatorId: string }>(owner, 'GET', path);
+  assert.equal(saved.operatorId, both.id);
+}
+
 async function verifyCityImages(h: IsolationHarness, root: Actor) {
   const actor = await h.actor('website');
   const other = await h.actor('website');
@@ -383,6 +454,7 @@ async function verifyCityImages(h: IsolationHarness, root: Actor) {
     {
       requestId: randomUUID(),
       ownerId: actor.id,
+      operatorId: actor.id,
       customerName: 'test',
       title: 'test',
       pax: 1,
@@ -622,6 +694,7 @@ async function verifyCityImages(h: IsolationHarness, root: Actor) {
     {
       requestId: randomUUID(),
       ownerId: actor.id,
+      operatorId: actor.id,
       customerName: 'visit',
       title: 'test',
       pax: 1,
@@ -1076,6 +1149,7 @@ async function main() {
     await verifyOtherJobs(h, account, user);
     await verifyTripCardLogs(h, admin);
     await verifyCityImages(h, root);
+    await verifyManualOperators(h);
     const durableId = randomUUID(),
       happenedAt = new Date('2026-11-01T12:00:00Z');
     await h.db

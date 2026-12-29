@@ -75,23 +75,15 @@ describe('business group access', () => {
   );
 
   it.each([
-    { scope: 'linxi' as const, roles: ['BUSINESS_MANAGER'], writable: true },
-    { scope: 'headquarters' as const, roles: ['ROOT'], writable: true },
-    { scope: 'headquarters' as const, roles: ['ADMIN'], writable: true },
-    { scope: 'headquarters' as const, roles: ['EXECUTIVE'], writable: false },
-    {
-      scope: 'headquarters' as const,
-      roles: ['EXECUTIVE', 'ADMIN'],
-      writable: false,
-    },
-  ])('preserves $scope/$roles grants', ({ scope, roles, writable }) => {
+    { scope: 'linxi' as const, roles: ['BUSINESS_MANAGER'] },
+    { scope: 'headquarters' as const, roles: ['ROOT'] },
+    { scope: 'headquarters' as const, roles: ['ADMIN'] },
+  ])('preserves $scope/$roles grants', ({ scope, roles }) => {
     const user = actor(scope, roles);
     expect(visible(user)).toBe(true);
     expect(() => assertBusinessGroupAccess(user, 'list')).not.toThrow();
     for (const action of ['create', 'update'] as const) {
-      if (writable)
-        expect(() => assertBusinessGroupAccess(user, action)).not.toThrow();
-      else expect(() => assertBusinessGroupAccess(user, action)).toThrow();
+      expect(() => assertBusinessGroupAccess(user, action)).not.toThrow();
     }
   });
 

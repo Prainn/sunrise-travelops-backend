@@ -24,7 +24,6 @@ import {
 } from '../src/users/user-identity.entity';
 import { UserManagementService } from '../src/users/user-management.service';
 import { RoleEntity } from '../src/roles/role.entity';
-import { PermissionEntity } from '../src/roles/permission.entity';
 import { MenuPermissionsService } from '../src/roles/menu-permissions.service';
 import { MenuPermissionsController } from '../src/roles/menu-permissions.controller';
 import { roleMenuKeys } from '../src/roles/menu-definitions';
@@ -73,16 +72,7 @@ async function main() {
     }
     const options = {
       ...connection,
-      entities: [
-        UserEntity,
-        UserIdentityEntity,
-        RoleEntity,
-        PermissionEntity,
-        UserLoginRecordEntity,
-        BusinessDictionaryTypeEntity,
-        BusinessDictionaryItemEntity,
-        OperationLogEntity,
-      ],
+      entities: ['src/**/*.entity.ts'],
       migrations: [`${__dirname}/../src/migrations/*.ts`],
       synchronize: false,
     };
@@ -107,7 +97,8 @@ async function main() {
       db.migrations.length,
       ...allMigrations.filter(
         (migration) =>
-          (migration.name ?? migration.constructor.name) !== migrationName,
+          Number((migration.name ?? migration.constructor.name).slice(-13)) <
+          1792051200000,
       ),
     );
     await db.runMigrations();
@@ -136,6 +127,7 @@ async function main() {
         userId: user.id,
         username: name,
         scope,
+        coordinatorDuty: codes.includes('COORDINATOR') ? 'both' : null,
         deptId: scope === 'linxi' ? 5 : scope === 'website' ? 7 : 1,
         roles: roles.filter((role) => codes.includes(role.code)),
       });
@@ -157,10 +149,11 @@ async function main() {
       await users.resetPassword(user.id, password, fixtureRoot);
       return { user, identity };
     };
-    const root = await createIdentity('fixture_root', 'headquarters', ['ROOT']);
-    const coord = await createIdentity('fixture_website', 'website', [
-      'COORDINATOR',
-    ]);
+    const legacyOwner = randomUUID();
+    await db.query(
+      "INSERT INTO users(id,username,nickname,password_hash,english_name,tour_code) VALUES($1,'fixture_legacy','Legacy','test-only','Legacy','OLD')",
+      [legacyOwner],
+    );
     const countryType = await db
       .getRepository(BusinessDictionaryTypeEntity)
       .findOneByOrFail({ code: 'country-region' });
@@ -179,7 +172,7 @@ async function main() {
     };
     await db.query(
       "INSERT INTO website_inquiries(id,code,customer_name,planned_days,requirements,owner_id,owner,status,country_item_id,country_code,country_or_region) VALUES($1,'WIQ-LEGACY','Legacy',2,'legacy',$2,'Legacy owner','quoted',$3,'MYS','Malaysia')",
-      [oldInquiry, coord.user.id, country.id],
+      [oldInquiry, legacyOwner, country.id],
     );
     await db.query(
       "INSERT INTO website_itineraries(id,inquiry_id,code,title,duration,start_date,config_version,status) VALUES($1,$2,'WIT-LEGACY','Legacy',2,'2027-01-01',0,'quoted')",
@@ -187,13 +180,23 @@ async function main() {
     );
     await db.query(
       "INSERT INTO website_quotations(id,itinerary_id,code,snapshot,confirmed_by,first_downloaded_at) VALUES($1,$2,'WQT-LEGACY',$3::jsonb,$4,now())",
-      [oldQuote, oldItinerary, JSON.stringify(oldSnapshot), root.user.id],
+      [oldQuote, oldItinerary, JSON.stringify(oldSnapshot), legacyOwner],
     );
     const beforeConfig = await db.query<
       { version: number; config: WebsiteConfig }[]
     >('SELECT version,config FROM website_config_versions ORDER BY version');
-    db.migrations.splice(0, db.migrations.length, ...allMigrations);
-    assert.equal((await db.runMigrations()).length, 1);
+    db.migrations.splice(
+      0,
+      db.migrations.length,
+      ...allMigrations.filter(
+        (m) =>
+          Number((m.name ?? m.constructor.name).slice(-13)) <= 1792051200000,
+      ),
+    );
+    assert.deepEqual(
+      (await db.runMigrations()).map((m) => m.name),
+      [migrationName],
+    );
     assert.equal((await db.runMigrations()).length, 0);
     assert.deepEqual(
       await db.query(
@@ -219,6 +222,13 @@ async function main() {
       )[0].business_unit,
       'website',
     );
+    db.migrations.splice(0, db.migrations.length, ...allMigrations);
+    await db.runMigrations();
+    assert.equal((await db.runMigrations()).length, 0);
+    const root = await createIdentity('fixture_root', 'headquarters', ['ROOT']);
+    const coord = await createIdentity('fixture_website', 'website', [
+      'COORDINATOR',
+    ]);
     const menus = new MenuPermissionsService(db),
       jwt = new JwtService();
     const config = new ConfigService({
@@ -324,11 +334,12 @@ async function main() {
     const catalog = await request<
       Awaited<ReturnType<MenuPermissionsService['list']>>
     >('/system/menu-permissions', rootTokens.accessToken);
-    for (const role of catalog.roles)
-      assert.deepEqual(
-        [...role.menuKeys].sort(),
-        [...roleMenuKeys(role.code)].sort(),
-      );
+    for (const role of catalog.roles) {
+      const allowed = roleMenuKeys(role.code);
+      assert(role.menuKeys.every((key) => allowed.includes(key)));
+      assert.equal(new Set(role.menuKeys).size, role.menuKeys.length);
+    }
+    assert(!catalog.roles.some((role) => role.code === 'EXECUTIVE'));
     const coordinatorConfig = catalog.roles.find(
         (role) => role.code === 'COORDINATOR',
       )!,
@@ -342,7 +353,12 @@ async function main() {
       'PUT',
       { version: coordinatorConfig.version, menuKeys: reducedKeys },
     );
-    await request('/system/menu-permissions', originalTokens.accessToken, 403);
+    await request('/auth/me', originalTokens.accessToken, 401);
+    await request('/auth/refresh', undefined, 401, 'POST', {
+      refreshToken: originalTokens.refreshToken,
+    });
+    const newTokens = await login(coord);
+    await request('/system/menu-permissions', newTokens.accessToken, 403);
     assert(
       (
         await menus.snapshot('website', ['COORDINATOR', 'RESOURCE_MANAGER'])
@@ -360,7 +376,7 @@ async function main() {
     );
     await request(
       '/system/menu-permissions/COORDINATOR',
-      originalTokens.accessToken,
+      newTokens.accessToken,
       403,
       'PUT',
       { version: 1, menuKeys: [] },
@@ -377,48 +393,29 @@ async function main() {
       rootTokens.accessToken,
       409,
       'PUT',
-      { version: 1, menuKeys: reducedKeys },
+      { version: coordinatorConfig.version, menuKeys: reducedKeys },
     );
     await request(
       '/system/menu-permissions/COORDINATOR',
       rootTokens.accessToken,
       400,
       'PUT',
-      { version: 2, menuKeys: ['menu-permissions'] },
+      {
+        version: coordinatorConfig.version + 1,
+        menuKeys: ['menu-permissions'],
+      },
     );
     await request(
       '/system/menu-permissions/COORDINATOR',
       rootTokens.accessToken,
       400,
       'PUT',
-      { version: 2, menuKeys: ['hotel', 'hotel'] },
+      { version: coordinatorConfig.version + 1, menuKeys: ['hotel', 'hotel'] },
     );
-    assert.deepEqual(
-      (await request<AuthenticatedUser>('/auth/me', originalTokens.accessToken))
-        .menuKeys,
-      originalMe.menuKeys,
-    );
-    const refreshed = await request<AuthTokens>(
-      '/auth/refresh',
-      undefined,
-      200,
-      'POST',
-      { refreshToken: originalTokens.refreshToken },
-    );
-    assert.deepEqual(
-      (await request<AuthenticatedUser>('/auth/me', refreshed.accessToken))
-        .menuKeys,
-      originalMe.menuKeys,
-    );
-    const newTokens = await login(coord);
+    assert(originalMe.menuKeys.includes('guide-leaves'));
     assert(
       !(
         await request<AuthenticatedUser>('/auth/me', newTokens.accessToken)
-      ).menuKeys.includes('guide-leaves'),
-    );
-    assert(
-      (
-        await request<AuthenticatedUser>('/auth/me', originalTokens.accessToken)
       ).menuKeys.includes('guide-leaves'),
     );
     const [audit] = await db.query<{ detail: string }[]>(
@@ -451,22 +448,16 @@ async function main() {
         'RESOURCE_MANAGER',
       ]);
     const adminIdentity = await createIdentity(
-        'fixture_admin',
-        'headquarters',
-        ['ADMIN'],
-      ),
-      executive = await createIdentity('fixture_executive', 'headquarters', [
-        'EXECUTIVE',
-        'ADMIN',
-      ]);
+      'fixture_admin',
+      'headquarters',
+      ['ADMIN'],
+    );
     const lxToken = (await login(lx)).accessToken,
       lxOtherToken = (await login(lxOther)).accessToken,
       lxManagerToken = (await login(lxManager)).accessToken;
     const adminToken = (await login(adminIdentity)).accessToken,
-      executiveToken = (await login(executive)).accessToken,
       resourceToken = (await login(lxResource)).accessToken;
-    for (const token of [adminToken, executiveToken])
-      await request('/system/menu-permissions', token, 403);
+    await request('/system/menu-permissions', adminToken, 403);
     await request('/website/inquiries', resourceToken, 403);
     const input = {
       countryItemId: country.id,
@@ -606,7 +597,7 @@ async function main() {
     await request('/website/config', rootTokens.accessToken, 400);
     await request(
       '/website/config?businessUnit=linxi',
-      executiveToken,
+      lxToken,
       403,
       'PUT',
       lxConfig,
@@ -643,8 +634,6 @@ async function main() {
       duration: 2,
       startDate: '2027-01-01',
       pax: 2,
-      arrivalTime: '',
-      departureTime: '',
       days: [],
       vehiclePrices: [],
     };

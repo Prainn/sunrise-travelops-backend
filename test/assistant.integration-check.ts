@@ -1,0 +1,1473 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { type Actor, IsolationHarness } from './business-isolation.harness';
+import { ReviewSettings } from '../src/ai-review/review-settings.service';
+import { WebsiteService } from '../src/website/website.service';
+import { callContext } from '../src/ai-review/call-meter';
+import { Models } from '../src/assistant/models.service';
+import { Chat } from '../src/assistant/chat.service';
+import type { AuthenticatedUser } from '../src/auth/auth.types';
+import { DataSource } from 'typeorm';
+const h = new IsolationHarness({}, { aiReview: true, operationAudit: true });
+const base = '/website/assistant';
+const real = globalThis.fetch;
+type Task = {
+  id: string;
+  version: number;
+  state: string;
+  payload: { preview: { issues: string[] } };
+  result: { inquiryId: string; itineraryId: string };
+};
+type Session = {
+  id: string;
+  version: number;
+  rounds: number;
+  turns: {
+    answer: string;
+    state: string;
+    sources: unknown[];
+    metrics: Record<string, unknown>;
+  }[];
+};
+type UsageMetrics = {
+  records: number;
+  calls: number;
+  input: number | null;
+  output: number | null;
+  tokens: number | null;
+  cost: string | null;
+  cacheHit: number | null;
+  cacheMiss: number | null;
+  cacheHitRate: number | null;
+  inputCost: string | null;
+  outputCost: string | null;
+  unallocatedCost: string | null;
+  missingCost: number;
+  missingUsage: number;
+};
+type UsageRow = UsageMetrics & {
+  key: string;
+  feature?: string;
+  actorName?: string | null;
+  ownerName?: string | null;
+};
+async function checkBatches(owner: Actor, manager: Actor, other: Actor) {
+  const url = base + '/entries';
+  const article = {
+    title: '批量测试',
+    category: '测试',
+    body: '测试',
+    source: '测试',
+  };
+  const create = (actor: Actor) => h.call(actor, 'POST', url, article, 201);
+  const first = await create(owner),
+    second = await create(owner),
+    foreign = await create(other);
+  const items = [first, second].map(({ id }) => ({ id, version: 1 }));
+  const queue = (filter = '') =>
+    h.call<{
+      total: number;
+      list: { id: string; state: string; content: { checkedOn?: string } }[];
+    }>(
+      manager,
+      'GET',
+      url +
+        '?view=review&keyword=' +
+        encodeURIComponent(article.title) +
+        filter,
+    );
+  assert.equal((await queue()).total, 0);
+  assert.equal((await queue('&state=draft')).total, 0);
+  const submit = url + '/batch-submit';
+  for (const bad of [
+    [],
+    [items[0], items[0]],
+    Array.from({ length: 101 }, () => ({ id: randomUUID(), version: 1 })),
+    [{ ...items[0], content: article }],
+  ]) {
+    await h.call(
+      owner,
+      'POST',
+      submit,
+      { items: bad },
+      400,
+      'VALIDATION_ERROR',
+    );
+  }
+  type Result = {
+    completed: number;
+    pending: number;
+    failed: { id: string; message: string }[];
+  };
+  const submitted = await h.call<Result>(
+    owner,
+    'POST',
+    submit,
+    { items: [...items, { id: foreign.id, version: 1 }] },
+    201,
+  );
+  assert.equal(submitted.completed, 2);
+  assert.deepEqual(
+    submitted.failed.map((f) => f.id),
+    [foreign.id],
+  );
+  const before = await queue();
+  assert.equal(before.total, 2);
+  assert(before.list.every((r) => r.state === 'submitted'));
+  const approve = url + '/batch-approve';
+  const input = { items: [items[0], { id: second.id, version: 2 }] };
+  await h.call(owner, 'POST', approve, input, 403, 'AUTH_FORBIDDEN');
+  const approved = await h.call<Result>(manager, 'POST', approve, input, 201);
+  assert.equal(approved.completed, 1);
+  assert.deepEqual(
+    approved.failed.map((f) => f.id),
+    [first.id],
+  );
+  assert.equal(
+    (await h.call<Result>(manager, 'POST', approve, input, 201)).completed,
+    0,
+  );
+  const after = await queue();
+  assert.deepEqual(
+    after.list.map((r) => r.id),
+    before.list.map((r) => r.id),
+  );
+  assert.equal((await queue('&state=submitted')).total, 1);
+  const checked = after.list.find((r) => r.id === second.id);
+  assert.equal(checked?.state, 'approved');
+  assert.match(checked?.content.checkedOn ?? '', /^\d{4}-\d{2}-\d{2}$/);
+  const published = await h.call<Result>(
+    manager,
+    'POST',
+    url + '/batch-publish',
+    {
+      items: [
+        { id: first.id, version: 2 },
+        { id: second.id, version: 3 },
+      ],
+    },
+    201,
+  );
+  assert.equal(published.completed, 1);
+  assert.equal(published.pending, 0);
+  assert.deepEqual(
+    published.failed.map((f) => f.id),
+    [first.id],
+  );
+  assert.equal((await queue('&state=published')).total, 1);
+  await h.call(
+    manager,
+    'POST',
+    url + '/' + first.id + '/return',
+    { version: 2, reason: '测试' },
+    201,
+  );
+  assert.equal((await queue('&state=returned')).total, 1);
+  const history = await h.call<{ action: string }[]>(
+    manager,
+    'GET',
+    url + '/' + second.id + '/history',
+  );
+  assert.deepEqual(
+    history.map((r) => r.action),
+    ['publish', 'approve', 'submit', 'create'],
+  );
+}
+async function checkHistory(a: Actor) {
+  const actor = await h.call<AuthenticatedUser>(a, 'GET', '/auth/me');
+  const sid = randomUUID(),
+    kid = randomUUID();
+  const [config] = await h.db.query<{ version: number }[]>(
+    "SELECT version FROM website_config_current WHERE business_unit='website'",
+  );
+  await h.db.query(
+    "INSERT INTO website_kb_entries(id,owner_id,state,published) VALUES($1,$2,'published',1)",
+    [kid, a.id],
+  );
+  await h.db.query(
+    "INSERT INTO website_kb_history(entry_id,version,action,actor,content) VALUES($1,1,'publish',$2,'{}')",
+    [kid, a.id],
+  );
+  await h.db.query(
+    "INSERT INTO website_ai_sessions(id,owner_id,identity_id,scope,title,rounds) VALUES($1,$2,$3,'website','synthetic',100)",
+    [sid, a.id, a.identityId],
+  );
+  const sources = [
+    { kind: 'knowledge', id: kid, version: 1 },
+    { kind: 'cities', id: randomUUID(), version: config.version },
+  ];
+  await h.db.query(
+    "INSERT INTO website_ai_turns(id,session_id,seq,kind,question,answer,state,sources) SELECT gen_random_uuid(),$1,i,'chat','fixture','example','done',$2::jsonb FROM generate_series(1,100) i",
+    [sid, JSON.stringify(sources)],
+  );
+  const logger = h.get(DataSource).logger;
+  const log = logger.logQuery.bind(logger);
+  const sql: string[] = [];
+  logger.logQuery = (query) => sql.push(query);
+  try {
+    const detail = await h.get(Chat).detail(actor, sid);
+    assert.equal(detail.turns.length, 100);
+    assert(detail.turns.every((t) => t.answer === 'example'));
+    for (const table of ['website_kb_entries', 'website_config_current'])
+      assert.equal(sql.filter((query) => query.includes(table)).length, 1);
+    console.log('100 rounds, SQL statements:', sql.length);
+  } finally {
+    logger.logQuery = log;
+  }
+}
+
+async function checkUsage(manager: Actor, a: Actor, b: Actor) {
+  const path = base + '/usage?view=';
+  async function get(view: string, filter = '') {
+    const result = await h.call<{
+      list: UsageRow[];
+      total: number;
+      summary: UsageMetrics;
+    }>(manager, 'GET', path + view + filter);
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /测试客人|普通交流|测试完成|秘密标题|秘密提问|秘密回答|秘密密钥|synthetic\.workspace|local-simulation|"(title|question|answer|prompt|content|usage|encrypted_key|apiKey|maskedKey)":/,
+    );
+    return result;
+  }
+  await h.call(a, 'GET', path + 'people', undefined, 403, 'AUTH_FORBIDDEN');
+  await h.call(
+    manager,
+    'GET',
+    path + 'people&features=assistant,daily',
+    undefined,
+    400,
+    'VALIDATION_ERROR',
+  );
+  const core = [
+    'review',
+    'language',
+    'suggestion',
+    'translation',
+    'tripCard',
+    'assistant',
+  ];
+  const empty = await get('features', '&to=1999-01-01');
+  assert.equal(empty.total, 6);
+  assert.deepEqual(
+    empty.list.map((r) => r.key),
+    core,
+  );
+  for (const row of [...empty.list, empty.summary]) {
+    assert.equal(row.cacheHitRate, null);
+    assert.equal(row.inputCost, null);
+    assert.equal(row.records, 0);
+    assert.equal(row.calls, 0);
+    assert.equal(row.input, 0);
+    assert.equal(row.output, 0);
+    assert.equal(row.tokens, 0);
+    assert.equal(row.cost, '0');
+    assert.equal(row.missingCost, 0);
+    assert.equal(row.missingUsage, 0);
+  }
+  const paid = randomUUID(),
+    free = randomUUID(),
+    unused = randomUUID(),
+    turn = randomUUID();
+  await h.db.query("UPDATE users SET nickname='测试计调' WHERE id=$1", [a.id]);
+  await h.db.query(
+    `INSERT INTO website_ai_sessions(id,owner_id,identity_id,scope,title)
+   VALUES ($1,$2,$3,'website','秘密标题'),($4,$5,$6,'website','免费'),($7,$5,$6,'website','空白')`,
+    [paid, a.id, a.identityId, free, b.id, b.identityId, unused],
+  );
+  await h.db.query(
+    `INSERT INTO website_ai_turns(id,session_id,seq,kind,question,answer,state)
+    VALUES($1,$2,1,'chat','秘密提问','秘密回答','done')`,
+    [turn, paid],
+  );
+  const day = '&from=2099-01-02&to=2099-01-02';
+  const both = '&features=assistant,knowledge';
+  const start = '2099-01-01T16:00:00Z';
+  const end = '2099-01-02T16:00:00Z';
+  async function add(
+    feature: string,
+    at: string,
+    cost: number | null | undefined,
+    actor?: Actor,
+    session?: string,
+    turnId?: string,
+  ) {
+    await h.db.query(
+      `INSERT INTO website_ai_calls(id,started_at,elapsed_ms,user_id,session_id,turn_id,feature,step,model,outcome,retry,usage)
+      VALUES(gen_random_uuid(),$1,12,$2,$3,$4,$5,'generate','fixture','success',0,$6)`,
+      [
+        at,
+        actor?.id,
+        session,
+        turnId,
+        feature,
+        cost === undefined
+          ? null
+          : {
+              input: 10,
+              output: 5,
+              total: 15,
+              estimatedCost: cost,
+              apiKey: '秘密密钥',
+            },
+      ],
+    );
+  }
+  await add('assistant', start, 0.0004, a, paid, turn);
+  await add('assistant', start, 0, b, free);
+  await add('assistant', start, undefined, b, free);
+  await add('knowledge', '2099-01-02T15:59:59.999Z', 0.002);
+  for (const feature of core.slice(0, 5)) await add(feature, start, 1, b);
+  await add('knowledge', end, null);
+  await add('check', end, undefined);
+  // The pre-installation detail and pre-cutover card must not duplicate historical usage.
+  await add('language', '2020-01-01T00:00:00Z', 1, b);
+  await add('tripCard', '2020-01-01T00:00:00Z', 1, b);
+  await h.db.query(
+    `INSERT INTO website_language_tasks
+    (identity_id,actor_id,actor_name,username,request_id,mode,direction,input,model,usage,failure,status,created_at)
+    VALUES ($1,$2,'fixture','fixture',gen_random_uuid(),'translate','auto','秘密提问','deepseek-flash',
+    '{"total":15,"input":10,"output":5,"estimatedCost":0.015,"unitRatesPerMillion":[0.02,1,4],"cacheHit":6}','fixture','failed','2020-01-01T00:00:00Z')`,
+    [b.identityId, b.id],
+  );
+  const historical = await get('features', '&from=2020-01-01&to=2020-01-01');
+  assert.equal(historical.summary.tokens, 215);
+  assert.equal(historical.summary.cacheHitRate, 0.6);
+  assert.equal(historical.summary.cacheMiss, 4);
+  assert.equal(historical.summary.inputCost, '0.01498');
+  assert.equal(historical.summary.outputCost, '0.00002');
+  assert.equal(historical.summary.unallocatedCost, '0.01');
+  assert.equal(historical.summary.calls, 1);
+  assert.equal(historical.summary.records, 2);
+  assert.equal((await get('people', '&to=1999-01-01')).total, 0);
+  // Two differently sized requests, a vector call and a mixed-rate legacy total.
+  await h.db.query(`
+    INSERT INTO website_ai_calls(id,started_at,elapsed_ms,feature,step,model,outcome,retry,usage)
+    SELECT gen_random_uuid(),'2098-01-01T05:00:00Z',10,'assistant','generate',model,'success',0,payload::jsonb
+    FROM (VALUES
+      ('deepseek-flash','{"input":10,"cacheHit":0,"output":5,"total":15,"unitRatesPerMillion":[0.02,1,4],"estimatedCost":0.00003}'),
+      ('deepseek-flash','{"input":90,"cacheHit":80,"output":10,"total":100,"unitRatesPerMillion":[0.04,2,8],"estimatedCost":0.0001032}'),
+      ('vector','{"input":200,"output":0,"total":200,"estimatedCost":0.000105}'),
+      ('mixed','{"input":70,"output":10,"total":80,"unitRatesPerMillion":[],"estimatedCost":0.001}')
+    ) AS samples(model,payload)`);
+  const period = '&from=2098-01-01&to=2098-01-01';
+  for (const view of ['features', 'day', 'month', 'models', 'calls']) {
+    const report = await get(view, period);
+    assert.equal(report.summary.cacheHit, 80);
+    assert.equal(report.summary.cacheMiss, 20);
+    assert.equal(report.summary.cacheHitRate, 0.8);
+    assert.equal(report.summary.inputCost, '0.0001382');
+    assert.equal(report.summary.outputCost, '0.0001');
+    assert.equal(report.summary.unallocatedCost, '0.001');
+    if (view === 'models') {
+      assert.equal(
+        report.list.find((r) => r.key === 'vector')?.cacheHitRate,
+        null,
+      );
+      assert.equal(
+        report.list.find((r) => r.key === 'deepseek-flash')?.inputCost,
+        '0.0000332',
+      );
+    }
+    if (view === 'calls') {
+      assert.equal(report.list.find((r) => r.input === 10)?.cacheHitRate, 0);
+      assert.equal(
+        report.list.find((r) => r.input === 90)?.outputCost,
+        '0.00008',
+      );
+    }
+  }
+  const overview = await get('features', day);
+  assert.equal(overview.summary.calls, 9);
+  assert.equal(overview.summary.cost, '5.0024');
+  assert.deepEqual(
+    overview.list.map((r) => r.key),
+    [...core, 'knowledge'],
+  );
+  const missing = await get('features', '&from=2099-01-03');
+  assert.deepEqual(
+    missing.list.map((r) => r.key),
+    [...core, 'knowledge', 'check'],
+  );
+  assert.equal(missing.list[6].tokens, 15);
+  assert.equal(missing.list[6].missingUsage, 0);
+  assert.equal(missing.list[6].cost, null);
+  assert.equal(missing.list[6].missingCost, 1);
+  for (const row of [
+    missing.list[7],
+    (await get('features', '&feature=check&from=2099-01-03')).summary,
+  ]) {
+    assert.deepEqual(
+      [
+        row.input,
+        row.output,
+        row.tokens,
+        row.cost,
+        row.missingUsage,
+        row.missingCost,
+      ],
+      [null, null, null, null, 1, 1],
+    );
+  }
+  const filtered = await get('features', day + both);
+  assert.deepEqual(
+    filtered.list.map((r) => r.key),
+    ['assistant', 'knowledge'],
+  );
+  assert.equal(filtered.summary.calls, 4);
+  assert.equal(filtered.summary.tokens, 45);
+  assert.equal(filtered.summary.cost, '0.0024');
+  assert.equal(filtered.summary.missingCost, 1);
+  assert.equal(filtered.summary.missingUsage, 1);
+  assert.deepEqual(
+    (await get('features', both)).list.map((r) => r.key),
+    ['assistant', 'knowledge'],
+  );
+  for (const view of ['people', 'sessions']) {
+    const page = await get(view, day + '&feature=assistant&pageSize=1');
+    assert.equal(page.total, 1);
+    assert.equal(page.list.length, 1);
+    assert.equal(page.list[0].key, view === 'people' ? a.id : paid);
+    assert.equal(page.list[0].calls, 1);
+    assert.equal(page.list[0].cost, '0.0004');
+    if (view === 'sessions') assert.equal(page.list[0].ownerName, '测试计调');
+    const next = await get(view, day + '&feature=assistant&pageSize=1&page=2');
+    assert.equal(next.total, 1);
+    assert.deepEqual(next.list, []);
+  }
+  assert.equal((await get('sessions', '&sessionId=' + unused)).total, 0);
+  for (const view of [
+    'people',
+    'sessions',
+    'calls',
+    'turns',
+    'day',
+    'month',
+    'models',
+  ]) {
+    const noCost = await get(view, day + '&feature=assistant&userId=' + b.id);
+    assert.equal(noCost.total, 0);
+    assert.deepEqual(noCost.list, []);
+    assert.equal(noCost.summary.missingCost, 1);
+  }
+  const calls = await get('calls', day + both);
+  assert.equal(calls.list[1].cost, '0.0004');
+  assert.equal(calls.total, 2);
+  assert.deepEqual(
+    calls.list.map((r) => [r.feature, r.actorName]),
+    [
+      ['knowledge', null],
+      ['assistant', '测试计调'],
+    ],
+  );
+  await h.db.query("UPDATE users SET nickname='' WHERE id=$1", [a.id]);
+  const [user] = await h.db.query<{ username: string }[]>(
+    'SELECT username FROM users WHERE id=$1',
+    [a.id],
+  );
+  assert.equal(
+    (await get('sessions', '&sessionId=' + paid)).list[0].ownerName,
+    user.username,
+  );
+}
+
+async function main() {
+  try {
+    await h.start({
+      from: 1796256063000,
+      seed: async () => {
+        await h.db.query(
+          "INSERT INTO system_business_dictionary_items(type_id,code,name,english_name) SELECT id,'MYS','马来西亚','Malaysia' FROM system_business_dictionary_types WHERE code='country-region'",
+        );
+        await h.db.query(
+          "INSERT INTO trip_card_ai_usage_daily(day,input_tokens,output_tokens,total_tokens,cost) VALUES('2020-01-01',100,100,200,0.01)",
+        );
+      },
+    });
+    assert.deepEqual(await h.db.runMigrations(), []);
+    const a = await h.actor('website'),
+      b = await h.actor('website'),
+      manager = await h.actor('website', 'BUSINESS_MANAGER'),
+      admin = await h.actor('headquarters', 'ROOT', null, undefined, 'mango'),
+      other = await h.actor('linxi');
+    const settings = h.get(ReviewSettings);
+    await h.db.query('UPDATE website_ai_settings SET encrypted_key=$1', [
+      settings.seal('local-simulation'),
+    ]);
+    const saved = await h.call<{ maskedKey: string }>(
+      admin,
+      'PUT',
+      base + '/settings',
+      {
+        key: 'sk-synthetic.workspace.mock',
+        version: 1,
+        assistant: true,
+        imports: true,
+        vectors: false,
+        workspace: '',
+        region: 'cn-beijing',
+        model: 'qwen3.7-text-embedding',
+        dimensions: 1024,
+      },
+    );
+    assert.equal(saved.maskedKey, '••••mock');
+    assert(!JSON.stringify(saved).includes('synthetic.workspace'));
+    await h.call(manager, 'PUT', base + '/settings', {}, 403, 'AUTH_FORBIDDEN');
+    await h.call(
+      other,
+      'GET',
+      base + '/sessions',
+      undefined,
+      403,
+      'AUTH_FORBIDDEN',
+    );
+    const cfg = await h.get(WebsiteService).config(h.db.manager, 'website');
+    const city = {
+      id: randomUUID(),
+      nameZh: '测试城',
+      nameEn: 'Test City',
+      status: 'enabled',
+      resourceId: null,
+    };
+    await h.db.query(
+      "UPDATE website_config_versions SET config=jsonb_set(config,'{cities}',$1) WHERE version=$2",
+      [JSON.stringify([...cfg.cities, city]), cfg.version],
+    );
+    let calls = 0;
+    let duringModel: (() => Promise<void>) | undefined;
+    function whileWaiting(check: () => Promise<void>) {
+      duringModel = async () => {
+        duringModel = undefined;
+        await check();
+      };
+    }
+    let general: 'identity' | 'chat' | undefined;
+    let sawModel = false;
+    globalThis.fetch = async (url, init) => {
+      assert(typeof url === 'string');
+      if (url.startsWith(h.url)) return real(url, init);
+      assert.equal(url, 'https://api.deepseek.com/chat/completions');
+      const step = callContext.getStore()?.step;
+      assert(typeof init?.body === 'string');
+      assert(!init.body.includes('13800138000'));
+      if (step === 'answer') assert(!init.body.includes(resultId));
+      if (general && step === 'answer')
+        sawModel = init.body.includes('deepseek-flash');
+      calls++;
+      await duringModel?.();
+      const answer =
+        step === 'route'
+          ? general
+            ? { scope: general }
+            : { scope: 'knowledge', terms: ['避峰'] }
+          : step === 'form'
+            ? {
+                country: '马来西亚',
+                plannedDays: 1,
+                requirements: '测试城一日游',
+                days: [{ number: 1, depart: '测试城', end: '测试城' }],
+              }
+            : step === 'extract'
+              ? {
+                  rows: [
+                    {
+                      i: 0,
+                      items: [
+                        {
+                          kind: 'whole',
+                          title: '避峰',
+                          category: '行程',
+                        },
+                      ],
+                    },
+                    { i: 1, items: [] },
+                    {
+                      i: 2,
+                      items: [
+                        {
+                          kind: 'conflict',
+                          title: '同日单程票价',
+                          claims: ['单程15元', '单程30元'],
+                          values: ['15', '30'],
+                        },
+                      ],
+                    },
+                    {
+                      i: 3,
+                      items: [
+                        {
+                          kind: 'conflict',
+                          title: '票价',
+                          claims: ['单程15元', '单程30元'],
+                          values: ['15', '30'],
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : general
+                ? { answer: '普通交流' }
+                : { answer: '测试完成', citations: [0] };
+      return Promise.resolve(
+        Response.json({
+          usage: {
+            total_tokens: 100,
+            prompt_tokens: 75,
+            completion_tokens: 25,
+            prompt_cache_hit_tokens: 10,
+          },
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: JSON.stringify(answer) },
+            },
+          ],
+        }),
+      );
+    };
+    const file = new FormData();
+    file.append(
+      'file',
+      new Blob([
+        '避峰请早点出发，测试点和另一测试点是公交站。\n接车点在哪里？\n同日票价，甲称单程15元，乙称单程30元。\n单程15元，返程未核。\n缺少模型输出',
+      ]),
+      'test.txt',
+    );
+    const upload = await h.call(manager, 'POST', base + '/files', file, 201);
+    assert.equal(
+      (await h.call(manager, 'POST', base + '/files', file, 201)).id,
+      upload.id,
+    );
+    const path = base + '/files/' + upload.id;
+    const parts = async () =>
+      h.call<{
+        list: {
+          id: string;
+          state: string;
+          warning: string;
+          candidates: {
+            id: string;
+            version: number;
+            kind: string;
+            content: { body: string };
+          }[];
+        }[];
+      }>(manager, 'GET', path + '/parts');
+    const selected = (await parts()).list.map((p) => p.id);
+    const part = selected[0];
+    whileWaiting(async () => {
+      await h.db.query(
+        'SELECT id FROM website_kb_parts WHERE id=$1 FOR UPDATE NOWAIT',
+        [part],
+      );
+      const duplicate = await h.call<{ results: { state: string }[] }>(
+        manager,
+        'POST',
+        path + '/extract',
+        { parts: selected },
+        201,
+      );
+      assert(duplicate.results.every((item) => item.state === 'skipped'));
+    });
+    const extracted = await h.call<{ results: { state: string }[] }>(
+      manager,
+      'POST',
+      path + '/extract',
+      { parts: selected },
+      201,
+    );
+    const after = (await parts()).list;
+    const states = ['done', 'skipped', 'done', 'skipped', 'failed'];
+    assert.deepEqual(
+      extracted.results.map((r) => r.state),
+      states,
+    );
+    assert.deepEqual(
+      after.map((r) => r.state),
+      states,
+    );
+    assert.deepEqual(
+      after.map((r) => r.candidates.map((c) => c.kind)),
+      [['knowledge'], [], ['question'], [], []],
+    );
+    assert.equal(
+      after[0].candidates[0].content.body,
+      '避峰请早点出发，测试点和另一测试点是公交站。',
+    );
+    assert.match(after[1].warning, /没有可提取/);
+    assert.equal(after[2].candidates[0].content.body, '单程15元\n单程30元');
+    await h.call(
+      manager,
+      'POST',
+      path + '/extract',
+      { parts: selected.slice(0, 4) },
+      201,
+    );
+    assert.equal(calls, 1);
+    // Resource routing remains available through manual review.
+    await h.call(
+      manager,
+      'POST',
+      path + '/decisions',
+      {
+        action: 'replace',
+        items: [{ id: after[0].candidates[0].id, version: 1 }],
+        values: [
+          { kind: 'knowledge', title: '避峰', body: '早点出发' },
+          {
+            kind: 'resource',
+            title: '测试地点',
+            body: '公交站点',
+            target: '测试点',
+          },
+          {
+            kind: 'resource',
+            title: '站点补充',
+            body: '另一地点',
+            target: '另一测试点',
+          },
+        ],
+      },
+      201,
+    );
+    const candidates = (await parts()).list[0].candidates;
+    const candidate = candidates.find((c) => c.kind === 'knowledge')!;
+    const items = candidates
+      .filter((c) => c.kind === 'resource')
+      .map((c, i) => ({
+        id: c.id,
+        version: 1,
+        change: {
+          group: 'places',
+          action: 'create',
+          record: {
+            id: randomUUID(),
+            cityId: city.id,
+            type: 'station',
+            status: 'disabled',
+            nameZh: '测试点' + i,
+            nameEn: 'Test place ' + i,
+            evidence: { pending: true },
+          },
+        },
+      }));
+    await h.call(
+      manager,
+      'POST',
+      path + '/resources',
+      { configVersion: cfg.version, items },
+      403,
+      'AUTH_FORBIDDEN',
+    );
+    await h.call(
+      admin,
+      'POST',
+      path + '/resources',
+      { configVersion: cfg.version + 1, items },
+      409,
+      'CONFLICT',
+    );
+    const before = await h.db.query<unknown[]>(
+      'SELECT version FROM website_config_versions',
+    );
+    await h.call(
+      admin,
+      'POST',
+      path + '/resources',
+      { configVersion: cfg.version, items },
+      201,
+    );
+    assert.equal(
+      (
+        await h.db.query<unknown[]>(
+          'SELECT version FROM website_config_versions',
+        )
+      ).length,
+      before.length + 1,
+    );
+    const extra = randomUUID();
+    await h.db.query(
+      "INSERT INTO website_kb_candidates(id,part_id,kind,content,config_version) VALUES ($1,$2,'resource','{}',$3)",
+      [extra, part, cfg.version],
+    );
+    const currentCfg = await h
+      .get(WebsiteService)
+      .snapshot(h.db.manager, 'website');
+    const currentPlace = currentCfg.catalog.places.find(
+      (r) => r.id === items[0].change.record.id,
+    )!;
+    const update = {
+      configVersion: currentCfg.config.version,
+      items: [
+        {
+          id: extra,
+          version: 1,
+          change: { group: 'places', action: 'update', record: currentPlace },
+        },
+      ],
+    };
+    await h.call(
+      admin,
+      'POST',
+      path + '/resources',
+      update,
+      400,
+      'VALIDATION_ERROR',
+    );
+    currentPlace.nameEn = 'Changed Station';
+    await h.call(admin, 'POST', path + '/resources', update, 201);
+    assert.equal(
+      (
+        await h.get(WebsiteService).snapshot(h.db.manager, 'website')
+      ).catalog.places.find((r) => r.id === currentPlace.id)?.nameEn,
+      'Changed Station',
+    );
+    const { resultId } = await h.call<{ resultId: string }>(
+      manager,
+      'POST',
+      path + '/decisions',
+      {
+        action: 'draft',
+        items: [{ id: candidate.id, version: 1 }],
+        content: {
+          title: '避峰',
+          category: '经验',
+          body: '早点出发',
+          source: '模拟',
+          checkedOn: '2025-01-01',
+        },
+      },
+      201,
+    );
+    const entry = base + '/entries/' + resultId;
+    await h.call(manager, 'POST', entry + '/submit', { version: 1 }, 201);
+    await h.call(
+      a,
+      'POST',
+      entry + '/publish',
+      { version: 2 },
+      403,
+      'AUTH_FORBIDDEN',
+    );
+    type Checked = { checkedOn?: string };
+    const approved = await h.call<{ draft: Checked }>(
+      manager,
+      'POST',
+      entry + '/approve',
+      { version: 2 },
+      201,
+    );
+    const reviewDay = approved.draft.checkedOn;
+    assert.ok(reviewDay);
+    assert.notEqual(reviewDay, '2025-01-01');
+    const pending = await h.call<{ list: { id: string; content: Checked }[] }>(
+      manager,
+      'GET',
+      base + '/entries?view=review&state=approved',
+    );
+    assert.equal(
+      pending.list.find((row) => row.id === resultId)?.content.checkedOn,
+      reviewDay,
+    );
+    await h.call(manager, 'POST', entry + '/publish', { version: 3 }, 201);
+    general = 'identity';
+    const conversation = await h.call(a, 'POST', base + '/sessions', {}, 201);
+    const ordinary = await h.call<Session>(
+      a,
+      'POST',
+      base + '/sessions/' + conversation.id + '/turns',
+      { question: '你是什么模型', requestId: randomUUID() },
+      201,
+    );
+    assert.equal(ordinary.turns[0].state, 'done');
+    assert.match(ordinary.turns[0].answer, /deepseek-flash/);
+    assert.equal(calls, 2);
+    general = 'chat';
+    const dialog = await h.call<Session>(
+      a,
+      'POST',
+      base + '/sessions/' + conversation.id + '/turns',
+      { question: '帮我写一句问候', requestId: randomUUID() },
+      201,
+    );
+    assert.equal(dialog.turns[1].state, 'done');
+    assert.equal(dialog.turns[1].answer, '普通交流');
+    assert.deepEqual(dialog.turns[1].metrics, { citations: 0 });
+    assert(sawModel);
+    assert.deepEqual(ordinary.turns[0].sources, []);
+    assert.deepEqual(ordinary.turns[0].metrics, { citations: 0 });
+    assert.equal(calls, 4); // Extraction, model identity, then routing and a conversational answer.
+    general = undefined;
+    const s = await h.call(a, 'POST', base + '/sessions', {}, 201),
+      session = base + '/sessions/' + s.id;
+    await h.call(b, 'GET', session, undefined, 404, 'NOT_FOUND');
+    const q = {
+      question:
+        '帮我建单，客户称呼：测试客人，电话 13800138000。测试城一日游，怎么避峰？',
+      requestId: randomUUID(),
+    };
+    const answer = await h.call<Session>(a, 'POST', session + '/turns', q, 201);
+    assert.match(answer.turns[0].answer, /测试完成/);
+    await h.call(
+      a,
+      'GET',
+      base + '/sessions?keyword=' + encodeURIComponent('避峰'),
+    );
+    const live = await h.call<{ list: { id: string; content: Checked }[] }>(
+      a,
+      'GET',
+      base + '/entries?view=live',
+    );
+    assert.equal(
+      live.list.find((row) => row.id === resultId)?.content.checkedOn,
+      reviewDay,
+    );
+    await h.call(manager, 'GET', base + '/entries?view=review');
+    const history = await h.call<
+      { action: string; created_at: string; content: Checked }[]
+    >(manager, 'GET', entry + '/history');
+    const approval = history.find((row) => row.action === 'approve')!;
+    assert.equal(
+      reviewDay,
+      new Date(approval.created_at).toLocaleDateString('sv-SE', {
+        timeZone: 'Asia/Shanghai',
+      }),
+    );
+    assert.deepEqual(
+      history.map((row) => [row.action, row.content.checkedOn]),
+      [
+        ['publish', reviewDay],
+        ['approve', reviewDay],
+        ['submit', '2025-01-01'],
+        ['create', '2025-01-01'],
+      ],
+    );
+    await h.call(a, 'PUT', session + '/turns/' + q.requestId + '/feedback', {
+      feedback: 'helpful',
+    });
+    assert.equal(
+      (await h.call<Session>(a, 'POST', session + '/turns', q, 201)).rounds,
+      1,
+    );
+    assert.equal(calls, 6);
+    assert.equal(
+      (await h.db.query<unknown[]>('SELECT id FROM website_inquiries')).length,
+      0,
+    );
+    const startBody = {
+      sessionId: s.id,
+      requestId: randomUUID(),
+      messages: [q.requestId],
+    };
+    const formsPath = base + '/forms';
+    whileWaiting(async () => {
+      await h.db.query(
+        'SELECT id FROM website_ai_sessions WHERE id=$1 FOR UPDATE NOWAIT',
+        [s.id],
+      );
+      const running = await h.call<Task>(
+        a,
+        'GET',
+        formsPath + '/' + startBody.requestId,
+      );
+      assert.equal(running.state, 'processing');
+      assert.equal(running.payload, null);
+      for (const requestId of [startBody.requestId, randomUUID()]) {
+        const duplicate = await h.call<Task>(
+          a,
+          'POST',
+          formsPath,
+          { ...startBody, requestId },
+          201,
+        );
+        assert.equal(duplicate.id, running.id);
+        assert.equal(duplicate.state, 'processing');
+      }
+    });
+    const task = await h.call<Task>(a, 'POST', formsPath, startBody, 201);
+    assert.equal(
+      (await h.call<Task>(a, 'POST', formsPath, startBody, 201)).id,
+      task.id,
+    );
+    assert.equal(calls, 7);
+    assert.equal(
+      task.state,
+      'ready',
+      JSON.stringify(task.payload.preview.issues),
+    );
+    const confirm = base + '/forms/' + task.id + '/confirm';
+    const [x, y] = await Promise.all(
+      [1, 2].map(() =>
+        h.call<Task>(a, 'POST', confirm, { version: 1, confirm: true }, 201),
+      ),
+    );
+    assert.equal(x.result.itineraryId, y.result.itineraryId);
+    await h.call(a, 'GET', '/website/inquiries/' + x.result.inquiryId);
+    await h.call(a, 'GET', '/website/itineraries/' + x.result.itineraryId);
+    const append = await h.call<Task>(
+      a,
+      'POST',
+      base + '/forms',
+      {
+        sessionId: s.id,
+        requestId: randomUUID(),
+        messages: [q.requestId],
+        inquiryId: x.result.inquiryId,
+      },
+      201,
+    );
+    const next = await h.call(
+      a,
+      'POST',
+      base + '/sessions',
+      { continued: s.id },
+      201,
+    );
+    await h.call(a, 'PUT', base + '/forms/' + append.id, {
+      action: 'move',
+      sessionId: next.id,
+      version: 1,
+    });
+    await h.call(
+      a,
+      'POST',
+      base + '/forms/' + append.id + '/confirm',
+      { version: 1, confirm: true },
+      409,
+      'CONFLICT',
+    );
+    await h.call(
+      a,
+      'POST',
+      base + '/forms/' + append.id + '/confirm',
+      { version: 2, confirm: true },
+      201,
+    );
+    assert.equal(
+      (await h.db.query<unknown[]>('SELECT id FROM website_inquiries')).length,
+      1,
+    );
+    assert.equal(
+      (await h.db.query<unknown[]>('SELECT id FROM website_itineraries'))
+        .length,
+      2,
+    );
+    await h.call(manager, 'DELETE', path, { confirm: true });
+    assert.match(
+      (await h.call<Session>(a, 'GET', session)).turns[0].answer,
+      /失效/,
+    );
+    for (const view of [
+      'features',
+      'turns',
+      'sessions',
+      'calls',
+      'people',
+      'models',
+      'day',
+      'month',
+      'quality',
+    ]) {
+      const usage = await h.call<{ summary: { tokens: number } }>(
+        manager,
+        'GET',
+        base + '/usage?view=' + view,
+      );
+      assert.equal(usage.summary.tokens, calls * 100 + 200);
+      assert(!JSON.stringify(usage).includes('测试客人'));
+    }
+    // Lifetime figures span the whole session, even on a filtered page.
+    const primary = await h.call(a, 'POST', base + '/sessions', {}, 201);
+    const otherSession = await h.call(a, 'POST', base + '/sessions', {}, 201);
+    const noUsage = await h.call(a, 'POST', base + '/sessions', {}, 201);
+    for (const [sessionId, model, tokens, cost] of [
+      [primary.id, 'page-test', 30, 0.2],
+      [primary.id, 'other-test', 70, 0.7],
+      [otherSession.id, 'page-test', 10, 0.1],
+    ] as const) {
+      await h.db.query(
+        `INSERT INTO website_ai_calls
+        (id,started_at,session_id,feature,step,model,outcome,retry,elapsed_ms,usage)
+        VALUES ($1,now(),$2,'assistant','answer',$3,'success',0,10,$4)`,
+        [
+          randomUUID(),
+          sessionId,
+          model,
+          { total: tokens, estimatedCost: cost },
+        ],
+      );
+    }
+    await h.db.query(
+      `INSERT INTO website_ai_turns
+      (id,session_id,seq,kind,question,refs,state)
+      VALUES ($1,$2,1,'chat','test',$3,'done'),($4,$2,2,'chat','test',$5,'done')`,
+      [
+        randomUUID(),
+        primary.id,
+        [otherSession.id, noUsage.id],
+        randomUUID(),
+        [otherSession.id],
+      ],
+    );
+    const page = (filter: string) =>
+      h.call<{
+        total: number;
+        summary: { tokens: number };
+        list: {
+          key: string;
+          tokens: number;
+          cost: string;
+          lifetimeCost: string | null;
+          lifetimeTokens: number | null;
+          refs: string[] | null;
+        }[];
+      }>(
+        manager,
+        'GET',
+        base + '/usage?view=sessions&pageSize=1&sort=cost&' + filter,
+      );
+    const filter = 'feature=assistant&model=page-test&page=';
+    const first = await page(filter + '1');
+    assert.equal(first.total, 2);
+    assert.equal(first.summary.tokens, 40);
+    const row = first.list[0];
+    assert.equal(row.key, primary.id);
+    assert.equal(row.tokens, 30);
+    assert.equal(row.cost, '0.2');
+    assert.equal(row.lifetimeTokens, 100);
+    assert.equal(row.lifetimeCost, '0.9');
+    assert.deepEqual(row.refs, [otherSession.id, noUsage.id].sort());
+    const second = await page(filter + '2');
+    assert.equal(second.list[0].key, otherSession.id);
+    assert.equal(second.list[0].lifetimeTokens, 10);
+    assert.equal(second.list[0].refs, null);
+    const beyond = await page(filter + '3');
+    assert.deepEqual(beyond.list, []);
+    assert.equal(beyond.total, 2);
+    assert.equal(beyond.summary.tokens, 40);
+    const empty = await page('sessionId=' + noUsage.id);
+    assert.equal(empty.total, 0);
+    assert.deepEqual(empty.list, []);
+    await h.db.query('UPDATE website_ai_sessions SET rounds=99 WHERE id=$1', [
+      s.id,
+    ]);
+    const req = () =>
+      h.call(
+        a,
+        'POST',
+        session + '/turns',
+        { ...q, requestId: randomUUID() },
+        201,
+      );
+    const sent = await Promise.allSettled([req(), req()]);
+    assert.equal(sent.filter((r) => r.status === 'fulfilled').length, 1);
+    const done = await h.call<Session>(a, 'GET', session);
+    assert.equal(done.rounds, 100);
+    await h.call(a, 'DELETE', session, {
+      confirm: true,
+      version: done.version,
+      references: [next.id],
+    });
+    await h.call(a, 'GET', session, undefined, 404, 'NOT_FOUND');
+    const blank = await h.call(
+      a,
+      'POST',
+      base + '/entries',
+      {
+        title: '未填核实日',
+        category: '经验',
+        body: '测试',
+        source: '模拟',
+      },
+      201,
+    );
+    const blankPath = base + '/entries/' + blank.id;
+    await h.call(a, 'POST', blankPath + '/submit', { version: 1 }, 201);
+    const reviewed = await h.call<{ draft: Checked }>(
+      manager,
+      'POST',
+      blankPath + '/approve',
+      { version: 2 },
+      201,
+    );
+    assert.match(reviewed.draft.checkedOn ?? '', /^\d{4}-\d{2}-\d{2}$/);
+    await h.call(manager, 'POST', blankPath + '/publish', { version: 3 }, 201);
+    await checkUsage(manager, a, b);
+    await checkBatches(a, manager, b);
+    await checkHistory(a);
+    const models = h.get(Models);
+    const config = { ...(await models.current()), workspace: 'ws-test' };
+    const published = await h.db.query<{ id: string; version: number }[]>(
+      'SELECT id,published AS version FROM website_kb_entries WHERE published IS NOT NULL LIMIT 2',
+    );
+    assert.equal(published.length, 2);
+    const previousFetch = globalThis.fetch;
+    let vectorCalls = 0;
+    try {
+      globalThis.fetch = (_url, init) => {
+        vectorCalls++;
+        assert(typeof init?.body === 'string');
+        const payload = JSON.parse(init.body) as { input: string[] };
+        assert.deepEqual(payload.input, ['first', 'second']);
+        return Promise.resolve(
+          Response.json({
+            data: [1, 0].map((index) => ({
+              index,
+              embedding: Array<number>(config.dimensions).fill(index + 1),
+            })),
+            usage: { total_tokens: 2 },
+          }),
+        );
+      };
+      await models.indexBatch(
+        config,
+        published.map((row, i) => ({ ...row, body: i ? 'second' : 'first' })),
+      );
+      assert.equal(vectorCalls, 1);
+      const vectors = await h.db.query<{ id: string; n: number }[]>(
+        'SELECT entry_id AS id,embedding[1] AS n FROM website_kb_vectors WHERE entry_id=ANY($1::uuid[])',
+        [published.map((row) => row.id)],
+      );
+      assert.deepEqual(
+        published.map((row) => vectors.find((v) => v.id === row.id)?.n),
+        [1, 2],
+      );
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+    general = 'chat';
+    const [mail] = await h.db.query<{ id: string; messageId: string }[]>(
+      `WITH thread AS (
+         INSERT INTO mail_threads(mailbox,subject,customer_email,last_at,has_inbound,owner_id)
+         VALUES ('inbox@example.test','Test','client@example.test',now(),true,$1) RETURNING id)
+       INSERT INTO mail_messages(thread_id,direction,state,subject,sender)
+       SELECT id,'inbound','received','Test','{"email":"client@example.test"}' FROM thread
+       RETURNING thread_id AS id, id AS "messageId"`,
+      [b.id],
+    );
+    const [whatsapp] = await h.db.query<{ id: string }[]>(
+      `WITH account AS (
+         INSERT INTO whatsapp_accounts(space_id,waba_id,phone) VALUES('test-space','test-waba','0000000000') RETURNING id),
+       contact AS (
+         INSERT INTO whatsapp_contacts(account_id,name,bsuid) SELECT id,'Test','ZZ.test' FROM account RETURNING id,account_id)
+       INSERT INTO whatsapp_conversations(account_id,contact_id,owner_id)
+       SELECT account_id,id,$1 FROM contact RETURNING id`,
+      [b.id],
+    );
+    for (const actor of [a, manager, admin]) {
+      const sessionId = (
+        await h.call(actor, 'POST', base + '/sessions', {}, 201)
+      ).id;
+      const message = randomUUID();
+      await h.call(
+        actor,
+        'POST',
+        base + '/sessions/' + sessionId + '/turns',
+        { ...q, requestId: message },
+        201,
+      );
+      const start = () => ({
+        sessionId,
+        messages: [message],
+        requestId: randomUUID(),
+      });
+      const forms = base + '/forms';
+      if (actor === a) {
+        await h.call(
+          actor,
+          'POST',
+          forms,
+          { ...start(), ownerId: b.id },
+          403,
+          'AUTH_FORBIDDEN',
+        );
+        const cancel = start();
+        const path = forms + '/' + cancel.requestId;
+        whileWaiting(async () => {
+          const stopped = await h.call<Task>(actor, 'PUT', path, {
+            version: 1,
+            action: 'cancel',
+          });
+          assert.equal(stopped.state, 'cancelled');
+        });
+        const late = await h.call<Task>(actor, 'POST', forms, cancel, 201);
+        assert.equal(late.state, 'cancelled');
+        assert.equal(late.payload, null);
+        assert.deepEqual(
+          await h.db.query('SELECT state FROM website_ai_turns WHERE id=$1', [
+            cancel.requestId,
+          ]),
+          [{ state: 'stopped' }],
+        );
+        const draft = await h.call<Task>(actor, 'POST', forms, start(), 201);
+        const correction = {
+          requestId: randomUUID(),
+          version: draft.version,
+          action: 'correct',
+          note: '改为2人',
+        };
+        const edit = forms + '/' + draft.id;
+        whileWaiting(async () => {
+          await h.db.query(
+            'SELECT id FROM website_ai_forms WHERE id=$1 FOR UPDATE NOWAIT',
+            [draft.id],
+          );
+          assert.equal(
+            (await h.call<Task>(actor, 'PUT', edit, correction)).state,
+            'processing',
+          );
+        });
+        const count: number = calls;
+        const corrected = await h.call<Task>(actor, 'PUT', edit, correction);
+        assert.equal(calls, count + 1);
+        assert.equal(corrected.version, draft.version + 1);
+        assert.equal(corrected.state, 'ready');
+        // Archiving the session while a correction is in flight must not erase the last preview.
+        whileWaiting(async () => {
+          const sessionPath = base + '/sessions/' + sessionId;
+          const row = await h.call<Session>(actor, 'GET', sessionPath);
+          await h.call(actor, 'PUT', sessionPath, {
+            version: row.version,
+            archived: true,
+          });
+        });
+        await h.call(
+          actor,
+          'PUT',
+          edit,
+          {
+            ...correction,
+            requestId: randomUUID(),
+            version: corrected.version,
+          },
+          409,
+          'CONFLICT',
+        );
+        const recovered = await h.call<Task>(actor, 'GET', edit);
+        assert.equal(recovered.state, corrected.state);
+        assert.deepEqual(recovered.payload, corrected.payload);
+        assert(recovered.version > corrected.version);
+        continue;
+      }
+      await h.call(actor, 'POST', forms, start(), 400, 'VALIDATION_ERROR');
+      await h.call(
+        actor,
+        'POST',
+        forms,
+        { ...start(), ownerId: other.id },
+        400,
+        'VALIDATION_ERROR',
+      );
+      await h.call(
+        actor,
+        'POST',
+        forms,
+        { ...start(), ownerId: b.id, inquiryId: x.result.inquiryId },
+        400,
+        'VALIDATION_ERROR',
+      );
+      await h.call(
+        b,
+        'POST',
+        forms,
+        { ...start(), ownerId: b.id },
+        404,
+        'NOT_FOUND',
+      );
+      const source =
+        actor === manager
+          ? { ...mail, channel: 'mail', version: 1 }
+          : { ...whatsapp, channel: 'whatsapp', version: 1 };
+      const fromInbox = await h.call<Task>(
+        actor,
+        'POST',
+        forms,
+        { ...start(), source },
+        201,
+      );
+      const linked = await h.call<Task>(
+        actor,
+        'POST',
+        forms + '/' + fromInbox.id + '/confirm',
+        { version: fromInbox.version, confirm: true },
+        201,
+      );
+      const assigned = await h.call<{ ownerId: string }>(
+        actor,
+        'GET',
+        '/website/inquiries/' + linked.result.inquiryId,
+      );
+      assert.equal(assigned.ownerId, b.id);
+      await h.db.query(
+        "UPDATE website_inquiries SET status='archived' WHERE id=$1",
+        [linked.result.inquiryId],
+      );
+      await h.call(
+        actor,
+        'POST',
+        forms,
+        { ...start(), inquiryId: linked.result.inquiryId },
+        403,
+        'AUTH_FORBIDDEN',
+      );
+      for (const create of [true, false]) {
+        const expected = create ? b.id : a.id;
+        const task = await h.call<Task>(
+          actor,
+          'POST',
+          forms,
+          {
+            ...start(),
+            ...(create
+              ? { ownerId: expected }
+              : { inquiryId: x.result.inquiryId }),
+          },
+          201,
+        );
+        assert.equal(
+          task.state,
+          'ready',
+          JSON.stringify(task.payload.preview.issues),
+        );
+        const url = forms + '/' + task.id;
+        await h.call(b, 'GET', url, undefined, 404, 'NOT_FOUND');
+        const input = { version: task.version, confirm: true };
+        const saved = await h.call<Task>(
+          actor,
+          'POST',
+          url + '/confirm',
+          input,
+          201,
+        );
+        const retry = await h.call<Task>(
+          actor,
+          'POST',
+          url + '/confirm',
+          input,
+          201,
+        );
+        assert.deepEqual(retry.result, saved.result);
+        if (!create) assert.equal(saved.result.inquiryId, x.result.inquiryId);
+        const inquiry = await h.call<{ ownerId: string; businessUnit: string }>(
+          actor,
+          'GET',
+          '/website/inquiries/' + saved.result.inquiryId,
+        );
+        assert.equal(inquiry.ownerId, expected);
+        assert.equal(inquiry.businessUnit, 'website');
+      }
+    }
+    console.log(
+      'Assistant upgrade and isolation passed',
+      h.requests,
+      'HTTP checks',
+    );
+  } finally {
+    globalThis.fetch = real;
+    await h.close();
+  }
+}
+void main().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

@@ -947,7 +947,16 @@ async function main() {
     );
     assert.equal(draft.attachments.length, 0);
     await sync.poll();
-    for (const [name, bytes] of files) draft = await attach(name, bytes);
+    const batchForm = new FormData();
+    for (const [name, bytes] of files)
+      batchForm.append('files', new Blob([new Uint8Array(bytes)]), name);
+    draft = await h.call<MailMessage>(
+      alice,
+      'POST',
+      draftPath + '/attachments/batch',
+      batchForm,
+      201,
+    );
     assert.equal(draft.attachments.length, 2);
     await Promise.all(
       [1, 2].map(() =>
