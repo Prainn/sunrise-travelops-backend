@@ -1514,8 +1514,12 @@ async function main() {
       [JSON.stringify([...cfg.cities, city]), cfg.version],
     );
     let calls = 0;
-    const formStub: { inputs: string[]; output?: object; noBalance?: boolean } =
-      { inputs: [] };
+    const formStub: {
+      inputs: string[];
+      output?: object;
+      entry?: object;
+      noBalance?: boolean;
+    } = { inputs: [] };
     let duringModel: (() => Promise<void>) | undefined;
     function whileWaiting(check: () => Promise<void>) {
       duringModel = async () => {
@@ -1540,58 +1544,60 @@ async function main() {
       calls++;
       await duringModel?.();
       const answer =
-        step === 'route'
-          ? general
-            ? { scope: general }
-            : { scope: 'knowledge', terms: ['避峰'] }
-          : step === 'form'
-            ? (formStub.output ?? {
-                country: '马来西亚',
-                plannedDays: 1,
-                requirements: '测试城一日游',
-                days: [{ number: 1, depart: '测试城', end: '测试城' }],
-              })
-            : step === 'extract'
-              ? {
-                  rows: [
-                    {
-                      i: 0,
-                      items: [
-                        {
-                          kind: 'whole',
-                          title: '避峰',
-                          category: '行程',
-                        },
-                      ],
-                    },
-                    { i: 1, items: [] },
-                    {
-                      i: 2,
-                      items: [
-                        {
-                          kind: 'conflict',
-                          title: '同日单程票价',
-                          claims: ['单程15元', '单程30元'],
-                          values: ['15', '30'],
-                        },
-                      ],
-                    },
-                    {
-                      i: 3,
-                      items: [
-                        {
-                          kind: 'conflict',
-                          title: '票价',
-                          claims: ['单程15元', '单程30元'],
-                          values: ['15', '30'],
-                        },
-                      ],
-                    },
-                  ],
-                }
-              : general
-                ? { answer: '普通交流' }
-                : { answer: '测试完成', citations: [0] };
+        step === 'answer' && formStub.entry
+          ? formStub.entry
+          : step === 'route'
+            ? general
+              ? { scope: general }
+              : { scope: 'knowledge', terms: ['避峰'] }
+            : step === 'form'
+              ? (formStub.output ?? {
+                  country: '马来西亚',
+                  plannedDays: 1,
+                  requirements: '测试城一日游',
+                  days: [{ number: 1, depart: '测试城', end: '测试城' }],
+                })
+              : step === 'extract'
+                ? {
+                    rows: [
+                      {
+                        i: 0,
+                        items: [
+                          {
+                            kind: 'whole',
+                            title: '避峰',
+                            category: '行程',
+                          },
+                        ],
+                      },
+                      { i: 1, items: [] },
+                      {
+                        i: 2,
+                        items: [
+                          {
+                            kind: 'conflict',
+                            title: '同日单程票价',
+                            claims: ['单程15元', '单程30元'],
+                            values: ['15', '30'],
+                          },
+                        ],
+                      },
+                      {
+                        i: 3,
+                        items: [
+                          {
+                            kind: 'conflict',
+                            title: '票价',
+                            claims: ['单程15元', '单程30元'],
+                            values: ['15', '30'],
+                          },
+                        ],
+                      },
+                    ],
+                  }
+                : general
+                  ? { answer: '普通交流' }
+                  : { answer: '测试完成', citations: [0] };
       return Promise.resolve(
         Response.json({
           usage: {
@@ -2452,6 +2458,140 @@ async function main() {
         assert.equal(inquiry.ownerId, expected);
         assert.equal(inquiry.businessUnit, 'website');
       }
+    }
+    {
+      const session = await h.call<Session>(
+        a,
+        'POST',
+        base + '/sessions',
+        {},
+        201,
+      );
+      const path = base + '/sessions/' + session.id + '/turns';
+      const message = {
+        requestId: randomUUID(),
+        question:
+          "邮件：Hi, I'm Alice Walker. We need a car on June 4 and 5, 2027 in Kunming.",
+        intake: true,
+      };
+      general = undefined;
+      formStub.entry = {
+        country: 'Canada',
+        period: true,
+        requirements: true,
+        schedule: 'none',
+        answer: '自拟日程',
+        days: [{ number: 1, depart: '测试城' }],
+      };
+      const count = Number(calls);
+      const response = await h.call<Session>(a, 'POST', path, message, 201);
+      const check = response.turns[0];
+      assert.equal(check.state, 'done', check.answer);
+      assert.equal(check.metrics.intake, true);
+      assert.deepEqual(check.metrics.missing, ['country', 'days']);
+      assert.equal(check.metrics.resources, undefined);
+      assert.deepEqual(check.sources, []);
+      assert.doesNotMatch(check.answer, /自拟日程|加拿大|测试城/);
+      await h.call(a, 'POST', path, message, 201);
+      await h.call(
+        a,
+        'POST',
+        path,
+        { ...message, intake: false },
+        409,
+        'CONFLICT',
+      );
+      assert.equal(calls, count + 1);
+      const choose = (role: string) => ({
+        sessionId: session.id,
+        requestId: randomUUID(),
+        messages: [{ turnId: message.requestId, role }],
+      });
+      await h.call(
+        a,
+        'POST',
+        formsPath,
+        choose('assistant'),
+        400,
+        'VALIDATION_ERROR',
+      );
+      formStub.output = {
+        country: '加拿大',
+        plannedDays: 2,
+        requirements: '昆明包车',
+        serviceDates: ['2027-06-04', '2027-06-05'],
+        days: [{ number: 1, depart: '测试城', end: '测试城' }],
+      };
+      const draft = await h.call<Task>(
+        a,
+        'POST',
+        formsPath,
+        choose('user'),
+        201,
+      );
+      assert.equal(draft.state, 'incomplete');
+      assert.equal(draft.payload.fields.country, undefined);
+      assert(!draft.payload.fields.days?.length);
+      assert.equal(draft.payload.fields.startDate, '2027-06-04');
+      assert.equal(draft.payload.fields.serviceDates, null);
+      assert.deepEqual(draft.payload.original, [message.question]);
+      formStub.entry = {
+        country: '法国',
+        period: true,
+        requirements: true,
+        schedule: 'complete',
+      };
+      const update = {
+        ...message,
+        requestId: randomUUID(),
+        question: '客人来自法国。两天都在昆明用车。',
+      };
+      const done = await h.call<Session>(a, 'POST', path, update, 201);
+      assert.deepEqual(done.turns.at(-1)!.metrics.missing, []);
+      formStub.output = {
+        ...formStub.output,
+        country: '法国',
+        days: [
+          {
+            number: 1,
+            end: '测试城',
+            transport: [{ name: '专车', mode: 'private_vehicle' }],
+          },
+          { number: 2, depart: '测试城', end: '测试城' },
+        ],
+      };
+      const selection = choose('user');
+      const preview = await h.call<Task>(
+        a,
+        'POST',
+        formsPath,
+        {
+          ...selection,
+          messages: [
+            ...selection.messages,
+            { turnId: update.requestId, role: 'user' },
+          ],
+        },
+        201,
+      );
+      assert.equal(preview.state, 'incomplete');
+      assert.equal(
+        preview.payload.preview.issues.filter((x) => /核对当天顺序/.test(x))
+          .length,
+        1,
+      );
+      assert(
+        !preview.payload.preview.issues.some((x) => /城市还没有填写/.test(x)),
+      );
+      await h.call(
+        a,
+        'POST',
+        formsPath + '/' + preview.id + '/confirm',
+        { version: preview.version, confirm: true },
+        409,
+        'CONFLICT',
+      );
+      formStub.entry = undefined;
     }
     formStub.output = { requirements: '云南游', unresolved: [] };
     await checkFormMessages(a, b, formStub.inputs);

@@ -498,12 +498,36 @@ export async function preview(
       }
       return matches[0];
     };
+    // The day and a single vehicle share a route editor. Ask once without
+    // treating missing endpoints as valid, or hiding a bad city selection.
+    const leg = d.transport.length === 1 ? d.transport[0] : undefined;
+    const gaps =
+      leg && (!leg.from || !leg.to)
+        ? [
+            !d.depart && '当天出发城市',
+            !d.end && '当天到达城市',
+            !leg.from && '这段交通的起点',
+            !leg.to && (leg.from ? '这段交通的终点' : '终点'),
+          ].filter(Boolean)
+        : [];
+    if (gaps.length > 1) {
+      const target = !d.depart ? 'depart' : !d.end ? 'end' : 'transport';
+      issue(
+        at + '请补齐' + gaps.join('、') + '，并核对当天顺序',
+        target,
+        d.number,
+        target === 'transport' ? 0 : undefined,
+      );
+    }
     const city = (
       name: string,
       field: string,
       description: string,
       index?: number,
-    ) => find(config.cities, name, field, description, index)?.id ?? '';
+    ) =>
+      !name && gaps.length > 1 && ['depart', 'end', 'transport'].includes(field)
+        ? ''
+        : (find(config.cities, name, field, description, index)?.id ?? '');
     const departCityId = city(d.depart, 'depart', '出发城市'),
       endCityId = city(d.end, 'end', '到达城市'),
       viaCityIds = d.via.map((name, i) => city(name, 'via', '途经城市', i)),
@@ -689,6 +713,8 @@ export async function preview(
         ),
         toCityId = city(t.to, 'transport', t.name + '的到达城市', index);
       if (
+        departCityId &&
+        endCityId &&
         fromCityId &&
         toCityId &&
         (!route.includes(fromCityId) || !route.includes(toCityId))

@@ -39,7 +39,7 @@ export const lookup = z
   })
   .transform((q) => ({
     ...q,
-    resources: ['resources', 'both', 'recommend', 'entry'].includes(q.scope),
+    resources: ['resources', 'both', 'recommend'].includes(q.scope),
     knowledge: ['resources', 'knowledge', 'both', 'recommend'].includes(
       q.scope,
     ),

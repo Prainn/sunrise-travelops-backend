@@ -19,6 +19,11 @@ import {
   type Fields,
 } from './form-preview';
 import { contacts, correspondence, reconcile } from './form-arrangements';
+import {
+  keepEntryGaps,
+  normalizeServiceDates,
+  type EntryGap,
+} from './form-entry';
 import { cityRangePlan } from './form-day-ranges';
 import {
   checkVersion,
@@ -87,6 +92,7 @@ type Job = {
   note?: string;
   patch?: Fields;
   previous?: Task;
+  missing?: EntryGap[];
 };
 
 function managesWebsite(u: User) {
@@ -261,7 +267,11 @@ export class Forms {
         "INSERT INTO website_ai_forms(id,session_id,owner_id,identity_id,state,payload) VALUES ($1,$2,$3,$4,'processing',$5)",
         [q.requestId, s.id, u.id, u.identityId, payload],
       );
-      return { id: q.requestId, version: 1, payload, turn };
+      // An explicitly selected draft can add material that was absent in the intake.
+      const missing = selected.every((message) => message.role === 'user')
+        ? turns.at(-1)?.missing
+        : undefined;
+      return { id: q.requestId, version: 1, payload, turn, missing };
     });
     return 'turn' in job ? this.fill(u, job) : job;
   }
@@ -401,6 +411,7 @@ export class Forms {
     const q = payload.start;
     try {
       const extracted = await this.extract(u, job);
+      if (job.missing) keepEntryGaps(extracted, job.missing);
       return await this.db.transaction(async (m) => {
         const task = await this.lookup(m, u, id, true);
         if (task.state !== 'processing' || task.version !== job.version)
@@ -410,6 +421,7 @@ export class Forms {
         await this.checkAnswers(m, u, payload);
         const target = await this.access(m, u, q);
         const { config, catalog } = await this.site.snapshot(m, 'website');
+        if (!job.previous && !target.existing) normalizeServiceDates(extracted);
         const outline =
           job.note ??
           (!job.previous && payload.original.length === 1

@@ -229,8 +229,15 @@ function reconcileBreakfastSummary(
 }
 
 // Keep stated flight times attached to flights, never to the car leaving the hotel.
-function flightWording(text: string) {
-  return text.replace(
+function flightWording(text: string, departures: ReadonlySet<string>) {
+  const labeled = text.replace(
+    /(?<![\d:])(?:航班\s*)?((?:[01]?\d|2[0-3]):[0-5]\d)\s*(?:航班\s*)?(专车)?送机/g,
+    (phrase: string, time: string, car?: string) =>
+      departures.has(time)
+        ? (car ?? '') + '送机，航班 ' + time + ' 起飞'
+        : phrase,
+  );
+  return labeled.replace(
     /(?<![\d:])(?:航班\s*)?(?:(上午|下午|晚上)\s*)?((?:[01]?\d|2[0-3]):[0-5]\d)\s*((?:从[\p{Script=Han}]{1,8})?)起飞(?:[，,]\s*)?(专车)?送机(?=[，,。；;\n]|$)/gu,
     (
       _match,
@@ -246,66 +253,18 @@ function flightWording(text: string) {
   );
 }
 
-// Reconcile only a direct contradiction of this message. Do not infer facts
-// from a previous guest, or change an independently supplied pickup time.
-export function reviewEntryReply(
-  answer: string,
-  question: string,
-  firstTurn = true,
-) {
-  answer = flightWording(answer).replace(/； *(?=[\d\p{Script=Han}])/gu, '。');
-  if (!/抵达前|到达前|接机前/.test(question))
-    answer = answer.replace(
-      /(?:抵达|到达)前无游览[。，]\s*(?=\d{1,2}:\d{2}\s*抵达)/g,
-      '',
-    );
-  // A car preference is not a sightseeing request. Strip only a generic
-  // arrival-day addition when no city tour was mentioned.
-  if (
-    firstTurn &&
-    /接机/.test(question) &&
-    !/市内(?:专车)?游|市区游|接机.{0,12}(?:游览|参观|逛|游玩)|city tour|sightseeing/i.test(
-      question,
-    )
-  )
-    answer = answer.replace(
-      /((?:专车)?接机)[，,、]\s*市内专车游览(?=[。，,\n]|$)/g,
-      '$1',
-    );
-  const room = requestedRoom(question);
-  if (room && !answer.includes(room)) {
-    answer = correctRoomLabel(answer, room).replace(
-      /(?:具体)?(?:房型|床型)(?:尚未确定|待定|待确认|未定)/g,
-      room,
-    );
-  }
-  const departures = new Set(
-    [
-      ...question.matchAll(
-        /(?:\b(?:fly (?:out|home)|flight[^\n.]{0,28}?(?:leaves|departs|takes off))\b|起飞(?:时间)?|离港(?:时间)?)[^\d\n。；;]{0,15}((?:[01]?\d|2[0-3]):[0-5]\d)(?!\d|\s*(?:am|pm)\b)/gi,
-      ),
-    ].map((m) => m[1]),
-  );
-  for (const match of question.matchAll(
+// Only times explicitly given as take-off times can disambiguate a generated transfer.
+function statedDepartures(source: string) {
+  const times = new Set<string>();
+  for (const match of source.matchAll(
+    /(?:\b(?:fly (?:out|home)|flight[^\n.]{0,28}?(?:leaves|departs|takes off))\b|起飞(?:时间)?|离港(?:时间)?)[^\d\n。；;]{0,15}((?:[01]?\d|2[0-3]):[0-5]\d)(?!\d|\s*(?:am|pm)\b)/gi,
+  ))
+    times.add(match[1]);
+  for (const match of source.matchAll(
     /(?<!\d)((?:[01]?\d|2[0-3]):[0-5]\d)\s*(?:起飞|离港)/g,
   ))
-    departures.add(match[1]);
-  if (
-    departures.size === 1 &&
-    !/\b(?:[ap]\.?m\.?|instead|except)\b|几点送机|何时送机/i.test(question)
-  ) {
-    const [time] = departures;
-    answer = answer.replace(
-      new RegExp(
-        '(?<![0-9:])' +
-          time +
-          '\\s*(?:专车)?送机(?:离开)?(?:，送机后行程结束)?',
-        'g',
-      ),
-      '送机，航班 ' + time + ' 起飞',
-    );
-  }
-  return answer;
+    times.add(match[1]);
+  return times;
 }
 
 function guideForWholeTrip(source: string) {
@@ -374,6 +333,15 @@ function isPrivateTransfer(leg: Day['transport'][number]) {
   );
 }
 
+function genericCar(leg: Day['transport'][number]) {
+  return (
+    (leg.mode === 'private_vehicle' || leg.mode === 'other') &&
+    !leg.pickup &&
+    !leg.dropoff &&
+    /^(?:市内|市区|全天)?(?:用车|专车)$/.test(leg.name)
+  );
+}
+
 function isLocalCar(leg: Day['transport'][number]) {
   return (
     leg.mode === 'private_vehicle' &&
@@ -430,15 +398,24 @@ function completeLocalTransfers(day: Day, localCar: boolean) {
     });
   const [car] = day.transport;
   if (
-    localCar &&
     localDay &&
     day.transport.length === 1 &&
-    car.mode === 'private_vehicle' &&
-    !car.pickup &&
-    !car.dropoff &&
-    /^(?:市内|市区|全天)?(?:用车|专车)$/.test(car.name)
-  )
-    car.order = 0;
+    genericCar(car) &&
+    !day.via.length &&
+    day.depart === onlyCity &&
+    day.end === onlyCity
+  ) {
+    const unspecified = !car.from || !car.to;
+    car.from ||= onlyCity;
+    car.to ||= onlyCity;
+    car.mode = 'private_vehicle';
+    if (
+      car.fee === 'UNKNOWN' &&
+      (unspecified || localCar || car.order === undefined) &&
+      !/\d{1,2}:\d{2}|上午|下午|晚间/.test(day.internal)
+    )
+      car.order = 0;
+  }
   for (const leg of day.transport) {
     if (leg.mode !== 'other' && leg.mode !== 'private_vehicle') continue;
     if (leg.mode === 'other' && /^专车/.test(leg.name))
@@ -654,7 +631,13 @@ function sameCityStart(
     day.noStay ||
     prior.noStay ||
     !day.visits.length ||
-    day.transport.length ||
+    day.transport.length > 1 ||
+    day.transport.some(
+      (leg) =>
+        !genericCar(leg) ||
+        (leg.from && leg.from !== day.end) ||
+        (leg.to && leg.to !== day.end),
+    ) ||
     day.via.length ||
     !consecutiveServiceDays(dates, day.number)
   )
@@ -690,6 +673,7 @@ export function reconcile(
   const tier = requestedTier(source);
   const room = requestedRoom(source);
   const breakfastStated = statedBreakfast(source);
+  const departures = statedDepartures(source);
   // An explicit request for a single room takes precedence over a mistaken
   // translation on the first pass, never over a previous or manual decision.
   const singleRoom =
@@ -716,18 +700,39 @@ export function reconcile(
     f.requirements !== previous.requirements &&
     patch?.requirements === undefined
   ) {
-    f.requirements = flightWording(f.requirements);
+    f.requirements = flightWording(f.requirements, departures);
     if (room && singleRoom)
       f.requirements = correctRoomLabel(f.requirements, room);
   }
   if (f.unresolved?.length) {
+    // The hotel control already blocks saving until a name is selected. Only
+    // fold a generic selection reminder, never a separate question about a room.
+    const needsHotel = f.days?.some(
+      (d) => !d.noStay && d.hotels.some((h) => !h.name),
+    );
     f.unresolved = f.unresolved.filter((message) => {
+      if (
+        needsHotel &&
+        /^(?:(?:[一二三四五六七八九十两\d]+晚|各晚|两晚|入住)的?)?酒店(?:的?具体)?(?:名称|名字|名)?(?:尚未|还没|未|待|需|需要)(?:由)?(?:计调)?(?:选择|选定|指定|提供|确定|确认|填写|选|定)[。？?]?$/.test(
+          message.trim(),
+        )
+      )
+        return false;
       if (!timetableMissingOnly(message)) return true;
       changes.push(message.replace(/[。.]+$/, '') + '，可在保存草稿后补充。');
       return false;
     });
   }
   const issues: string[] = [];
+  const ambiguous = f.requirements?.match(
+    /(?:(?:航班\s*)?(?:[01]?\d|2[0-3]):[0-5]\d\s*航班|航班\s*(?:[01]?\d|2[0-3]):[0-5]\d)\s*(?:专车)?送机/,
+  );
+  if (ambiguous)
+    issues.push(
+      '摘要中的「' +
+        ambiguous[0] +
+        '」是起飞时间还是送机时间？请在摘要里写明。',
+    );
   const oldNames = new Map<string, Set<string>>();
   const stale = new Set(priorHotelConflicts);
   if (config) {
@@ -806,7 +811,7 @@ export function reconcile(
     if (!edited && before !== day) {
       modelDays.add(day.number);
       if (day.internal !== before?.internal)
-        day.internal = flightWording(day.internal);
+        day.internal = flightWording(day.internal, departures);
       if (guide && !day.guide && !before) day.guide = guide;
       if (!before) airportTime(day, f, source);
       day.via = [...new Set(day.via)].filter(

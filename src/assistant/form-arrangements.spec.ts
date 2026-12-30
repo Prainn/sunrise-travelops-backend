@@ -6,7 +6,6 @@ import {
   correspondence,
   reconcile,
   requestedTier,
-  reviewEntryReply,
   statedHotel,
 } from './form-arrangements';
 import {
@@ -22,9 +21,9 @@ import { mask } from './shared';
 import { lookup } from './retrieval';
 
 describe('从所选消息填写独立站询盘和行程', () => {
-  it('录入时只查资源，规划和查价仍可检索已发布的经验', () => {
+  it('录入只检查资料，规划和查价仍可检索资源与经验', () => {
     expect(lookup.parse({ scope: 'entry' })).toMatchObject({
-      resources: true,
+      resources: false,
       knowledge: false,
     });
     expect(lookup.parse({ scope: 'recommend' })).toMatchObject({
@@ -164,14 +163,6 @@ describe('从所选消息填写独立站询盘和行程', () => {
       ]),
     ).toBeUndefined();
   });
-  it('接机后不会仅因全程专车出现市内游览，客人点名的行程仍保留', () => {
-    const answer = '20 日 12:25 抵达，专车接机，市内专车游览。住成都。';
-    expect(reviewEntryReply(answer, '20 日成都接机，全程市内用专车。')).toBe(
-      '20 日 12:25 抵达，专车接机。住成都。',
-    );
-    expect(reviewEntryReply(answer, '接机后安排市内游。')).toBe(answer);
-    expect(reviewEntryReply(answer, '接机改为下午。', false)).toBe(answer);
-  });
   it('普通的自我描述、服务日期和证件不填作姓名或电话', () => {
     expect(
       contacts('I am travelling to Dali on 2027-04-14. 护照 E12345678'),
@@ -235,35 +226,25 @@ describe('从所选消息填写独立站询盘和行程', () => {
     const manual = { requirements: '18:35起飞送机。' };
     reconcile(manual, {}, '', manual);
     expect(manual.requirements).toBe('18:35起飞送机。');
-    const answer = '具体房型待定。18:50送机离开，送机后行程结束。';
-    expect(reviewEntryReply(answer, 'A twin room. We fly out at 18:50.')).toBe(
-      '双床房。送机，航班 18:50 起飞。',
-    );
+    const check = (text: string, source: string) => {
+      const f = { requirements: text };
+      reconcile(f, {}, source);
+      return f.requirements;
+    };
     expect(
-      reviewEntryReply(
-        '18:50送机。',
-        'Our flight on June 11 now leaves at 18:50.',
-      ),
+      check('18:50送机。', 'Our flight on June 11 now leaves at 18:50.'),
     ).toBe('送机，航班 18:50 起飞。');
+    expect(check('18:50送机。', '客人指定18:50送机。')).toBe('18:50送机。');
     expect(
-      reviewEntryReply(answer, 'A twin or double room. 客人指定18:50送机。'),
-    ).toBe(answer);
-    expect(
-      reviewEntryReply(
-        '18:50送机。',
-        '18:50起飞。Our flight now leaves at 18:50.',
-      ),
-    ).toBe('送机，航班 18:50 起飞。');
-    expect(
-      reviewEntryReply('18:50送机。', '18:50起飞，另一位19:50起飞。'),
-    ).toBe('18:50送机。');
-    expect(reviewEntryReply(answer, '改成家庭房。19:50起飞。')).toBe(answer);
-    expect(
-      reviewEntryReply(
-        '14:00 专车送机。航班 18:50 起飞。',
-        'We fly home at 18:50.',
-      ),
+      check('14:00 专车送机。航班 18:50 起飞。', 'We fly home at 18:50.'),
     ).toBe('14:00 专车送机。航班 18:50 起飞。');
+    expect(check('5月14日18:45航班送机。', '14号回程航班改成18:45起飞。')).toBe(
+      '5月14日送机，航班 18:45 起飞。',
+    );
+    expect(check('18:45专车送机。', '航班20:45起飞。')).toBe('18:45专车送机。');
+    expect(check('回程航班16:10起飞，14:00送机。', '14:00送机。')).toBe(
+      '回程航班16:10起飞，14:00送机。',
+    );
   });
   it('区分用问句订含早房、询价与后续确认，保留按晚填写的早餐', () => {
     function checked(
@@ -353,11 +334,16 @@ describe('从所选消息填写独立站询盘和行程', () => {
     const source =
       'Could we have one double room in four-star hotels with breakfast?';
     const wrong = '全程一间双床房，含早餐。';
-    expect(reviewEntryReply(wrong, source)).toBe('全程一间大床房，含早餐。');
-    expect(reviewEntryReply('大床房 1 间。', 'One twin room.')).toBe(
-      '双床房 1 间。',
-    );
-    expect(reviewEntryReply(wrong, 'One double bed, please.')).toBe(
+    const sameBed = (text: string, requested: string) => {
+      const f = fields.parse({
+        requirements: text,
+        days: [{ number: 1, hotels: [{ name: '测试', room: '双床房' }] }],
+      });
+      reconcile(f, {}, requested);
+      return f.requirements;
+    };
+    expect(sameBed('大床房 1 间。', 'One twin room.')).toBe('双床房 1 间。');
+    expect(sameBed(wrong, 'One double bed, please.')).toBe(
       '全程一间大床房，含早餐。',
     );
     for (const mixed of [
@@ -367,8 +353,8 @@ describe('从所选消息填写独立站询盘和行程', () => {
       '不是大床房。',
       'one double room on the second night.',
     ])
-      expect(reviewEntryReply(wrong, mixed)).toBe(wrong);
-    expect(reviewEntryReply('不要双床房。', source)).toBe('不要双床房。');
+      expect(sameBed(wrong, mixed)).toBe(wrong);
+    expect(sameBed('不要双床房。', source)).toBe('不要双床房。');
     const initial = () =>
       fields.parse({
         originalMessage: source,
@@ -476,19 +462,52 @@ describe('从所选消息填写独立站询盘和行程', () => {
     expect(f.days![3].end).toBe('昆明');
     expect(f.days![3].transport[0].to).toBe('昆明');
   });
-  it('接送按实际先后写，保留独立车时和十二小时制的时段', () => {
+  it('保留独立车时和十二小时制的时段，手填摘要不被替换', () => {
+    const f = fields.parse({
+      requirements: '下午 5:20 起飞，专车送机。',
+      days: [{ number: 1, internal: '17:20 起飞，14:00 专车送机。' }],
+    });
+    reconcile(f, {}, '航班');
+    expect(f.requirements).toBe('专车送机，航班 下午 5:20 起飞。');
+    expect(f.days![0].internal).toBe('17:20 起飞，14:00 专车送机。');
+    const typed = { requirements: '18:45送机。' };
+    reconcile(typed, {}, '18:45起飞', typed);
+    expect(typed.requirements).toBe('18:45送机。');
+  });
+  it('未说明时间用途时要求计调核对，已写明送机时间和起飞时间时不重复问', () => {
     expect(
-      reviewEntryReply(
-        '抵达前无游览。13:05 抵达，专车接机。下午 17:20 起飞，专车送机；当晚不住宿。',
-        '只接送机',
-      ),
-    ).toBe('13:05 抵达，专车接机。专车送机，航班 17:20 起飞。当晚不住宿。');
-    expect(reviewEntryReply('下午 5:20 起飞，专车送机。', '航班')).toBe(
-      '专车送机，航班 下午 5:20 起飞。',
-    );
-    expect(reviewEntryReply('17:20 起飞，14:00 专车送机。', '航班')).toBe(
-      '17:20 起飞，14:00 专车送机。',
-    );
+      reconcile({ requirements: '18:30航班送机' }, {}, '18:30 航班').issues,
+    ).toEqual([
+      '摘要中的「18:30航班送机」是起飞时间还是送机时间？请在摘要里写明。',
+    ]);
+    expect(
+      reconcile(
+        { requirements: '15:30送机，航班 18:30 起飞' },
+        {},
+        '15:30送机，航班 18:30 起飞',
+      ).issues,
+    ).toEqual([]);
+  });
+  it('酒店待选与逐晚空名称只提一次，独立问题保留', () => {
+    const f = fields.parse({
+      unresolved: [
+        '两晚酒店具体名称待计调选择',
+        '第一晚酒店是否含早餐？',
+        '客人要求的酒店名称有冲突',
+      ],
+      days: [{ number: 1, overnight: '丽江', hotels: [{ tier: 'B' }] }],
+    });
+    reconcile(f, {}, '');
+    expect(f.unresolved).toEqual([
+      '第一晚酒店是否含早餐？',
+      '客人要求的酒店名称有冲突',
+    ]);
+    const other = fields.parse({
+      unresolved: ['酒店名称待选'],
+      days: [{ number: 1, hotels: [] }],
+    });
+    reconcile(other, {}, '');
+    expect(other.unresolved).toEqual(['酒店名称待选']);
   });
   it('只在两晚同城、服务连续且景点都明确属于该城时补出发地和专车', () => {
     const city = { id: 'a', nameZh: '大理', status: 'enabled' };
@@ -517,6 +536,34 @@ describe('从所选消息填写独立站询盘和行程', () => {
       depart: '大理',
       transport: [{ name: '市内专车', order: 0 }],
     });
+    const car = formDay.parse({
+      number: 3,
+      transport: [{ name: '专车', order: 3, mode: 'private_vehicle' }],
+    }).transport[0];
+    const present = make();
+    present.days![1].transport = [car];
+    present.days![1].visits[0].order = 1;
+    reconcile(present, {}, '三天都是专车和英文导游', undefined, [], cfg);
+    expect(present.days![1]).toMatchObject({
+      depart: '大理',
+      transport: [{ from: '大理', to: '大理', order: 0 }],
+    });
+    const later = make();
+    later.days![1].transport = [{ ...car, order: 3 }];
+    later.days![1].internal = '上午步行，下午用车';
+    reconcile(later, {}, '下午用车', undefined, [], cfg);
+    expect(later.days![1].transport[0].order).toBe(3);
+    for (const leg of [
+      { ...car, from: '昆明' },
+      { ...car, to: '丽江' },
+      { ...car, mode: 'hsr' as const },
+      { ...car, name: '下午单独接人' },
+    ]) {
+      const ambiguous = make();
+      ambiguous.days![1].transport = [leg];
+      reconcile(ambiguous, {}, '所有日期安排专车', undefined, [], cfg);
+      expect(ambiguous.days![1].depart).toBe('');
+    }
     const gap = ['2027-05-07', '2027-05-08', '2027-05-11'];
     for (const reason of [
       '自选空档',
