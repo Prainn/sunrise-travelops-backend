@@ -21,7 +21,6 @@ import { MediaService } from '../src/media/media.service';
 import { MediaStorage } from '../src/media/media.storage';
 import {
   MAX_IMAGE_BYTES,
-  MAX_MANAGEMENT_IMAGE_BYTES,
   PROVIDER_MEDIA_ORIGIN,
 } from '../src/media/media.images';
 
@@ -114,6 +113,7 @@ async function main() {
       'WebsiteVehiclePhotos1796256054000',
       'AddOssMedia1796256004000',
       'IncreaseOssManagementImageSize1796256030000',
+      'IncreaseOssUploadImageSize1796256067000',
     ],
   ]);
   const root = await h.actor('headquarters', 'ROOT'),
@@ -140,7 +140,7 @@ async function main() {
     "INSERT INTO resource_transports(id,code,name,seats,service_level,unit) VALUES($1,next_business_code('VEH'),'宇通38座',38,'standard','vehicleDay')",
     [ordinaryId],
   );
-  assert.equal((await h.db.runMigrations()).length, 6);
+  assert.equal((await h.db.runMigrations()).length, 7);
   await h.db.query(
     'ALTER TABLE trip_card_images ADD FOREIGN KEY (asset_id) REFERENCES oss_resources(id)',
   );
@@ -411,20 +411,27 @@ async function main() {
     .png()
     .toBuffer();
   assert(
-    largePng.length > MAX_IMAGE_BYTES &&
-      largePng.length <= MAX_MANAGEMENT_IMAGE_BYTES,
+    largePng.length > 5 * 1024 * 1024 && largePng.length <= MAX_IMAGE_BYTES,
   );
   const largeManaged = await upload('/system/oss/resources', largePng);
   assert.equal(largeManaged.size, largePng.length);
   assert.deepEqual(written.get(largeManaged.objectKey), largePng);
-  await upload(`${chat}/images`, largePng, 413);
-  await upload(
-    '/system/oss/resources',
-    Buffer.alloc(MAX_MANAGEMENT_IMAGE_BYTES + 1),
-    413,
-  );
+  const atLimit = Buffer.alloc(10 * 1024 * 1024);
+  largePng.copy(atLimit);
+  const largeDraft = await upload(`${chat}/images`, atLimit);
+  assert.equal(largeDraft.size, atLimit.length);
+  assert.deepEqual(written.get(largeDraft.objectKey), atLimit);
+  await upload(`${chat}/images`, Buffer.alloc(atLimit.length + 1), 413);
   await assert.rejects(
-    h.db.query("UPDATE oss_resources SET source='upload' WHERE id=$1", [
+    h.db.query('UPDATE oss_resources SET size=$2 WHERE id=$1', [
+      largeDraft.id,
+      atLimit.length + 1,
+    ]),
+    /oss_resources_size_check/,
+  );
+  await upload('/system/oss/resources', Buffer.alloc(MAX_IMAGE_BYTES + 1), 413);
+  await assert.rejects(
+    h.db.query("UPDATE oss_resources SET source='whatsapp' WHERE id=$1", [
       largeManaged.id,
     ]),
     /oss_resources_size_check/,
@@ -915,8 +922,6 @@ async function main() {
       'VALIDATION_ERROR',
     );
   }
-  const atLimit = Buffer.alloc(MAX_MANAGEMENT_IMAGE_BYTES);
-  largePng.copy(atLimit);
   await h.call(
     root,
     'POST',
@@ -1039,7 +1044,7 @@ async function main() {
     assert.equal(originalUrl, 'https://media.example.test/' + key);
     const stored = written.get(key);
     assert.ok(stored);
-    if (index === 0) assert(stored.length > MAX_IMAGE_BYTES);
+    if (index === 0) assert(stored.length > 5 * 1024 * 1024);
     assert.equal(
       (await sharp(stored).metadata()).format,
       ext === 'png' ? 'png' : 'jpeg',

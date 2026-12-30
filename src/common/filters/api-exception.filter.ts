@@ -172,7 +172,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
           : /(?:\/system\/oss\/resources|\/whatsapp\/conversations\/[^/]+\/images)\/?$/.test(
                 request.path,
               )
-            ? 5
+            ? 10
             : undefined;
         return {
           status,

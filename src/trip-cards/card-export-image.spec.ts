@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { MediaConfig } from '../media/media.config';
-import { MAX_MANAGEMENT_IMAGE_BYTES } from '../media/media.images';
+import { MAX_IMAGE_BYTES } from '../media/media.images';
 import { cardExportImage } from './card-export-image';
 
 describe('trip card image export', () => {
@@ -56,7 +56,7 @@ describe('trip card image export', () => {
       new Response('oops', {
         headers: {
           'content-type': 'image/jpeg',
-          'content-length': String(MAX_MANAGEMENT_IMAGE_BYTES + 1),
+          'content-length': String(MAX_IMAGE_BYTES + 1),
         },
       }),
       new Response(null, { status: 404 }),

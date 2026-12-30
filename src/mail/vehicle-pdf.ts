@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { MAX_DOCUMENT_BYTES } from '../media/media.document-format';
-import {
-  MAX_MANAGEMENT_IMAGE_BYTES,
-  readImageBytes,
-} from '../media/media.images';
+import { MAX_IMAGE_BYTES, readImageBytes } from '../media/media.images';
 import { VehicleGallery } from '../media/vehicle-gallery';
 import { mailFail } from './mail.types';
 
@@ -104,7 +101,7 @@ export async function renderVehiclePdf(vehicle: VehicleGallery) {
       redirect: 'error',
       signal: AbortSignal.any([deadline, AbortSignal.timeout(15000)]),
     });
-    const bytes = await readImageBytes(response, MAX_MANAGEMENT_IMAGE_BYTES);
+    const bytes = await readImageBytes(response, MAX_IMAGE_BYTES);
     const image = await sharp(bytes, {
       limitInputPixels: 40000000,
       failOn: 'error',

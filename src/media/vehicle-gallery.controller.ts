@@ -44,7 +44,7 @@ import { Permissions } from '../auth/decorators/permissions.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { chatFail } from '../whatsapp/whatsapp.policy';
-import { imageFile, managementImageUploadOptions } from './media.controller';
+import { imageFile, imageUploadOptions } from './media.controller';
 import { MediaService } from './media.service';
 import {
   lockedVehicle,
@@ -165,7 +165,7 @@ export class VehicleGalleryController {
   }
   @Post('photos')
   @Permissions('website:config:update')
-  @UseInterceptors(FileInterceptor('file', managementImageUploadOptions))
+  @UseInterceptors(FileInterceptor('file', imageUploadOptions))
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {

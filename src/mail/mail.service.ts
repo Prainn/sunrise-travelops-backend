@@ -630,9 +630,15 @@ export class MailService {
   ) {
     await this.thread(id, user);
     const [row] = await this.db.query<
-      { key: string | null; name: string; size: number; shared: boolean }[]
+      {
+        key: string | null;
+        name: string;
+        size: number;
+        shared: boolean;
+        outbound: boolean;
+      }[]
     >(
-      `SELECT coalesce(a.object_key,p.object_key) AS key,p.id IS NOT NULL AS shared,a.file_name AS name,a.size_bytes::float8 AS size
+      `SELECT coalesce(a.object_key,p.object_key) AS key,p.id IS NOT NULL AS shared,a.file_name AS name,a.size_bytes::float8 AS size,m.direction='outbound' AS outbound
        FROM mail_attachments a JOIN mail_messages m ON m.id=a.message_id
        LEFT JOIN mail_vehicle_pdfs p ON p.id=a.vehicle_pdf_id AND p.environment=$5
        WHERE m.thread_id=$1 AND m.deleted_at IS NULL AND a.id=$2 AND a.removed_at IS NULL
@@ -713,6 +719,7 @@ export class MailService {
         body,
         attachment.size,
         size === 'large' ? 2560 : 320,
+        attachment.outbound,
       );
     } catch (error) {
       if (error instanceof BusinessException) throw error;

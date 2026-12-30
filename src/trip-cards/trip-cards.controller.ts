@@ -20,10 +20,7 @@ import { Permissions } from '../auth/decorators/permissions.decorator';
 import { Public } from '../auth/decorators/public.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/auth.types';
-import {
-  imageFile,
-  managementImageUploadOptions,
-} from '../media/media.controller';
+import { imageFile, imageUploadOptions } from '../media/media.controller';
 import {
   ManualCard,
   UpdateManualCard,
@@ -42,7 +39,7 @@ import {
 import { TripCardsService } from './trip-cards.service';
 const CardImageUpload = FileInterceptor('file', {
   limits: {
-    ...managementImageUploadOptions.limits,
+    ...imageUploadOptions.limits,
     fields: 3,
     fieldSize: 100,
   },
@@ -55,7 +52,7 @@ export class TripCardsController {
   constructor(private service: TripCardsService) {}
   @Post('images')
   @Permissions('website:config:update')
-  @UseInterceptors(FileInterceptor('file', managementImageUploadOptions))
+  @UseInterceptors(FileInterceptor('file', imageUploadOptions))
   @ApiConsumes('multipart/form-data')
   upload(
     @UploadedFile() file: Express.Multer.File,

@@ -59,6 +59,11 @@ describe('media image boundaries', () => {
       hasAlpha: true,
     });
   });
+  it('keeps the inbound media limit at 5 MiB', async () => {
+    await expect(
+      prepareImage(Buffer.alloc(5 * 1024 * 1024 + 1), 'image', 'inbound'),
+    ).rejects.toThrow('MEDIA_TOO_LARGE');
+  });
   it('rejects oversized, corrupt and active-content files', async () => {
     await expect(
       prepareImage(Buffer.alloc(MAX_IMAGE_BYTES + 1), 'image'),
