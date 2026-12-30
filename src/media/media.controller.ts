@@ -20,15 +20,9 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { chatFail } from '../whatsapp/whatsapp.policy';
 import { MediaService } from './media.service';
 import { MediaQuery, UpdateMediaDto, MediaVersionDto } from './media.dto';
-import { MAX_IMAGE_BYTES, MAX_MANAGEMENT_IMAGE_BYTES } from './media.images';
+import { MAX_IMAGE_BYTES } from './media.images';
 export const imageUploadOptions = {
   limits: { fileSize: MAX_IMAGE_BYTES, files: 1, fields: 0 },
-};
-export const managementImageUploadOptions = {
-  limits: {
-    ...imageUploadOptions.limits,
-    fileSize: MAX_MANAGEMENT_IMAGE_BYTES,
-  },
 };
 export function imageFile(file: Express.Multer.File | undefined) {
   if (!file) chatFail('VALIDATION_ERROR', '请选择图片', 400);
@@ -54,7 +48,7 @@ export class MediaController {
   }
   @Post()
   @Permissions('sys:oss:create')
-  @UseInterceptors(FileInterceptor('file', managementImageUploadOptions))
+  @UseInterceptors(FileInterceptor('file', imageUploadOptions))
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {

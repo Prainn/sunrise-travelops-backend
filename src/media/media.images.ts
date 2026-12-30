@@ -1,8 +1,8 @@
 import sharp from 'sharp';
 sharp.concurrency(1);
 sharp.cache({ memory: 16, files: 0, items: 20 });
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_MANAGEMENT_IMAGE_BYTES = 10 * 1024 * 1024;
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_INBOUND_IMAGE_BYTES = 5 * 1024 * 1024;
 export const PROVIDER_MEDIA_ORIGIN =
   'https://bucket-chatapp-file-internal.oss-ap-southeast-1.aliyuncs.com';
 
@@ -29,7 +29,7 @@ export async function downloadProviderMedia(value: unknown): Promise<Buffer> {
 }
 export async function readImageBytes(
   response: Response,
-  maxBytes = MAX_IMAGE_BYTES,
+  maxBytes = MAX_INBOUND_IMAGE_BYTES,
 ): Promise<Buffer> {
   if (!response.ok) {
     await response.body?.cancel();
@@ -65,11 +65,11 @@ export async function readImageBytes(
 export async function prepareImage(
   bytes: Buffer,
   kind: 'image' | 'sticker',
-  source: 'message' | 'management' | 'vehicle' = 'message',
+  source: 'message' | 'inbound' | 'management' | 'vehicle' = 'message',
 ) {
   const vehicle = source === 'vehicle';
   const maxBytes =
-    source === 'message' ? MAX_IMAGE_BYTES : MAX_MANAGEMENT_IMAGE_BYTES;
+    source === 'inbound' ? MAX_INBOUND_IMAGE_BYTES : MAX_IMAGE_BYTES;
   if (!bytes.length || bytes.length > maxBytes)
     throw new Error('MEDIA_TOO_LARGE');
   const image = sharp(bytes, { limitInputPixels: 40000000, failOn: 'error' });
@@ -132,7 +132,7 @@ export async function prepareImage(
   }
   const send =
     kind === 'image' &&
-    source === 'message' &&
+    (source === 'message' || source === 'inbound') &&
     !['jpeg', 'png'].includes(meta.format)
       ? await image
           .clone()
@@ -141,7 +141,7 @@ export async function prepareImage(
           .jpeg({ quality: 90 })
           .toBuffer()
       : null;
-  if (send && send.length > MAX_IMAGE_BYTES) throw new Error('MEDIA_TOO_LARGE');
+  if (send && send.length > maxBytes) throw new Error('MEDIA_TOO_LARGE');
   return {
     original: bytes,
     thumbnail: kind === 'image' ? thumbnail : null,

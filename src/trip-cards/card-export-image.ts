@@ -1,10 +1,7 @@
 import { StreamableFile } from '@nestjs/common';
 import { BusinessException } from '../common/exceptions/business.exception';
 import type { MediaConfig } from '../media/media.config';
-import {
-  MAX_MANAGEMENT_IMAGE_BYTES,
-  readImageBytes,
-} from '../media/media.images';
+import { MAX_IMAGE_BYTES, readImageBytes } from '../media/media.images';
 import type { Images } from './card-content';
 
 // Only the server-owned snapshot supplies the URL. Never follow a redirect off the media origin.
@@ -48,7 +45,7 @@ export async function cardExportImage(
       await response.body?.cancel();
       throw new Error('INVALID_TRIP_IMAGE');
     }
-    const bytes = await readImageBytes(response, MAX_MANAGEMENT_IMAGE_BYTES);
+    const bytes = await readImageBytes(response, MAX_IMAGE_BYTES);
     if (!bytes.length) throw new Error('EMPTY_TRIP_IMAGE');
     return new StreamableFile(bytes, { type, length: bytes.length });
   } catch {

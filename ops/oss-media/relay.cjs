@@ -4,9 +4,9 @@ const http = require('node:http');
 const fs = require('node:fs');
 const OSS = require('ali-oss');
 const Credentials = require('@alicloud/credentials').default;
-const MAX = 5 * 1024 * 1024;
-const MAX_MANAGEMENT_IMAGE = 10 * 1024 * 1024;
-const MAX_JSON_BODY = Math.ceil(MAX_MANAGEMENT_IMAGE / 3) * 4 + 4096;
+const MAX_THUMBNAIL = 5 * 1024 * 1024;
+const MAX_IMAGE = 10 * 1024 * 1024;
+const MAX_JSON_BODY = Math.ceil(MAX_IMAGE / 3) * 4 + 4096;
 const MAX_DOCUMENT = 20 * 1024 * 1024;
 const MIME_BY_EXTENSION = {
   pdf: 'application/pdf',
@@ -40,8 +40,7 @@ function validate(value, environment) {
       value.fileName.length > 0 && (mailKey(value.key, environment) || value.fileName.toLowerCase().endsWith('.' + value.key.split('.').pop()));
   if (value.action !== 'put' || Object.keys(value).some(k => !['action', 'key', 'body', 'mime'].includes(k)) ||
       !validKey(value.key, environment) || typeof value.body !== 'string') return false;
-  const maxBytes = value.key.startsWith(environment + '/upload/') && value.key.includes('/original.')
-    ? MAX_MANAGEMENT_IMAGE : MAX;
+  const maxBytes = value.key.endsWith('/thumbnail.webp') ? MAX_THUMBNAIL : MAX_IMAGE;
   if (!value.body.length || value.body.length > Math.ceil(maxBytes / 3) * 4 ||
       !/^[A-Za-z0-9+/]+={0,2}$/.test(value.body)) return false;
   const bytes = Buffer.from(value.body, 'base64');

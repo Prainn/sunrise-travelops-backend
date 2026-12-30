@@ -17,7 +17,7 @@ import { MediaStorage } from './media.storage';
 import { WhatsappDocumentArchive } from './media.document-archive';
 import {
   downloadProviderMedia,
-  MAX_MANAGEMENT_IMAGE_BYTES,
+  MAX_IMAGE_BYTES,
   prepareImage,
 } from './media.images';
 import { MediaQuery, UpdateMediaDto } from './media.dto';
@@ -420,9 +420,7 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
         chatFail(
           'VALIDATION_ERROR',
           error.message === 'MEDIA_TOO_LARGE'
-            ? management
-              ? `单张图片不能超过 ${MAX_MANAGEMENT_IMAGE_BYTES / (1024 * 1024)} MiB`
-              : '单张图片不能超过5MB'
+            ? `单张图片不能超过 ${MAX_IMAGE_BYTES / (1024 * 1024)} MiB`
             : vehicle
               ? '车型图片仅支持 JPEG 和 PNG 格式'
               : '仅支持有效的JPEG、PNG、WebP、GIF图片',
@@ -506,7 +504,10 @@ export class MediaService implements OnModuleInit, OnModuleDestroy {
       if (!resource) return false;
       try {
         const bytes = await downloadProviderMedia(resource.source_url);
-        await this.store(resource, await prepareImage(bytes, resource.kind));
+        await this.store(
+          resource,
+          await prepareImage(bytes, resource.kind, 'inbound'),
+        );
       } catch (error) {
         const code =
           error instanceof Error && /^MEDIA_[A-Z_]+$/.test(error.message)
