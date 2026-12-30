@@ -9,7 +9,7 @@ test('relay bounds environment, keys, body size and MIME', () => {
   assert(!validate(value, 'prod'));
   for (const k of [key.replace('dev/', 'prod/'), '../' + key, key + '?x', key.replace('original.png', 'x.html')]) assert(!validate({ ...value, key: k }, 'dev'));
   assert(!validate({ ...value, mime: 'text/html' }, 'dev'));
-  assert(!validate({ ...value, body: Buffer.alloc(5 * 1024 * 1024 + 1).toString('base64') }, 'dev'));
+  assert(!validate({ ...value, body: Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64') }, 'dev'));
   assert(!validate({ ...value, credentials: true }, 'dev'));
   assert(validate({ action: 'delete', keys: [key] }, 'dev'));
   assert(!validate({ action: 'delete', keys: [key.replace('dev/', 'prod/')] }, 'dev'));
@@ -26,11 +26,12 @@ test('management upload keys allow put and delete only in the current environmen
   assert(!validate({ ...value, key: uploadKey.replace('/upload/', '/other/') }, 'dev'));
 });
 
-test('accepts a 10 MiB management original through the existing relay endpoint', async () => {
+test('accepts 10 MiB originals and WhatsApp send copies through the existing relay endpoint', async () => {
   const bytes = Buffer.alloc(10 * 1024 * 1024);
   const uploadKey = key.replace('/whatsapp/', '/upload/');
   const value = { action: 'put', key: uploadKey, body: bytes.toString('base64'), mime: 'image/png' };
-  assert(!validate({ ...value, key }, 'dev'));
+  assert(validate({ ...value, key }, 'dev'));
+  assert(validate({ ...value, key: key.replace('original.png', 'send.jpg'), mime: 'image/jpeg' }, 'dev'));
   assert(!validate({ ...value, key: uploadKey.replace('original.png', 'thumbnail.webp'), mime: 'image/webp' }, 'dev'));
   assert(!validate({ ...value, body: Buffer.alloc(bytes.length + 1).toString('base64') }, 'dev'));
   const server = createRelay({ environment: 'dev' }, async (input) => {

@@ -935,7 +935,10 @@ async function main() {
     await attach('trip.DOCX', word, 400);
     await attach('fake.pdf', word, 400);
     await attach('fake.png', doc, 400);
-    draft = await attach('remove.pdf', pdf);
+    const atLimit = Buffer.alloc(10 * 1024 * 1024);
+    png.copy(atLimit);
+    draft = await attach('remove.png', atLimit);
+    assert.equal(draft.attachments[0].sizeBytes, atLimit.length);
     await h.db.query(
       "UPDATE mail_attachments SET file_name='legacy.docx' WHERE id=$1",
       [draft.attachments[0].id],

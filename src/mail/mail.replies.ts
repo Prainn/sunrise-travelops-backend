@@ -13,7 +13,7 @@ import {
   decodeUploadFilename,
   validateOutboundPdf,
 } from '../media/media.document-format';
-import { prepareImage } from '../media/media.images';
+import { validateMailImage } from './mail-image-preview';
 import { AliMailError, AliMailProvider } from './alimail.provider';
 import {
   insertMailQuotes,
@@ -350,21 +350,10 @@ export class MailReplies {
       name = (await validateOutboundPdf(file.buffer, file.originalname))
         .fileName;
     else {
-      const image = await prepareImage(file.buffer, 'image').catch(
-        (error: unknown) => {
-          if (error instanceof BusinessException) throw error;
-          if (error instanceof Error) {
-            if (error.message === 'MEDIA_TOO_LARGE')
-              mailFail('MEDIA_TOO_LARGE', '图片不能超过 5 MB', 413);
-            if (error.message === 'MEDIA_TYPE_INVALID')
-              mailFail('VALIDATION_ERROR', '请选择有效的图片或 PDF', 400);
-          }
-          throw error;
-        },
-      );
+      const extension = await validateMailImage(file.buffer);
       const decoded = decodeUploadFilename(file.originalname);
       name = safeMailFileName(
-        decoded.replace(/\.[^./\\]+$/, '') + '.' + image.ext,
+        decoded.replace(/\.[^./\\]+$/, '') + '.' + extension,
       );
     }
     return name;

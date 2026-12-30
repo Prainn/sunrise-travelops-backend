@@ -1,5 +1,5 @@
 # Leave room for multipart framing around a file of exactly 10 MiB.
-location ~ ^/api/(?:system/oss/resources|website/vehicle-galleries/photos|website/trip-cards/images)/?$ {
+location ~ "^/api/(?:system/oss/resources|website/vehicle-galleries/photos|website/trip-cards/(?:images|[0-9a-fA-F-]{36}/(?:city|visit)-images)|whatsapp/conversations/[0-9a-fA-F-]{36}/images)/?$" {
     client_max_body_size 11m;
     proxy_pass http://$api_upstream;
     proxy_http_version 1.1;
