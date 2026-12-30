@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { expandDays } from './form-day-ranges';
 import { activity, fields, formDay, label, type Fields } from './form-preview';
 import { mask } from './shared';
+import type { DialogueTurn } from './models.service';
 
 export const prompt = `任务：和计调一起填写询盘和行程。根据对话整理客户需求摘要，提取已知字段，以最新说明为准。有疑问直接问计调。
-输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼。draft 是当前表单及上次的问题，note 是计调这次的补充。更正时返回变更字段，按日序更新，日内列表整项替换。
+输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼。draft 是最新表单，note 是计调的补充。更正时返回变更字段，按日序更新，日内列表整项替换。
 输出：中文 JSON，字段如下，未知可省略。
 {
 plannedDays:行程天数, requirements:需求摘要, startDate:首日 YYYY-MM-DD, serviceDates:不连续服务日期数组, pax:同行人数, country:客源国家或地区,
@@ -26,19 +27,22 @@ export type SelectedMessage = {
   text: string;
 };
 
-// Keep each selected message intact, including a long letter and its signature.
-export function messageBatches(selected: SelectedMessage[]) {
-  const batches: SelectedMessage[][] = [];
-  let size = 0;
-  for (const message of selected) {
-    if (!batches.length || size + message.text.length > 20000) {
-      batches.push([]);
-      size = 0;
-    }
-    batches.at(-1)!.push(message);
-    size += message.text.length;
+// Selected messages keep their original numbering for letter extraction.
+// Replay only the conversation. The latest draft travels with the current note.
+export function formHistory(
+  messages: SelectedMessage[],
+  corrections: string[],
+  questionsBefore: Record<number, string[]> = {},
+) {
+  const history: DialogueTurn[] = [{ role: 'user', content: { messages } }];
+  for (const [i, note] of corrections.entries()) {
+    const questions = questionsBefore[i];
+    if (questions?.length)
+      history.push({ role: 'assistant', content: { questions } });
+    if (i < corrections.length - 1)
+      history.push({ role: 'user', content: { note } });
   }
-  return batches;
+  return history;
 }
 
 const starTiers = ['D', 'D', 'C', 'B', 'A'] as const;
@@ -176,9 +180,9 @@ function hotelFields<T extends z.infer<typeof room>>(input: T) {
   return { ...rest, ...(stars && { tier: starTiers[stars - 1] }) };
 }
 
-export function modelDraft(f: Fields, questions?: string[]) {
+export function modelDraft(f: Fields) {
   return {
-    questions,
+    destinations: f.destinations,
     country: f.country,
     requirements: f.requirements,
     plannedDays: f.plannedDays,

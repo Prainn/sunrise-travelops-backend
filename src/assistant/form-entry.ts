@@ -3,7 +3,7 @@ import { consecutiveServiceDays } from '../website/website-service-dates';
 import type { Fields } from './form-preview';
 
 export const entryPrompt = `任务：和计调一起填写询盘和行程。根据已有资料，直接向计调询问填表还缺的必要信息。
-输入：summary 是历史摘要，messages 是按时间排列的对话，user 是计调，assistant 是助手。hasCustomerName 表示本地已有称呼。询盘需要客户称呼、客源国家或地区、服务日期或天数、客户需求。行程草稿可按已有安排填写。
+输入：对话按时间排列，text 是消息正文，user 是计调，assistant 是助手，summary 是历史摘要。hasCustomerName 表示本地已有称呼。询盘需要客户称呼、客源国家或地区、服务日期或天数、客户需求。行程草稿可按已有安排填写。
 输出：JSON {language:回复语言 zh 或 en, questions:给计调的问题数组}，没有问题时返回空数组。`;
 
 export const entryFields = z.object({

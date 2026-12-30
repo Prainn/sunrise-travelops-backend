@@ -134,6 +134,7 @@ export class DeepSeek {
       | 'suggestion'
       | 'translation' = false,
     signal?: AbortSignal,
+    history: readonly { role: 'user' | 'assistant'; content: string }[] = [],
   ) {
     const at = new Date();
     let response: Response;
@@ -162,6 +163,7 @@ export class DeepSeek {
           model,
           messages: [
             { role: 'system', content: system },
+            ...history,
             { role: 'user', content: input },
           ],
           ...(typeof probe === 'string'

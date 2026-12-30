@@ -24,6 +24,7 @@ type Task = {
   payload: {
     original: string[];
     corrections: string[];
+    questionsBefore?: Record<number, string[]>;
     fields: Fields;
     preview: {
       questions: string[];
@@ -647,6 +648,17 @@ async function checkBilling(
     400,
     'VALIDATION_ERROR',
   );
+}
+
+function dialogue(body: string) {
+  const { messages } = JSON.parse(body) as {
+    messages: { role: string; content: string }[];
+  };
+  assert.equal(messages[0].role, 'system');
+  return messages.slice(1).map(({ role, content }) => ({
+    role,
+    data: JSON.parse(content) as Record<string, unknown>,
+  }));
 }
 
 async function checkFormMessages(
@@ -2735,7 +2747,51 @@ async function main() {
       const done = await h.call<Session>(a, 'POST', path, update, 201);
       assert.equal(done.turns.at(-1)!.metrics.entry, true);
       assert.equal(done.turns.at(-1)!.answer, '可以预览表单了。');
-      assert(entryInputs.at(-1)?.includes(questions[0]));
+      const chatMessages = dialogue(entryInputs.at(-1)!);
+      assert.deepEqual(
+        chatMessages.map((m) => m.role),
+        ['user', 'assistant', 'user'],
+      );
+      assert.deepEqual(chatMessages[1].data, { text: check.answer });
+      assert.equal(chatMessages[2].data.text, update.question);
+      assert(!entryInputs.at(-1)?.includes('Alice Walker'));
+      // A long intake conversation must not be summarized into a list of user
+      // messages that drops the assistant's questions or their position.
+      for (const question of [
+        'x'.repeat(9100),
+        'y'.repeat(9100),
+        '最后再补一天',
+      ]) {
+        const more = await h.call<Session>(
+          a,
+          'POST',
+          path,
+          {
+            requestId: randomUUID(),
+            question,
+            intake: true,
+          },
+          201,
+        );
+        assert.equal(more.turns.at(-1)!.state, 'done');
+      }
+      const continued = dialogue(entryInputs.at(-1)!);
+      assert.equal(continued[1].data.text, check.answer);
+      assert.equal(continued.at(-1)!.data.text, '最后再补一天');
+      assert.equal(continued.length, 6);
+      assert.equal(done.turns.at(-1)!.metrics.previewHint, true);
+      assert(!entryInputs.at(-1)!.includes('可以预览表单了。'));
+      await h.call(
+        a,
+        'POST',
+        formsPath,
+        {
+          ...choose('user'),
+          messages: [{ turnId: update.requestId, role: 'assistant' }],
+        },
+        400,
+        'VALIDATION_ERROR',
+      );
       formStub.output = {
         ...formStub.output,
         country: '马来西亚',
@@ -2776,11 +2832,140 @@ async function main() {
           (day) => day.transport[0].mode === 'private_vehicle',
         ),
       );
+      const formUrl = formsPath + '/' + preview.id;
+      const initial = dialogue(formStub.inputs.at(-1)!);
+      assert.equal(initial.length, 1);
+      assert(!formStub.inputs.at(-1)!.includes('最后再补一天'));
+      const hotelReply = '自己订，第二天改成法语。联系 test@example.test';
+      const rideQuestion = '用车要调整吗？';
+      const correction = {
+        action: 'correct',
+        version: preview.version,
+        requestId: randomUUID(),
+        note: hotelReply,
+      };
+      formStub.output = {
+        days: [{ number: 2, guide: '法语' }],
+        questions: [rideQuestion],
+      };
+      const first = await h.call<Task>(a, 'PUT', formUrl, correction);
+      assert.deepEqual(first.payload.questionsBefore, {
+        0: preview.payload.preview.questions,
+      });
+      assert.equal(first.payload.fields.days![1].guide, '法语');
+      const afterFirst = formStub.inputs.length;
+      await h.call<Task>(a, 'PUT', formUrl, correction);
+      const manual = await h.call<Task>(a, 'PUT', formUrl, {
+        action: 'correct',
+        version: first.version,
+        requestId: randomUUID(),
+        patch: { title: '手填标题' },
+      });
+      assert.equal(formStub.inputs.length, afterFirst);
+      const reopened = await h.call<Task>(a, 'GET', formUrl);
+      assert.deepEqual(
+        reopened.payload.questionsBefore,
+        first.payload.questionsBefore,
+      );
+      assert.equal(reopened.version, manual.version);
+      const destination = await h.call<Session>(
+        a,
+        'POST',
+        base + '/sessions',
+        {},
+        201,
+      );
+      const moved = await h.call<Task>(a, 'PUT', formUrl, {
+        action: 'move',
+        version: manual.version,
+        sessionId: destination.id,
+      });
+      formStub.output = { questions: [] };
+      const second = await h.call<Task>(a, 'PUT', formUrl, {
+        action: 'correct',
+        version: moved.version,
+        requestId: randomUUID(),
+        note: '不变。',
+      });
+      assert.deepEqual(second.payload.questionsBefore, {
+        0: preview.payload.preview.questions,
+        1: [rideQuestion],
+      });
+      assert.deepEqual(second.payload.preview.questions, []);
+      assert.equal(second.payload.fields.days![1].guide, '法语');
+      const lastNote = '第一天上午出发。';
+      const third = await h.call<Task>(a, 'PUT', formUrl, {
+        action: 'correct',
+        version: second.version,
+        requestId: randomUUID(),
+        note: lastNote,
+      });
+      const sent = formStub.inputs.at(-1)!;
+      assert(
+        !sent.includes('test@example.test') && !sent.includes('Alice Walker'),
+      );
+      assert(!sent.includes('最后再补一天') && !sent.includes('已修改表单'));
+      const turns = dialogue(sent);
+      assert.deepEqual(
+        turns.map((t) => t.role),
+        ['user', 'assistant', 'user', 'assistant', 'user', 'user'],
+      );
+      assert.deepEqual(turns[0].data.messages, initial[0].data.messages);
+      assert.deepEqual(turns[1].data, {
+        questions: preview.payload.preview.questions,
+      });
+      assert.deepEqual(turns[2].data, {
+        note: '自己订，第二天改成法语。联系 [联系方式已隐藏]',
+      });
+      assert.deepEqual(turns[3].data, { questions: [rideQuestion] });
+      assert.deepEqual(turns[4].data, { note: '不变。' });
+      assert.equal(turns[5].data.note, lastNote);
+      assert.equal(turns.filter((t) => t.data.draft).length, 1);
+      const current = turns[5].data.draft as Fields;
+      assert.equal(current.title, '手填标题');
+      assert.equal(current.days![1].guide, '法语');
+      assert.deepEqual(third.payload.corrections, [
+        hotelReply,
+        '不变。',
+        lastNote,
+      ]);
+      assert.equal(formStub.inputs.length, afterFirst + 2);
+      formStub.noBalance = true;
+      const notBilled = await h.call<Task>(
+        a,
+        'PUT',
+        formsPath + '/' + draft.id,
+        {
+          action: 'correct',
+          version: draft.version,
+          requestId: randomUUID(),
+          note: '两位同行。',
+        },
+      );
+      formStub.noBalance = false;
+      assert.deepEqual(notBilled.payload.questionsBefore, {
+        0: draft.payload.preview.questions,
+      });
+      const resumed = await h.call<Task>(a, 'PUT', formsPath + '/' + draft.id, {
+        action: 'correct',
+        version: notBilled.version,
+        requestId: randomUUID(),
+        note: '马来西亚。',
+      });
+      assert.deepEqual(resumed.payload.corrections, [
+        '两位同行。',
+        '马来西亚。',
+      ]);
+      assert.deepEqual(
+        dialogue(formStub.inputs.at(-1)!).map((t) => t.role),
+        ['user', 'assistant', 'user', 'user'],
+      );
+      assert(!formStub.inputs.at(-1)!.includes(rideQuestion));
       const saved = await h.call<Task>(
         a,
         'POST',
         formsPath + '/' + preview.id + '/confirm',
-        { version: preview.version, confirm: true },
+        { version: third.version, confirm: true },
         201,
       );
       const created = await h.call<WebsiteItinerary>(

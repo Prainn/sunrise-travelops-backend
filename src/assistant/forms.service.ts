@@ -21,7 +21,7 @@ import {
   readForm,
   applyCommon,
   modelDraft,
-  messageBatches,
+  formHistory,
   prompt,
   type Common,
   type SelectedMessage,
@@ -76,6 +76,7 @@ type Payload = {
   fields: Fields;
   preview?: Awaited<ReturnType<typeof preview>>;
   corrections: string[];
+  questionsBefore?: Record<number, string[]>;
   pendingDaily?: Common['daily'];
   requests: string[];
 };
@@ -278,7 +279,13 @@ export class Forms {
       turn,
       note,
       patch,
-      payload: { start: q, original, fields: before },
+      payload: {
+        start: q,
+        original,
+        fields: before,
+        corrections,
+        questionsBefore,
+      },
     } = job;
     const previousQuestions = job.payload.preview?.questions ?? [];
     const common: Common = { daily: job.payload.pendingDaily };
@@ -303,48 +310,42 @@ export class Forms {
           .map((m) => m.text)
           .join('\n'),
     );
-    const chunks = messageBatches(selected);
-    let f = draft;
-    const changes: string[] = [];
-    const questions: string[] = [];
-    const originals = new Set<string>();
+    const hasCustomerName = !!(personal.customerName || draft.customerName);
     try {
-      for (const [index, messages] of chunks.entries()) {
-        if (index > 0) {
-          const current = await this.lookup(this.db.manager, u, job.id);
-          if (current.state !== 'processing' || current.version !== job.version)
-            break;
-        }
-        const result = await this.models.json(
-          {
-            feature: 'assistant',
-            step: 'form',
-            userId: u.id,
-            sessionId: q.sessionId,
-            turnId: turn.id,
-          },
-          prompt,
-          {
-            messages,
-            note,
-            hasCustomerName: !!(personal.customerName || draft.customerName),
-            draft:
-              note || index
-                ? modelDraft(f, note ? previousQuestions : questions)
-                : undefined,
-          },
-          modelFields,
-        );
-        const part = readForm(result, messages, note || index ? f : undefined);
-        const parsed = part.values;
-        changes.push(...part.changes);
-        questions.push(...part.questions);
-        for (const letter of part.originals) originals.add(letter);
-        if (part.daily) common.daily = { ...common.daily, ...part.daily };
-        if (part.lodging)
-          common.lodging = { ...common.lodging, ...part.lodging };
-        f = merge(f, parsed);
-      }
+      const result = await this.models.json(
+        {
+          feature: 'assistant',
+          step: 'form',
+          userId: u.id,
+          sessionId: q.sessionId,
+          turnId: turn.id,
+        },
+        prompt,
+        note
+          ? {
+              note,
+              hasCustomerName,
+              draft: { ...modelDraft(draft), daily: common.daily },
+            }
+          : { messages: selected, hasCustomerName },
+        modelFields,
+        undefined,
+        note ? formHistory(selected, corrections, questionsBefore) : [],
+      );
+      const part = readForm(result, selected, note ? draft : undefined);
+      const f = merge(draft, part.values);
+      const letter = [...part.originals].join('\n\n');
+      if (letter.length > 20000)
+        part.changes.push('客户来信超过 20,000 字，可从所选消息中摘录原文。');
+      else if (letter && !before.originalMessage) f.originalMessage = letter;
+      if (part.daily) common.daily = { ...common.daily, ...part.daily };
+      common.lodging = part.lodging;
+      return {
+        fields: merge(f, personal),
+        common,
+        changes: part.changes,
+        questions: part.questions,
+      };
     } catch (error) {
       const issue =
         error instanceof ReviewFailure && error.httpStatus === 402
@@ -354,14 +355,15 @@ export class Forms {
           : note
             ? '这次补充没能全部填入。可直接改表单，或在修改记录里点「再次使用」。'
             : '部分消息没能填入表单，请对照所选消息补充。';
-      changes.push(issue);
-      if (!questions.length) questions.push(...previousQuestions);
+      return {
+        fields: merge(draft, personal),
+        common,
+        changes: [issue],
+        // Earlier questions are already paired with this note in the history.
+        // A failed request did not produce another assistant reply.
+        questions: [],
+      };
     }
-    const letter = [...originals].join('\n\n');
-    if (letter.length > 20000)
-      changes.push('客户来信超过 20,000 字，可从所选消息中摘录原文。');
-    else if (letter && !before.originalMessage) f.originalMessage = letter;
-    return { fields: merge(f, personal), common, changes, questions };
   }
 
   private async fill(u: User, job: Job) {
@@ -541,6 +543,13 @@ export class Forms {
       const payload = {
         ...p,
         corrections: q.note ? [...p.corrections, q.note] : p.corrections,
+        ...(q.note &&
+          p.preview?.questions.length && {
+            questionsBefore: {
+              ...p.questionsBefore,
+              [p.corrections.length]: p.preview.questions,
+            },
+          }),
         requests: [...p.requests, q.requestId],
       };
       await m.query(

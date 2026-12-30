@@ -6,7 +6,7 @@ import { BusinessException } from '../common/exceptions/business.exception';
 import { ReviewFailure } from '../ai-review/deepseek';
 import { today } from '../website/catalog.schema';
 import { entryReply, entryFields, entryPrompt } from './form-entry';
-import { Models } from './models.service';
+import { Models, type DialogueTurn } from './models.service';
 import { lookup, Retrieval, type Citation } from './retrieval';
 import {
   checkVersion,
@@ -59,7 +59,7 @@ type Turn = {
   sources: Citation[];
   attempts: number;
   kind: string;
-  metrics?: { intake?: boolean; entry?: boolean };
+  metrics?: { intake?: boolean; entry?: boolean; previewHint?: boolean };
 };
 export const summarySchema = z.object({
   confirmed: z.array(z.string()),
@@ -343,6 +343,7 @@ export class Chat {
       question: t.question,
       answer:
         t.state === 'done' &&
+        !t.metrics?.previewHint &&
         readable(t) &&
         t.answer.trim() !== '引用已失效，请重新查询'
           ? t.answer
@@ -620,9 +621,9 @@ export class Chat {
     try {
       let history = await this.db.query<Turn[]>(
         "SELECT * FROM website_ai_turns WHERE session_id=$1 AND seq>$2 AND seq<$3 AND kind='chat' ORDER BY seq",
-        [s.id, s.covered, t.seq],
+        [s.id, t.metrics?.intake ? 0 : s.covered, t.seq],
       );
-      const early = compress(history);
+      const early = t.metrics?.intake ? [] : compress(history);
       if (early.length) {
         const through = early.at(-1)!.seq;
         if (s.failed_summary === through)
@@ -708,26 +709,24 @@ export class Chat {
         refs,
         question: t.question,
       };
+      // Normal chat reserves room for retrieval. Intake sends the conversation
+      // itself, including the questions behind short replies.
       const budget =
-        15800 -
-        Math.max(
-          Buffer.byteLength(entryPrompt),
-          Buffer.byteLength(answerPrompt + evidenceRules),
-        ) -
-        600;
-      // Leave room for search status even when the prompt grows.
-      const contextLimit = budget - 300;
-      for (const r of recent) {
-        if (byteLength(ctx) <= contextLimit) break;
-        r.answer = undefined;
+        15800 - Buffer.byteLength(answerPrompt + evidenceRules) - 600;
+      if (!t.metrics?.intake) {
+        const contextLimit = budget - 300;
+        for (const r of recent) {
+          if (byteLength(ctx) <= contextLimit) break;
+          r.answer = undefined;
+        }
+        while (byteLength(ctx) > contextLimit && refs.length) {
+          const ref = refs.find((r) => r.reference.length > 0);
+          if (!ref) break;
+          ref.reference.shift();
+        }
+        if (byteLength(ctx) > contextLimit)
+          throw new ReviewFailure('上下文过长，请分段发送或另开会话');
       }
-      while (byteLength(ctx) > contextLimit && refs.length) {
-        const ref = refs.find((r) => r.reference.length > 0);
-        if (!ref) break;
-        ref.reference.shift();
-      }
-      if (byteLength(ctx) > contextLimit)
-        throw new ReviewFailure('上下文过长，请分段发送或另开会话');
       await check();
       const q = t.metrics?.intake
         ? lookup.parse({ scope: 'entry' })
@@ -740,26 +739,28 @@ export class Chat {
           );
       await check();
       if (q.scope === 'entry') {
-        const messages = [
-          ...refs
-            .filter((r) => r.sameCustomer)
-            .flatMap((r) =>
-              r.reference.map((text) => ({ role: 'user', text })),
-            ),
-          ...recent.flatMap((r, i) => [
-            { role: 'user', text: r.question },
-            ...(history[i].metrics?.entry && r.answer
-              ? [{ role: 'assistant', text: r.answer }]
-              : []),
-          ]),
-          { role: 'user', text: t.question },
-        ];
+        const dialogue: DialogueTurn[] = [];
+        let hasCustomerName = !!contacts(t.question).customerName;
+        const addUser = (text: string) => {
+          hasCustomerName ||= !!contacts(text).customerName;
+          dialogue.push({ role: 'user', content: { text } });
+        };
+        for (const ref of refs) {
+          if (ref.sameCustomer) ref.reference.forEach(addUser);
+        }
+        for (const [i, r] of recent.entries()) {
+          addUser(r.question);
+          if (
+            history[i].metrics?.entry &&
+            !history[i].metrics?.previewHint &&
+            r.answer
+          )
+            dialogue.push({ role: 'assistant', content: { text: r.answer } });
+        }
         const material = {
-          summary: s.summary,
-          messages,
-          hasCustomerName: messages.some(
-            (m) => m.role === 'user' && !!contacts(m.text).customerName,
-          ),
+          summary: t.metrics?.intake ? undefined : s.summary,
+          text: t.question,
+          hasCustomerName,
         };
         await this.db.query(
           "UPDATE website_ai_turns SET metrics=$2 WHERE id=$1 AND state='running' AND attempts=$3",
@@ -769,12 +770,13 @@ export class Chat {
           {
             ...c,
             step: 'answer',
-            contextTokens: tokens(JSON.stringify(material)),
+            contextTokens: tokens(JSON.stringify([dialogue, material])),
           },
           entryPrompt,
           material,
           entryFields,
           'entry',
+          dialogue,
         );
         const answer = entryReply(result);
         await check();
@@ -783,6 +785,7 @@ export class Chat {
           this.finish(m, s.id, t, answer, [], {
             ...intake,
             entry: true,
+            ...(result.questions.length === 0 && { previewHint: true }),
             citations: 0,
           }),
         );

@@ -12,7 +12,7 @@ import {
   readForm,
   originalLetter,
   modelDraft,
-  messageBatches,
+  formHistory,
   type SelectedMessage,
 } from './form-extraction';
 import { mask, contacts } from './shared';
@@ -92,9 +92,13 @@ describe('从所选消息填写独立站询盘和行程', () => {
       { id: 2, role: 'user', text: '最新安排' },
       { id: 3, role: 'user', text: 'x'.repeat(20000) },
     ];
-    expect(messageBatches(selected)).toEqual([
-      selected.slice(0, 2),
-      [selected[2]],
+    const notes = ['只改第三天', '法语', '只改送站路线'];
+    const questions = ['第三天用什么语言？', '需要用车吗？'];
+    expect(formHistory(selected, notes, { 1: questions })).toEqual([
+      { role: 'user', content: { messages: selected } },
+      { role: 'user', content: { note: notes[0] } },
+      { role: 'assistant', content: { questions } },
+      { role: 'user', content: { note: notes[1] } },
     ]);
   });
 
@@ -299,16 +303,13 @@ describe('从所选消息填写独立站询盘和行程', () => {
     expect(f).not.toHaveProperty('contactInfo');
     expect(f).not.toHaveProperty('unresolved');
     f.days![0].visits[0].refId = privateId;
-    const draft = modelDraft(
-      {
-        ...f,
-        customerName: '客户',
-        originalMessage: '原信',
-        contactInfo: '私人电话',
-      },
-      ['哪一天？'],
-    );
-    expect(draft.questions).toEqual(['哪一天？']);
+    const draft = modelDraft({
+      ...f,
+      customerName: '客户',
+      originalMessage: '原信',
+      contactInfo: '私人电话',
+    });
+    expect(draft).not.toHaveProperty('questions');
     expect(JSON.stringify(draft)).not.toMatch(
       /原信|私人电话|客户|refId|manual/,
     );
