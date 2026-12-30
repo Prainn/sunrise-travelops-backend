@@ -10,22 +10,25 @@ import { ReviewFailure } from '../ai-review/deepseek';
 import { Chat, initialTitle, writable } from './chat.service';
 import {
   fields,
-  modelFields,
-  extractionFields,
   mergeManualDays,
   merge,
   preview,
-  prompt,
   type Fields,
 } from './form-preview';
-import { contacts, correspondence, reconcile } from './form-arrangements';
+import { reconcile } from './form-arrangements';
 import {
-  keepEntryGaps,
-  normalizeServiceDates,
-  type EntryGap,
-} from './form-entry';
-import { cityRangePlan } from './form-day-ranges';
+  modelFields,
+  readForm,
+  applyCommon,
+  modelDraft,
+  messageBatches,
+  prompt,
+  type Common,
+  type SelectedMessage,
+} from './form-extraction';
+import { normalizeServiceDates } from './form-entry';
 import {
+  contacts,
   checkVersion,
   fail,
   one,
@@ -73,7 +76,7 @@ type Payload = {
   fields: Fields;
   preview?: Awaited<ReturnType<typeof preview>>;
   corrections: string[];
-  hotelConflicts?: string[];
+  pendingDaily?: Common['daily'];
   requests: string[];
 };
 type Task = {
@@ -92,7 +95,6 @@ type Job = {
   note?: string;
   patch?: Fields;
   previous?: Task;
-  missing?: EntryGap[];
 };
 
 function managesWebsite(u: User) {
@@ -267,11 +269,7 @@ export class Forms {
         "INSERT INTO website_ai_forms(id,session_id,owner_id,identity_id,state,payload) VALUES ($1,$2,$3,$4,'processing',$5)",
         [q.requestId, s.id, u.id, u.identityId, payload],
       );
-      // An explicitly selected draft can add material that was absent in the intake.
-      const missing = selected.every((message) => message.role === 'user')
-        ? turns.at(-1)?.missing
-        : undefined;
-      return { id: q.requestId, version: 1, payload, turn, missing };
+      return { id: q.requestId, version: 1, payload, turn };
     });
     return 'turn' in job ? this.fill(u, job) : job;
   }
@@ -282,44 +280,42 @@ export class Forms {
       patch,
       payload: { start: q, original, fields: before },
     } = job;
-    if (job.previous && !note) return merge(before, patch!);
+    const previousQuestions = job.payload.preview?.questions ?? [];
+    const common: Common = { daily: job.payload.pendingDaily };
+    const draft = structuredClone(patch ? merge(before, patch) : before);
+    if (job.previous && !note)
+      return {
+        fields: draft,
+        changes: [],
+        common,
+        questions: previousQuestions,
+      };
 
-    // 手填字段给本轮提取提供上下文，最终保存时仍以手填值为准。
-    const draft = patch ? merge(before, patch) : before;
-    const source =
+    const selected: SelectedMessage[] = original.map((value, i) => ({
+      id: i + 1,
+      role: q.messages[i].role,
+      text: value,
+    }));
+    const personal = contacts(
       note ??
-      original
-        .map(
-          (line, index) =>
-            (q.messages[index].role === 'assistant'
-              ? '【助手回复】'
-              : '【计调消息】') + line,
-        )
-        .join('\n');
-    const messages = original.filter((_, i) => q.messages[i].role === 'user');
-    const personal = {
-      ...(!note && correspondence(messages)),
-      ...contacts(note ?? messages.join('\n')),
-    };
-    const groups = source.split(
-      /\n(?=\s*(?:D(?:ay)?\s*\d+|第\s*[\d一二三四五六七八九十百零两]+\s*天|【(?:助手回复|计调消息)】))/i,
+        selected
+          .filter((m) => m.role === 'user')
+          .map((m) => m.text)
+          .join('\n'),
     );
-    const chunks: string[] = [];
-    for (const part of groups) {
-      if (chunks.length && chunks.at(-1)!.length + part.length < 6000)
-        chunks[chunks.length - 1] += '\n' + part;
-      else chunks.push(part);
-    }
-    if (chunks.length > 20) fail('选中的内容过长，请分段填写', 400);
+    const chunks = messageBatches(selected);
     let f = draft;
+    const changes: string[] = [];
+    const questions: string[] = [];
+    const originals = new Set<string>();
     try {
-      for (const [index, part] of chunks.entries()) {
+      for (const [index, messages] of chunks.entries()) {
         if (index > 0) {
           const current = await this.lookup(this.db.manager, u, job.id);
           if (current.state !== 'processing' || current.version !== job.version)
             break;
         }
-        const parsed = await this.models.json(
+        const result = await this.models.json(
           {
             feature: 'assistant',
             step: 'form',
@@ -329,62 +325,24 @@ export class Forms {
           },
           prompt,
           {
-            draft: note
-              ? {
-                  ...f,
-                  days: f.days?.map((day) => ({
-                    ...day,
-                    confirmedNoStay: undefined,
-                    hotels: day.hotels.map((h) => ({
-                      ...h,
-                      refId: undefined,
-                      confirmedFor: undefined,
-                    })),
-                    visits: day.visits.map((v) => ({ ...v, refId: undefined })),
-                  })),
-                  customerName: undefined,
-                  contactInfo: undefined,
-                  originalMessage: undefined,
-                  acquisitionSource: undefined,
-                  contactChannel: undefined,
-                  destinations: undefined,
-                }
-              : undefined,
-            text: part,
+            messages,
+            note,
+            hasCustomerName: !!(personal.customerName || draft.customerName),
+            draft:
+              note || index
+                ? modelDraft(f, note ? previousQuestions : questions)
+                : undefined,
           },
-          note ? extractionFields(f) : modelFields,
+          modelFields,
         );
-        if (!note || index > 0) {
-          parsed.unresolved = [
-            ...(f.unresolved ?? []),
-            ...(parsed.unresolved ?? []),
-          ];
-          if (!note) {
-            for (const d of parsed.days ?? [])
-              if (f.days?.some((x) => x.number === d.number))
-                parsed.unresolved.push('D' + d.number + ' 重复，请确认');
-            for (const key of [
-              'country',
-              'plannedDays',
-              'startDate',
-              'pax',
-            ] as const) {
-              if (
-                f[key] != null &&
-                parsed[key] != null &&
-                f[key] !== parsed[key]
-              )
-                parsed.unresolved.push(
-                  {
-                    country: '国家或地区',
-                    plannedDays: '服务天数',
-                    startDate: '开始日期',
-                    pax: '人数',
-                  }[key] + '在所选消息中不一致，请核对',
-                );
-            }
-          }
-        }
+        const part = readForm(result, messages, note || index ? f : undefined);
+        const parsed = part.values;
+        changes.push(...part.changes);
+        questions.push(...part.questions);
+        for (const letter of part.originals) originals.add(letter);
+        if (part.daily) common.daily = { ...common.daily, ...part.daily };
+        if (part.lodging)
+          common.lodging = { ...common.lodging, ...part.lodging };
         f = merge(f, parsed);
       }
     } catch (error) {
@@ -392,26 +350,30 @@ export class Forms {
         error instanceof ReviewFailure && error.httpStatus === 402
           ? '助手账户余额不足，请联系管理员。请对照' +
             (note ? '补充说明' : '所选消息') +
-            '手动补齐表单，核对后勾选「已核对并处理以上问题」。'
+            '手动补齐表单。'
           : note
             ? '这次补充没能全部填入。可直接改表单，或在修改记录里点「再次使用」。'
             : '部分消息没能填入表单，请对照所选消息补充。';
-      f = { ...f, unresolved: [...new Set([...(f.unresolved ?? []), issue])] };
+      changes.push(issue);
+      if (!questions.length) questions.push(...previousQuestions);
     }
-    // 勾选解决的仅限上次待核项，本次新发现的问题继续保留。
-    return merge(f, {
-      ...personal,
-      ...(patch?.days && note ? mergeManualDays(before, f, patch) : patch),
-      unresolved: f.unresolved,
-    });
+    const letter = [...originals].join('\n\n');
+    if (letter.length > 20000)
+      changes.push('客户来信超过 20,000 字，可从所选消息中摘录原文。');
+    else if (letter && !before.originalMessage) f.originalMessage = letter;
+    return { fields: merge(f, personal), common, changes, questions };
   }
 
   private async fill(u: User, job: Job) {
     const { id, turn, payload } = job;
     const q = payload.start;
     try {
-      const extracted = await this.extract(u, job);
-      if (job.missing) keepEntryGaps(extracted, job.missing);
+      const {
+        fields: f,
+        common,
+        changes,
+        questions,
+      } = await this.extract(u, job);
       return await this.db.transaction(async (m) => {
         const task = await this.lookup(m, u, id, true);
         if (task.state !== 'processing' || task.version !== job.version)
@@ -421,44 +383,36 @@ export class Forms {
         await this.checkAnswers(m, u, payload);
         const target = await this.access(m, u, q);
         const { config, catalog } = await this.site.snapshot(m, 'website');
+        const duration =
+          target.existing?.plannedDays ??
+          job.patch?.serviceDates?.length ??
+          job.patch?.plannedDays ??
+          f.serviceDates?.length ??
+          f.plannedDays;
+        const tier =
+          applyCommon(
+            f,
+            common,
+            job.note ? payload.fields : undefined,
+            duration,
+          ) ??
+          payload.preview?.requestedTier ??
+          undefined;
+        const patch = job.patch;
+        const extracted = patch
+          ? merge(
+              f,
+              patch.days && job.note
+                ? mergeManualDays(payload.fields, f, patch)
+                : patch,
+            )
+          : f;
         if (!job.previous && !target.existing) normalizeServiceDates(extracted);
-        const outline =
-          job.note ??
-          (!job.previous && payload.original.length === 1
-            ? payload.original[0]
-            : undefined);
-        const route =
-          outline &&
-          !payload.fields.days?.length &&
-          !extracted.serviceDates &&
-          !target.existing?.serviceDates
-            ? cityRangePlan(outline, config)
-            : undefined;
-        if (route) {
-          // 同时手工填写了个别日期时，仍为其余日期展开区间。
-          extracted.days = merge(
-            { days: route.days },
-            { days: job.patch?.days },
-          ).days;
-          extracted.plannedDays =
-            job.patch?.plannedDays !== undefined
-              ? job.patch.plannedDays
-              : (payload.fields.plannedDays ?? route.days.length);
-          if (!extracted.requirements) extracted.requirements = outline;
-        }
-        const clientMessages = payload.original.filter(
-          (_, i) => q.messages[i].role === 'user',
-        );
-        const source = [...clientMessages, ...payload.corrections].join('\n');
-        const reviewed = reconcile(
-          extracted,
-          payload.fields,
-          source,
-          job.patch,
-          payload.hotelConflicts,
-          config,
-          target.existing?.serviceDates,
-        );
+        reconcile(extracted, payload.fields, {
+          privateCar: common.daily?.privateCar,
+          patch: job.patch,
+          manualOnly: !!job.previous && !job.note && !payload.pendingDaily,
+        });
         if (q.source) {
           extracted.contactChannel =
             q.source.channel === 'mail' ? 'Email' : 'WhatsApp';
@@ -472,20 +426,14 @@ export class Forms {
           config,
           target,
           catalog,
-          reviewed,
+          { changes, tier, questions },
         );
-        for (const d of route?.transfers ?? []) {
-          if (job.patch?.days?.some((day) => day.number === d.number)) continue;
-          result.changes.push(
-            `D${d.number} 同时出现在两段行程中，已按 ${d.depart} → ${d.end} 预填，请核对`,
-          );
-        }
         const state = result.issues.length ? 'incomplete' : 'ready';
         const next = {
           ...payload,
           fields: extracted,
+          pendingDaily: duration ? undefined : common.daily,
           preview: result,
-          hotelConflicts: reviewed.hotelConflicts,
         };
         await m.query(
           'UPDATE website_ai_forms SET payload=$2,state=$3,questioned=questioned OR $4,updated_at=now() WHERE id=$1',

@@ -2,7 +2,7 @@ import { utils, write } from '@e965/xlsx';
 import { segments } from './files';
 import { capacity, compress } from './chat.service';
 import { fields, merge } from './form-preview';
-import { cityRangePlan } from './form-day-ranges';
+import { expandDays } from './form-day-ranges';
 import { mask, type User } from './shared';
 import type { DataSource } from 'typeorm';
 import { ReviewSettings } from '../ai-review/review-settings.service';
@@ -47,56 +47,40 @@ describe('独立站助手边界', () => {
       show: false,
     });
   });
-  it('连续区间展开到每天，跨城日只记一次，送机不推测价格和方式', () => {
-    const cities = ['昆明', '大理', '丽江'].map((nameZh) => ({
-      nameZh,
-      id: nameZh,
-      nameEn: nameZh,
-      status: 'enabled' as const,
-      resourceId: null,
-    }));
-    const config = { cities, attractions: [] };
-    for (const outline of [
-      'D1 昆明，D2-D4 大理，D4–7 丽江，Day 8 返回昆明送机',
-      '第一天在昆明 第二天至第四天在大理 第四天~第七天在丽江 第八天回到昆明 送机',
-    ]) {
-      const route = cityRangePlan(outline, config);
-      expect(route?.days).toHaveLength(8);
-      expect(route?.transfers).toEqual([
-        expect.objectContaining({
-          number: 4,
-          depart: '大理',
-          end: '丽江',
-          transport: [],
-          hotels: [],
-        }),
-      ]);
-      expect(route?.days[7].transport).toEqual([
-        expect.objectContaining({
-          dropoff: true,
-          mode: 'other',
-          fee: 'UNKNOWN',
-          from: '昆明',
-          to: '昆明',
-        }),
-      ]);
-    }
-    for (const outline of [
-      'D1 昆明 D3-D4 大理',
-      'D1-D4 昆明 D3-D7 大理',
-      'D1-D2 大理或丽江',
-      'D1 昆明和未知景点 D2-D3 大理',
-      'D1-D2 昆明送机',
-      'D1-D366 大理',
-    ])
-      expect(cityRangePlan(outline, config)).toBeUndefined();
-    for (const extra of [
-      [cities[0], cities[0]],
-      [{ ...cities[0], status: 'disabled' as const }],
-    ])
-      expect(
-        cityRangePlan('D1-D2 昆明', { ...config, cities: extra }),
-      ).toBeUndefined();
+  it('展开已给出的日序区间，同一交界日只记一次', () => {
+    const plan = expandDays([
+      { number: 1, city: '昆明' },
+      { number: 2, through: 4, city: '大理' },
+      { number: 4, through: 7, city: '丽江' },
+      { number: 8, city: '昆明' },
+    ]);
+    expect(plan.days).toHaveLength(8);
+    expect(plan.days[3]).toMatchObject({
+      number: 4,
+      depart: '大理',
+      end: '丽江',
+    });
+    expect(plan.days[7]).toMatchObject({
+      number: 8,
+      depart: '丽江',
+      end: '昆明',
+    });
+    expect(plan.changes).toHaveLength(1);
+  });
+  it('空档不自动衔接，缺失的日序不从文字推算', () => {
+    const rows = [
+      { number: 1, city: '昆明' },
+      { number: 2, city: '丽江' },
+    ];
+    expect(
+      expandDays(rows, ['2027-05-03', '2027-05-06']).days[1],
+    ).toMatchObject({ depart: '丽江' });
+    expect(expandDays([{ number: 1 }, { number: 3 }]).days).toEqual([
+      { number: 1 },
+      { number: 3 },
+    ]);
+    expect(expandDays([{ number: 1, through: 365 }]).days).toHaveLength(365);
+    expect(expandDays([{ number: 2, through: 1 }]).changes).toHaveLength(1);
   });
   it('遮盖联系方式、姓名和证件，保留服务日期', () => {
     const s = mask(

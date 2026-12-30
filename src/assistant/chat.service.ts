@@ -5,16 +5,12 @@ import { z } from 'zod';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { ReviewFailure } from '../ai-review/deepseek';
 import { today } from '../website/catalog.schema';
-import {
-  checkEntry,
-  entryFields,
-  entryPrompt,
-  type EntryGap,
-} from './form-entry';
+import { entryReply, entryFields, entryPrompt } from './form-entry';
 import { Models } from './models.service';
 import { lookup, Retrieval, type Citation } from './retrieval';
 import {
   checkVersion,
+  contacts,
   fail,
   mask,
   one,
@@ -63,7 +59,7 @@ type Turn = {
   sources: Citation[];
   attempts: number;
   kind: string;
-  metrics?: { intake?: boolean; missing?: EntryGap[] };
+  metrics?: { intake?: boolean; entry?: boolean };
 };
 export const summarySchema = z.object({
   confirmed: z.array(z.string()),
@@ -345,9 +341,7 @@ export class Chat {
     return turns.map((t) => ({
       id: t.id,
       question: t.question,
-      missing: t.metrics?.missing,
       answer:
-        !t.metrics?.missing &&
         t.state === 'done' &&
         readable(t) &&
         t.answer.trim() !== '引用已失效，请重新查询'
@@ -746,13 +740,26 @@ export class Chat {
           );
       await check();
       if (q.scope === 'entry') {
+        const messages = [
+          ...refs
+            .filter((r) => r.sameCustomer)
+            .flatMap((r) =>
+              r.reference.map((text) => ({ role: 'user', text })),
+            ),
+          ...recent.flatMap((r, i) => [
+            { role: 'user', text: r.question },
+            ...(history[i].metrics?.entry && r.answer
+              ? [{ role: 'assistant', text: r.answer }]
+              : []),
+          ]),
+          { role: 'user', text: t.question },
+        ];
         const material = {
           summary: s.summary,
-          messages: [
-            ...refs.filter((r) => r.sameCustomer).flatMap((r) => r.reference),
-            ...recent.map((r) => r.question),
-            t.question,
-          ],
+          messages,
+          hasCustomerName: messages.some(
+            (m) => m.role === 'user' && !!contacts(m.text).customerName,
+          ),
         };
         await this.db.query(
           "UPDATE website_ai_turns SET metrics=$2 WHERE id=$1 AND state='running' AND attempts=$3",
@@ -769,14 +776,13 @@ export class Chat {
           entryFields,
           'entry',
         );
-        const { answer, missing } = checkEntry(material.messages, result);
+        const answer = entryReply(result);
         await check();
         for (const ref of t.refs) await this.session(this.db.manager, u, ref);
         await this.db.transaction((m) =>
           this.finish(m, s.id, t, answer, [], {
             ...intake,
             entry: true,
-            missing,
             citations: 0,
           }),
         );

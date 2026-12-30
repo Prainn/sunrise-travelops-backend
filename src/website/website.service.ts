@@ -1773,8 +1773,9 @@ export class WebsiteService {
     input: WebsiteItineraryInput,
     inquiry: WebsiteInquiry,
     old?: WebsiteItinerary,
-    validate = false,
+    validation: 'draft' | 'assistant' | 'quotation' = 'draft',
   ): Promise<WebsiteItineraryInput> {
+    const validate = validation !== 'draft';
     const { businessUnit, destinations } = inquiry;
     const nightlyPrices = input.nightlyVehiclePrices ?? [];
     if (
@@ -1936,8 +1937,10 @@ export class WebsiteService {
             invalid('只有行程末日可以标记送机');
         }
       }
-      if (index < input.days.length || day.departCityId) city(day.departCityId);
-      if (index < input.days.length || day.endCityId) city(day.endCityId);
+      // A draft may keep an endpoint blank. A quotation still needs both.
+      const required = validation === 'quotation' && index < input.days.length;
+      if (required || day.departCityId) city(day.departCityId);
+      if (required || day.endCityId) city(day.endCityId);
       if (day.overnightCityId) city(day.overnightCityId);
       if (
         duplicate(
@@ -2226,7 +2229,7 @@ export class WebsiteService {
       input,
       { ...inquiry, businessUnit: 'website' } as WebsiteInquiry,
       undefined,
-      true,
+      'assistant',
     );
   }
   async assistantResources(
@@ -2320,7 +2323,13 @@ export class WebsiteService {
       return this.insertItinerary(
         manager,
         inquiryId,
-        await this.preparePlan(manager, input, inquiry, undefined, Boolean(tx)),
+        await this.preparePlan(
+          manager,
+          input,
+          inquiry,
+          undefined,
+          tx ? 'assistant' : 'draft',
+        ),
         user,
         'itinerary_created',
       );
@@ -2651,7 +2660,7 @@ export class WebsiteService {
         { ...normalized, days: itinerary.days },
         inquiry,
         itinerary,
-        true,
+        'quotation',
       );
     } catch (cause) {
       if (
