@@ -363,6 +363,23 @@ export class AssistantController {
   detail(@CurrentUser() u: User, @Param('id', ParseUUIDPipe) id: string) {
     return this.chat.detail(u, id);
   }
+  @Get('sessions/:id/turns/:turn/record')
+  @Permissions(
+    'website:knowledge:use',
+    'website:itinerary:create',
+    'website:inquiry:list',
+  )
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: '查看本人本轮录入记录（仅开发环境）' })
+  @ApiQuery({ name: 'attempt', required: true, type: Number })
+  intakeRecord(
+    @CurrentUser() u: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('turn', ParseUUIDPipe) turn: string,
+    @Query() input: unknown,
+  ) {
+    return this.forms.record(u, id, turn, input);
+  }
   @Put('sessions/:id')
   @Permissions('website:knowledge:use')
   @Header('Cache-Control', 'private, no-store')

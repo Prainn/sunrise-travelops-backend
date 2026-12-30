@@ -5,6 +5,7 @@ import { isFullAdministrator } from '../auth/account-access';
 import { WebsiteService } from '../website/website.service';
 import { MailService } from '../mail/mail.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
+import { IntakeRecords, type IntakeData } from './intake-records';
 import { Models } from './models.service';
 import { ReviewFailure } from '../ai-review/deepseek';
 import { Chat, initialTitle, writable } from './chat.service';
@@ -18,6 +19,7 @@ import {
 import { reconcile } from './form-arrangements';
 import {
   modelFields,
+  formDecoder,
   readForm,
   applyCommon,
   modelDraft,
@@ -112,6 +114,7 @@ export class Forms {
     private models: Models,
     private site: WebsiteService,
     private chat: Chat,
+    private records: IntakeRecords,
     private mail: MailService,
     private whatsapp: WhatsappService,
   ) {}
@@ -209,6 +212,77 @@ export class Forms {
     }
     return task.state === 'processing' ? { ...task, payload: null } : task;
   }
+  async record(u: User, session: string, turn: string, input: unknown) {
+    const { attempt } = read(
+      z.strictObject({
+        attempt: z.coerce.number().int().min(1).max(2147483647),
+      }),
+      input,
+    );
+    const m = this.db.manager;
+    await this.chat.session(m, u, session);
+    const { formId, question, refs, details, saved } = await this.records.read(
+      m,
+      session,
+      turn,
+      attempt,
+    );
+    for (const ref of refs) await this.chat.session(m, u, ref);
+    const { selection, ...data } = details;
+    const original: { role: 'user' | 'assistant'; text: string }[] = [];
+    if (formId && selection) {
+      const task = await this.get(u, formId, m);
+      if (task.state === 'invalidated') fail('所选回复已失效', 404);
+      if (task.result) {
+        requireAction(u, 'website:itinerary:list');
+        await one(
+          m,
+          "SELECT id FROM website_itineraries WHERE id=$1 AND inquiry_id=$2 AND business_unit='website'",
+          [task.result.itineraryId, task.result.inquiryId],
+        );
+      }
+      const { source, messages } = selection;
+      if (!task.payload) {
+        // Confirm and cancel clear the editable draft. Recheck the live sources.
+        const inquiryId = task.result?.inquiryId ?? selection.inquiryId;
+        if (!task.result && inquiryId) {
+          const r = await this.site.inquiry(inquiryId, u, m);
+          if (
+            r.businessUnit !== 'website' ||
+            (!managesWebsite(u) && r.ownerId !== u.id)
+          )
+            fail('询盘已转交', 403);
+        }
+        if (source) {
+          requireAction(u, source.channel + ':inquiry:create');
+          const current =
+            source.channel === 'mail'
+              ? await this.mail.thread(source.id, u, m)
+              : await this.whatsapp.conversation(source.id, u, m);
+          if (
+            (!managesWebsite(u) && current.ownerId !== u.id) ||
+            (current.inquiryId ?? undefined) !== inquiryId
+          )
+            fail('来源已变更', 403);
+          if (source.channel === 'mail')
+            await this.mail.original(m, source.id, source.messageId);
+        }
+      }
+      const turns = await this.chat.formTurns(
+        m,
+        u,
+        messages.map((v) => v.turnId),
+      );
+      for (const { turnId, role } of messages) {
+        const t = turns.find((v) => v.id === turnId);
+        const value = role === 'user' ? t?.question : t?.answer;
+        if (!value) fail('所选消息已失效', 404);
+        original.push({ role, text: value });
+      }
+    }
+    return { question, original, ...data, saved };
+  }
+
   async start(u: User, input: unknown) {
     const q = read(start, input);
     await this.models.enabled('assistant');
@@ -274,7 +348,7 @@ export class Forms {
     });
     return 'turn' in job ? this.fill(u, job) : job;
   }
-  private async extract(u: User, job: Job) {
+  private async extract(u: User, job: Job, record?: IntakeData) {
     const {
       turn,
       note,
@@ -328,11 +402,29 @@ export class Forms {
               draft: { ...modelDraft(draft), daily: common.daily },
             }
           : { messages: selected, hasCustomerName },
-        modelFields,
+        record
+          ? formDecoder((issues) => {
+              record.invalidFields = issues.map(({ path, code }) => ({
+                path,
+                code,
+              }));
+            })
+          : modelFields,
         undefined,
         note ? formHistory(selected, corrections, questionsBefore) : [],
+        record,
       );
       const part = readForm(result, selected, note ? draft : undefined);
+      if (record) {
+        record.mapped = structuredClone({
+          fields: part.values,
+          daily: part.daily,
+          lodging: part.lodging,
+          originals: [...part.originals],
+          questions: part.questions,
+        });
+        record.stage = 'merge';
+      }
       const f = merge(draft, part.values);
       const letter = [...part.originals].join('\n\n');
       if (letter.length > 20000)
@@ -355,6 +447,7 @@ export class Forms {
           : note
             ? '这次补充没能全部填入。可直接改表单，或在修改记录里点「再次使用」。'
             : '部分消息没能填入表单，请对照所选消息补充。';
+      if (record) record.problem = issue;
       return {
         fields: merge(draft, personal),
         common,
@@ -369,17 +462,44 @@ export class Forms {
   private async fill(u: User, job: Job) {
     const { id, turn, payload } = job;
     const q = payload.start;
+    const capture = this.records.begin(
+      !job.previous ? 'extract' : job.note ? 'correct' : 'manual',
+      {
+        id,
+        version: job.version,
+        selection: {
+          messages: q.messages,
+          source: q.source,
+          inquiryId: q.inquiryId,
+        },
+        requests: payload.requests,
+      },
+    );
+    const record = capture?.data;
+    if (record) {
+      record.before = structuredClone(payload.fields);
+      record.manual = structuredClone(job.patch);
+    }
     try {
       const {
         fields: f,
         common,
         changes,
         questions,
-      } = await this.extract(u, job);
+      } = await this.extract(u, job, record);
+      if (record) record.merged = structuredClone(f);
       return await this.db.transaction(async (m) => {
         const task = await this.lookup(m, u, id, true);
-        if (task.state !== 'processing' || task.version !== job.version)
+        if (task.state !== 'processing' || task.version !== job.version) {
+          // The planner cancelled while the request was running. Discard the late result.
+          if (capture && task.state === 'cancelled') {
+            await this.records.finish(m, turn.id, turn.attempts, '', {
+              ...capture,
+              data: { stage: 'stopped' },
+            });
+          }
           return this.get(u, id, m);
+        }
         const session = await this.chat.session(m, u, q.sessionId, true);
         if (session.archived) fail('会话已归档，请恢复后再核对');
         await this.checkAnswers(m, u, payload);
@@ -400,6 +520,7 @@ export class Forms {
           ) ??
           payload.preview?.requestedTier ??
           undefined;
+        if (record) record.expanded = structuredClone(f);
         const patch = job.patch;
         const extracted = patch
           ? merge(
@@ -420,6 +541,7 @@ export class Forms {
             q.source.channel === 'mail' ? 'Email' : 'WhatsApp';
           extracted.acquisitionSource = '';
         }
+        if (record && !record.problem) record.stage = 'preview';
         const result = await preview(
           m,
           this.site,
@@ -430,6 +552,27 @@ export class Forms {
           catalog,
           { changes, tier, questions },
         );
+        if (record) {
+          const {
+            inquiry,
+            plan,
+            questions,
+            issues,
+            changes,
+            locations,
+            destinationNames,
+          } = result;
+          record.fields = extracted;
+          record.preview = {
+            inquiry,
+            plan,
+            questions,
+            issues,
+            changes,
+            locations,
+            destinationNames,
+          };
+        }
         const state = result.issues.length ? 'incomplete' : 'ready';
         const next = {
           ...payload,
@@ -441,6 +584,7 @@ export class Forms {
           'UPDATE website_ai_forms SET payload=$2,state=$3,questioned=questioned OR $4,updated_at=now() WHERE id=$1',
           [id, next, state, !!result.issues.length],
         );
+        if (record && !record.problem) record.stage = 'done';
         await this.chat.finish(
           m,
           q.sessionId,
@@ -448,10 +592,19 @@ export class Forms {
           result.issues.length
             ? '还有 ' + result.issues.length + ' 项要核对，请在预览里修改。'
             : '预览已更新。',
+          [],
+          {},
+          'done',
+          capture,
         );
         return this.lookup(m, u, id);
       });
     } catch (error) {
+      if (record) {
+        if (record.stage === 'done') record.stage = 'preview';
+        delete record.preview;
+        delete record.fields;
+      }
       await this.db.transaction(async (m) => {
         const [, updated] = await m.query<[unknown, number]>(
           "UPDATE website_ai_forms SET state=$3,payload=$4,version=version+1,updated_at=now() WHERE id=$1 AND version=$2 AND state='processing'",
@@ -473,6 +626,7 @@ export class Forms {
             [],
             {},
             'failed',
+            capture,
           );
       });
       throw error;
@@ -622,6 +776,7 @@ export class Forms {
         "UPDATE website_ai_forms SET state='created',result=$2,payload=NULL,version=version+1,updated_at=now() WHERE id=$1",
         [id, result],
       );
+      await this.records.saved(m, id, p.requests.at(-1)!, target, draft);
       const title = [
         p.preview.destinationNames?.slice(0, 3).join('、'),
         plan.serviceDates?.length

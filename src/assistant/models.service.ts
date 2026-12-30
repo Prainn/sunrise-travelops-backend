@@ -1,3 +1,4 @@
+import type { IntakeData } from './intake-records';
 import { activateKey } from '../ai-review/billing-key';
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -204,6 +205,7 @@ export class Models {
     schema: z.ZodType<T>,
     mode?: 'chat' | 'entry',
     history: readonly DialogueTurn[] = [],
+    record?: IntakeData,
   ) {
     const s = await this.settings.current(),
       key = this.settings.key(s);
@@ -222,6 +224,14 @@ export class Models {
       throw new ReviewFailure('材料超出输入预算，请分段发送');
     if (c.step !== 'form' && mode !== 'entry' && input.length > 60000)
       throw new ReviewFailure('材料过长，请分段处理');
+    const messages = history.map(({ role, content }) => ({
+      role,
+      content: modelInput(content),
+    }));
+    if (record) {
+      record.model = s.model;
+      record.request = [...messages, { role: 'user', content: input }];
+    }
     const response = await callContext.run(c, () =>
       this.deep.complete(
         key,
@@ -230,17 +240,32 @@ export class Models {
         input,
         'language',
         AbortSignal.timeout(55000),
-        history.map(({ role, content }) => ({
-          role,
-          content: modelInput(content),
-        })),
+        messages,
       ),
     );
+    if (record) {
+      record.stage = 'reply';
+      record.rawReply = response.content;
+      record.finishReason = response.finishReason;
+    }
     if (response.finishReason !== 'stop' || !response.content)
       throw new ReviewFailure('模型未完整返回');
-    const parsed = schema.safeParse(JSON.parse(response.content) as unknown);
-    if (!parsed.success)
+    if (record) record.stage = 'json';
+    const json: unknown = JSON.parse(response.content);
+    if (record) record.stage = 'decode';
+    const parsed = schema.safeParse(json);
+    if (!parsed.success) {
+      if (record)
+        record.invalidFields = parsed.error.issues.map(({ path, code }) => ({
+          path,
+          code,
+        }));
       throw new ReviewFailure('模型未按要求返回，请检查资料后重试');
+    }
+    if (record) {
+      record.decoded = structuredClone(parsed.data);
+      record.stage = 'map';
+    }
     return parsed.data;
   }
   async embed(s: Settings, value: string, c: Call) {

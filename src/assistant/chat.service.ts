@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { ReviewFailure } from '../ai-review/deepseek';
 import { today } from '../website/catalog.schema';
+import { IntakeRecords } from './intake-records';
 import { entryReply, entryFields, entryPrompt } from './form-entry';
 import { Models, type DialogueTurn } from './models.service';
 import { lookup, Retrieval, type Citation } from './retrieval';
@@ -170,6 +171,7 @@ export class Chat {
     private db: DataSource,
     private models: Models,
     private retrieval: Retrieval,
+    private records: IntakeRecords,
   ) {}
   session(m: EntityManager, u: User, id: string, lock = false) {
     return one<Session>(
@@ -372,6 +374,7 @@ export class Chat {
       ...describe(s),
       continuedValid,
       turns,
+      intakeRecords: await this.records.list(this.db.manager, u, id),
       results: (
         await this.db.query<{ result: FormResult }[]>(
           `SELECT f.result FROM website_ai_sessions s CROSS JOIN LATERAL (
@@ -430,6 +433,7 @@ export class Chat {
         "UPDATE website_ai_sessions SET deleted=true,title='',summary=NULL,version=version+1 WHERE id=$1",
         [id],
       );
+      await this.records.removeReferences(m, id);
       await m.query('DELETE FROM website_ai_turns WHERE session_id=$1', [id]);
       await m.query(
         "UPDATE website_ai_turns SET answer='',sources='[]' WHERE $1=ANY(refs)",
@@ -455,11 +459,20 @@ export class Chat {
     );
   }
   async stop(u: User, id: string, turn: string) {
-    await this.session(this.db.manager, u, id);
-    await this.db.query(
-      "UPDATE website_ai_turns SET state='stopped',finished_at=now() WHERE id=$1 AND session_id=$2 AND kind='chat' AND state='running'",
-      [turn, id],
-    );
+    await this.db.transaction(async (m) => {
+      await this.session(m, u, id);
+      const [stopped] = await m.query<Turn[]>(
+        "WITH t AS (UPDATE website_ai_turns SET state='stopped',finished_at=now() WHERE id=$1 AND session_id=$2 AND kind='chat' AND state='running' RETURNING attempts,metrics) SELECT * FROM t",
+        [turn, id],
+      );
+      if (stopped?.metrics?.entry) {
+        const capture = this.records.begin('entry');
+        if (capture) {
+          capture.data.stage = 'stopped';
+          await this.records.finish(m, turn, stopped.attempts, '', capture);
+        }
+      }
+    });
     return { id: turn };
   }
   async reserve(
@@ -512,11 +525,14 @@ export class Chat {
     sources: Citation[] = [],
     metrics: Record<string, unknown> = {},
     state = 'done',
+    capture?: ReturnType<IntakeRecords['begin']>,
   ) {
     const [, n] = await m.query<[unknown, number]>(
       `UPDATE website_ai_turns SET answer=$2,sources=$3,metrics=$4,state=$5,finished_at=now() WHERE id=$1 AND state='running' AND attempts=$6`,
       [turn.id, answer, JSON.stringify(sources), metrics, state, turn.attempts],
     );
+    if (n && capture)
+      await this.records.finish(m, turn.id, turn.attempts, answer, capture);
     if (n)
       await m.query(
         'UPDATE website_ai_sessions SET tokens=tokens+$2,updated_at=now(),version=version+1 WHERE id=$1',
@@ -610,6 +626,7 @@ export class Chat {
       retry: t.attempts - 1,
     };
     const intake = t.metrics?.intake ? { intake: true } : {};
+    let capture = t.metrics?.intake ? this.records.begin('entry') : undefined;
     const check = async () => {
       await this.models.enabled('assistant');
       await one(
@@ -739,6 +756,7 @@ export class Chat {
           );
       await check();
       if (q.scope === 'entry') {
+        capture ??= this.records.begin('entry');
         const dialogue: DialogueTurn[] = [];
         let hasCustomerName = !!contacts(t.question).customerName;
         const addUser = (text: string) => {
@@ -777,17 +795,28 @@ export class Chat {
           entryFields,
           'entry',
           dialogue,
+          capture?.data,
         );
         const answer = entryReply(result);
         await check();
         for (const ref of t.refs) await this.session(this.db.manager, u, ref);
+        if (capture) capture.data.stage = 'done';
         await this.db.transaction((m) =>
-          this.finish(m, s.id, t, answer, [], {
-            ...intake,
-            entry: true,
-            ...(result.questions.length === 0 && { previewHint: true }),
-            citations: 0,
-          }),
+          this.finish(
+            m,
+            s.id,
+            t,
+            answer,
+            [],
+            {
+              ...intake,
+              entry: true,
+              ...(result.questions.length === 0 && { previewHint: true }),
+              citations: 0,
+            },
+            'done',
+            capture,
+          ),
         );
         return;
       }
@@ -934,6 +963,7 @@ export class Chat {
             ? { ...intake, failure: 'insufficient_balance' }
             : intake,
           'failed',
+          capture,
         ),
       );
     }

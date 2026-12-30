@@ -6,6 +6,7 @@ import { WebsiteService } from '../src/website/website.service';
 import { callContext, measured } from '../src/ai-review/call-meter';
 import { Models } from '../src/assistant/models.service';
 import { Chat } from '../src/assistant/chat.service';
+import { Forms } from '../src/assistant/forms.service';
 import type { Fields } from '../src/assistant/form-preview';
 import type {
   WebsiteInquiry,
@@ -14,7 +15,18 @@ import type {
 } from '../src/website/website.types';
 import type { AuthenticatedUser } from '../src/auth/auth.types';
 import { DataSource } from 'typeorm';
-const h = new IsolationHarness({}, { aiReview: true, operationAudit: true });
+import { ConfigService } from '@nestjs/config';
+import {
+  IntakeRecords,
+  type IntakeData,
+} from '../src/assistant/intake-records';
+
+// This config controls the dev feature only. IsolationHarness connects exclusively
+// to a generated, loopback-only test database.
+const h = new IsolationHarness(
+  { DATABASE_NAME: 'travelops_dev' },
+  { aiReview: true, operationAudit: true },
+);
 const base = '/website/assistant';
 const real = globalThis.fetch;
 type Task = {
@@ -40,7 +52,28 @@ type Task = {
     itineraryCode: string;
   };
 };
+const recordPath = (session: string, turn: string, attempt = 1) =>
+  base +
+  '/sessions/' +
+  session +
+  '/turns/' +
+  turn +
+  '/record?attempt=' +
+  attempt;
+type RecordDetail = IntakeData & {
+  question: string;
+  answer: string;
+  original: { text: string }[];
+  saved: { inquiry: WebsiteInquiry; plan: WebsiteItinerary } | null;
+};
 type Session = {
+  intakeRecords: {
+    turnId: string;
+    kind: string;
+    attempt: number;
+    version: number;
+    saved: boolean;
+  }[];
   id: string;
   version: number;
   rounds: number;
@@ -984,6 +1017,14 @@ async function checkFormMessages(
   assert.equal(blocked.payload, null);
   await h.call(
     a,
+    'GET',
+    recordPath(sessionId, onlyAI.id),
+    undefined,
+    404,
+    'NOT_FOUND',
+  );
+  await h.call(
+    a,
     'PUT',
     oldPath,
     { ...updates, version: beforeExpiry.version, requestId: randomUUID() },
@@ -1676,6 +1717,15 @@ async function main() {
       manager = await h.actor('website', 'BUSINESS_MANAGER'),
       admin = await h.actor('headquarters', 'ROOT', null, undefined, 'mango'),
       other = await h.actor('linxi');
+    for (const name of ['travelops_prod', 'local', '']) {
+      const disabled = new IntakeRecords(
+        new ConfigService({ DATABASE_NAME: name }),
+      );
+      assert.equal(disabled.begin('entry'), undefined);
+      assert.throws(() =>
+        disabled.read(h.db.manager, randomUUID(), randomUUID(), 1),
+      );
+    }
     const settings = h.get(ReviewSettings);
     await h.db.query('UPDATE website_ai_settings SET encrypted_key=$1', [
       settings.seal('local-simulation'),
@@ -1724,6 +1774,7 @@ async function main() {
       inputs: string[];
       output?: object;
       entry?: object;
+      raw?: string;
       noBalance?: boolean;
     } = { inputs: [] };
     const entryInputs: string[] = [];
@@ -1817,7 +1868,7 @@ async function main() {
           choices: [
             {
               finish_reason: 'stop',
-              message: { content: JSON.stringify(answer) },
+              message: { content: formStub.raw ?? JSON.stringify(answer) },
             },
           ],
         }),
@@ -2503,6 +2554,14 @@ async function main() {
         const late = await h.call<Task>(actor, 'POST', forms, cancel, 201);
         assert.equal(late.state, 'cancelled');
         assert.equal(late.payload, null);
+        const abandoned = await h.call<RecordDetail>(
+          actor,
+          'GET',
+          recordPath(sessionId, cancel.requestId),
+        );
+        assert.equal(abandoned.stage, 'stopped');
+        assert.equal(abandoned.rawReply, undefined);
+        assert.equal(abandoned.fields, undefined);
         assert.deepEqual(
           await h.db.query('SELECT state FROM website_ai_turns WHERE id=$1', [
             cancel.requestId,
@@ -2695,6 +2754,39 @@ async function main() {
       assert.equal(check.state, 'done', check.answer);
       assert.equal(check.metrics.intake, true);
       assert.equal(check.metrics.entry, true);
+      assert.equal(response.intakeRecords.length, 1);
+      assert(!JSON.stringify(response.intakeRecords).includes('Alice'));
+      const detailUrl = recordPath(session.id, message.requestId);
+      const record = await h.call<RecordDetail>(a, 'GET', detailUrl);
+      assert.equal(record.question, message.question);
+      assert.equal(record.rawReply, JSON.stringify(formStub.entry));
+      assert.equal(record.answer, check.answer);
+      assert(!JSON.stringify(record).includes('sk-synthetic'));
+      assert(!JSON.stringify(record.request).includes('Alice'));
+      assert.deepEqual(
+        record.request,
+        (
+          JSON.parse(entryInputs.at(-1)!) as { messages: unknown[] }
+        ).messages.slice(1),
+      );
+      await h.call(b, 'GET', detailUrl, undefined, 404, 'NOT_FOUND');
+      await h.call(admin, 'GET', detailUrl, undefined, 404, 'NOT_FOUND');
+      await h.call(
+        a,
+        'GET',
+        recordPath(session.id, message.requestId, 0),
+        undefined,
+        400,
+        'VALIDATION_ERROR',
+      );
+      await h.call(
+        a,
+        'GET',
+        recordPath(session.id, message.requestId, 2),
+        undefined,
+        404,
+        'NOT_FOUND',
+      );
       assert(!('missing' in check.metrics));
       assert.equal(check.answer, questions.join('\n'));
       assert(!entryInputs.at(-1)?.includes('Alice Walker'));
@@ -2833,6 +2925,15 @@ async function main() {
         ),
       );
       const formUrl = formsPath + '/' + preview.id;
+      const extractUrl = recordPath(session.id, preview.id);
+      const extracted = await h.call<RecordDetail>(a, 'GET', extractUrl);
+      assert.deepEqual(
+        extracted.original.map((v) => v.text),
+        preview.payload.original,
+      );
+      assert.deepEqual(extracted.fields, preview.payload.fields);
+      assert.equal(extracted.rawReply, JSON.stringify(formStub.output));
+      assert.equal(extracted.saved, null);
       const initial = dialogue(formStub.inputs.at(-1)!);
       assert.equal(initial.length, 1);
       assert(!formStub.inputs.at(-1)!.includes('最后再补一天'));
@@ -2845,7 +2946,7 @@ async function main() {
         note: hotelReply,
       };
       formStub.output = {
-        days: [{ number: 2, guide: '法语' }],
+        days: [{ number: 2, guide: '法语', internal: 77 }],
         questions: [rideQuestion],
       };
       const first = await h.call<Task>(a, 'PUT', formUrl, correction);
@@ -2853,15 +2954,42 @@ async function main() {
         0: preview.payload.preview.questions,
       });
       assert.equal(first.payload.fields.days![1].guide, '法语');
+      const changed = await h.call<RecordDetail>(
+        a,
+        'GET',
+        recordPath(session.id, correction.requestId),
+      );
+      assert.equal(changed.question, correction.note);
+      assert.equal(changed.rawReply, JSON.stringify(formStub.output));
+      assert.deepEqual(changed.invalidFields, [
+        { code: 'invalid_type', path: ['days', 0, 'internal'] },
+      ]);
+      assert.deepEqual(changed.before, preview.payload.fields);
+      assert.deepEqual(changed.fields, first.payload.fields);
+      assert.deepEqual(changed.decoded, {
+        days: [{ number: 2, guide: '法语' }],
+        questions: [rideQuestion],
+        partial: true,
+      });
       const afterFirst = formStub.inputs.length;
       await h.call<Task>(a, 'PUT', formUrl, correction);
+      const manualId = randomUUID();
       const manual = await h.call<Task>(a, 'PUT', formUrl, {
         action: 'correct',
         version: first.version,
-        requestId: randomUUID(),
+        requestId: manualId,
         patch: { title: '手填标题' },
       });
       assert.equal(formStub.inputs.length, afterFirst);
+      const byHand = await h.call<RecordDetail>(
+        a,
+        'GET',
+        recordPath(session.id, manualId),
+      );
+      assert.deepEqual(byHand.manual, { title: '手填标题' });
+      assert.equal(byHand.rawReply, undefined);
+      assert.equal(byHand.request, undefined);
+      assert.equal(byHand.fields?.title, '手填标题');
       const reopened = await h.call<Task>(a, 'GET', formUrl);
       assert.deepEqual(
         reopened.payload.questionsBefore,
@@ -2894,10 +3022,11 @@ async function main() {
       assert.deepEqual(second.payload.preview.questions, []);
       assert.equal(second.payload.fields.days![1].guide, '法语');
       const lastNote = '第一天上午出发。';
+      const thirdId = randomUUID();
       const third = await h.call<Task>(a, 'PUT', formUrl, {
         action: 'correct',
         version: second.version,
-        requestId: randomUUID(),
+        requestId: thirdId,
         note: lastNote,
       });
       const sent = formStub.inputs.at(-1)!;
@@ -2931,6 +3060,7 @@ async function main() {
       ]);
       assert.equal(formStub.inputs.length, afterFirst + 2);
       formStub.noBalance = true;
+      const noBalanceId = randomUUID();
       const notBilled = await h.call<Task>(
         a,
         'PUT',
@@ -2938,11 +3068,19 @@ async function main() {
         {
           action: 'correct',
           version: draft.version,
-          requestId: randomUUID(),
+          requestId: noBalanceId,
           note: '两位同行。',
         },
       );
       formStub.noBalance = false;
+      const unpaid = await h.call<RecordDetail>(
+        a,
+        'GET',
+        recordPath(session.id, noBalanceId),
+      );
+      assert.equal(unpaid.stage, 'request');
+      assert.equal(unpaid.rawReply, undefined);
+      assert(unpaid.problem?.includes('余额不足'));
       assert.deepEqual(notBilled.payload.questionsBefore, {
         0: draft.payload.preview.questions,
       });
@@ -2975,6 +3113,155 @@ async function main() {
       );
       assert.equal(created.duration, 2);
       assert(created.days.every((day) => day.legs.length === 1));
+      const savedUrl = recordPath(destination.id, thirdId);
+      const final = await h.call<RecordDetail>(a, 'GET', savedUrl);
+      assert.deepEqual(final.saved?.plan.days, created.days);
+      assert.equal(final.saved?.inquiry.id, saved.result.inquiryId);
+      assert.equal(final.saved?.plan.vehiclePrices, undefined);
+      assert.deepEqual(final.fields, third.payload.fields);
+      assert.deepEqual(
+        final.request,
+        (JSON.parse(sent) as { messages: unknown[] }).messages.slice(1),
+      );
+      assert.equal(
+        (await h.call<RecordDetail>(a, 'GET', extractUrl)).rawReply,
+        extracted.rawReply,
+      );
+      await h.call(
+        a,
+        'GET',
+        recordPath(session.id, thirdId),
+        undefined,
+        404,
+        'NOT_FOUND',
+      );
+      const currentActor = await h.call<AuthenticatedUser>(
+        a,
+        'GET',
+        '/auth/me',
+      );
+      await assert.rejects(
+        h.get(Forms).record(
+          {
+            ...currentActor,
+            permissions: currentActor.permissions.filter(
+              (p) => p !== 'website:itinerary:list',
+            ),
+          },
+          destination.id,
+          thirdId,
+          { attempt: '1' },
+        ),
+        { code: 'AUTH_FORBIDDEN' },
+      );
+      await h.db.query(
+        "UPDATE website_ai_forms SET result=jsonb_set(result,'{itineraryId}',to_jsonb($2::uuid)) WHERE id=$1",
+        [preview.id, randomUUID()],
+      );
+      await h.call(a, 'GET', savedUrl, undefined, 404, 'NOT_FOUND');
+      await h.db.query(
+        "UPDATE website_ai_forms SET result=jsonb_set(result,'{itineraryId}',to_jsonb($2::uuid)) WHERE id=$1",
+        [preview.id, created.id],
+      );
+      await h.db.query('UPDATE website_inquiries SET owner_id=$2 WHERE id=$1', [
+        saved.result.inquiryId,
+        b.id,
+      ]);
+      await h.call(a, 'GET', savedUrl, undefined, 404, 'INQUIRY_NOT_FOUND');
+      await h.call(b, 'GET', savedUrl, undefined, 404, 'NOT_FOUND');
+
+      const retrySession = await h.call<Session>(
+        a,
+        'POST',
+        base + '/sessions',
+        {},
+        201,
+      );
+      const retryPath = base + '/sessions/' + retrySession.id + '/turns';
+      const stop = { ...message, requestId: randomUUID() };
+      whileWaiting(async () => {
+        await h.call(
+          a,
+          'POST',
+          retryPath + '/' + stop.requestId + '/stop',
+          {},
+          201,
+        );
+      });
+      await h.call(a, 'POST', retryPath, stop, 201);
+      const stopped = await h.call<RecordDetail>(
+        a,
+        'GET',
+        recordPath(retrySession.id, stop.requestId),
+      );
+      assert.equal(stopped.stage, 'stopped');
+      assert.equal(stopped.rawReply, undefined);
+      const retry = { ...message, requestId: randomUUID() };
+      formStub.raw = '  {"questions": [ "未完成" ';
+      await h.call(a, 'POST', retryPath, retry, 201);
+      formStub.entry = { language: 'zh', questions: [] };
+      const invalid = formStub.raw;
+      formStub.raw = undefined;
+      const retried = await h.call<Session>(
+        a,
+        'POST',
+        retryPath,
+        { ...retry, retry: true },
+        201,
+      );
+      assert.deepEqual(
+        retried.intakeRecords
+          .filter((v) => v.turnId === retry.requestId)
+          .map((v) => v.attempt),
+        [2, 1],
+      );
+      const bad = await h.call<RecordDetail>(
+        a,
+        'GET',
+        recordPath(retrySession.id, retry.requestId),
+      );
+      assert.equal(bad.rawReply, invalid);
+      assert.equal(bad.stage, 'json');
+      const success = await h.call<RecordDetail>(
+        a,
+        'GET',
+        recordPath(retrySession.id, retry.requestId, 2),
+      );
+      assert.equal(success.rawReply, JSON.stringify(formStub.entry));
+      assert.notEqual(bad.answer, success.answer);
+      await h.call(a, 'DELETE', base + '/sessions/' + retrySession.id, {
+        version: retried.version,
+        confirm: true,
+        references: [],
+      });
+      assert.deepEqual(
+        await h.db.query(
+          'SELECT turn_id FROM website_ai_intake_records WHERE turn_id=$1',
+          [retry.requestId],
+        ),
+        [],
+      );
+      await h.call(a, 'PUT', formsPath + '/' + draft.id, {
+        version: resumed.version,
+        action: 'cancel',
+      });
+      const original = await h.call<Session>(
+        a,
+        'GET',
+        base + '/sessions/' + session.id,
+      );
+      await h.call(a, 'DELETE', base + '/sessions/' + session.id, {
+        version: original.version,
+        confirm: true,
+        references: [],
+      });
+      assert.deepEqual(
+        await h.db.query(
+          'SELECT turn_id FROM website_ai_intake_records WHERE form_id=$1',
+          [preview.id],
+        ),
+        [],
+      );
       formStub.entry = undefined;
     }
     formStub.output = { requirements: '云南游' };

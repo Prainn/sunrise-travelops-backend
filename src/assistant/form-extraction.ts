@@ -130,12 +130,12 @@ function present(value: unknown): unknown {
 }
 // Decode independently so one malformed field never discards valid details or
 // questions. A row without its required key is skipped, never given a guessed ID.
-export const modelFields = z
-  .record(z.string(), z.unknown())
-  .transform((raw) => {
+export function formDecoder(report?: (issues: z.core.$ZodIssue[]) => void) {
+  return z.record(z.string(), z.unknown()).transform((raw) => {
     const input = present(raw) as Record<string, unknown>;
     const parsed = response.safeParse(input);
     if (parsed.success) return parsed.data;
+    report?.(parsed.error.issues);
     for (const { path } of parsed.error.issues) {
       const parent = path
         .slice(0, -1)
@@ -172,6 +172,8 @@ export const modelFields = z
     }
     return { ...response.parse(input), partial: true };
   });
+}
+export const modelFields = formDecoder();
 type Response = z.infer<typeof response> & { partial?: boolean };
 export type Common = Pick<Response, 'daily' | 'lodging'>;
 
