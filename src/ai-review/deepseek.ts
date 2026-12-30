@@ -92,7 +92,14 @@ export function languageUsage(generation: Usage, review: Usage) {
   };
 }
 
-export class ReviewFailure extends Error {}
+export class ReviewFailure extends Error {
+  constructor(
+    message: string,
+    readonly httpStatus?: number,
+  ) {
+    super(message);
+  }
+}
 @Injectable()
 export class DeepSeek {
   constructor(
@@ -196,6 +203,7 @@ export class DeepSeek {
       };
       throw new ReviewFailure(
         messages[response.status] ?? 'DeepSeek 服务暂不可用',
+        response.status,
       );
     }
     const data = (await response.json()) as ProviderResponse;

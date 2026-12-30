@@ -6,14 +6,23 @@ import { WebsiteService } from '../website/website.service';
 import { MailService } from '../mail/mail.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { Models } from './models.service';
-import { Chat, writable } from './chat.service';
-import { fields, merge, preview, prompt, type Fields } from './form-preview';
+import { ReviewFailure } from '../ai-review/deepseek';
+import { Chat, initialTitle, writable } from './chat.service';
+import {
+  fields,
+  modelFields,
+  extractionFields,
+  mergeManualDays,
+  merge,
+  preview,
+  prompt,
+  type Fields,
+} from './form-preview';
+import { contacts, correspondence, reconcile } from './form-arrangements';
 import { cityRangePlan } from './form-day-ranges';
 import {
   checkVersion,
-  contactPattern,
   fail,
-  namePattern,
   one,
   read,
   requireAction,
@@ -59,6 +68,7 @@ type Payload = {
   fields: Fields;
   preview?: Awaited<ReturnType<typeof preview>>;
   corrections: string[];
+  hotelConflicts?: string[];
   requests: string[];
 };
 type Task = {
@@ -79,26 +89,6 @@ type Job = {
   previous?: Task;
 };
 
-function contacts(s: string) {
-  const name = s
-    .match(namePattern)
-    ?.at(-1)
-    ?.replace(
-      /^(?:客户(?:姓名|称呼)?|联系人|客人姓名|姓名|customer|name|guest)\s*[:：]\s*/i,
-      '',
-    )
-    .trim();
-  const info = s
-    .replace(/\d{4}-\d\d-\d\d/g, '')
-    .replace(/(?:护照|证件|passport|身份证)\s*[:：#]?\s*[\w-]+/gi, '')
-    .match(contactPattern)
-    ?.filter((v) => !/^\d{4}-\d\d-\d\d$/.test(v))
-    .join(' ');
-  return {
-    ...(name ? { customerName: name } : {}),
-    ...(info ? { contactInfo: info } : {}),
-  };
-}
 function managesWebsite(u: User) {
   return (
     isFullAdministrator(u) ||
@@ -253,7 +243,7 @@ export class Forms {
         m,
         s,
         q.requestId,
-        '核对所选定稿',
+        '核对所选消息',
         [],
         'form',
       );
@@ -296,10 +286,11 @@ export class Forms {
               : '【计调消息】') + line,
         )
         .join('\n');
-    const personal = contacts(
-      note ??
-        original.filter((_, i) => q.messages[i].role === 'user').join('\n'),
-    );
+    const messages = original.filter((_, i) => q.messages[i].role === 'user');
+    const personal = {
+      ...(!note && correspondence(messages)),
+      ...contacts(note ?? messages.join('\n')),
+    };
     const groups = source.split(
       /\n(?=\s*(?:D(?:ay)?\s*\d+|第\s*[\d一二三四五六七八九十百零两]+\s*天|【(?:助手回复|计调消息)】))/i,
     );
@@ -309,7 +300,7 @@ export class Forms {
         chunks[chunks.length - 1] += '\n' + part;
       else chunks.push(part);
     }
-    if (chunks.length > 20) fail('请拆分为不超过 20 段的定稿', 400);
+    if (chunks.length > 20) fail('选中的内容过长，请分段填写', 400);
     let f = draft;
     try {
       for (const [index, part] of chunks.entries()) {
@@ -329,11 +320,29 @@ export class Forms {
           prompt,
           {
             draft: note
-              ? { ...draft, customerName: undefined, contactInfo: undefined }
+              ? {
+                  ...f,
+                  days: f.days?.map((day) => ({
+                    ...day,
+                    confirmedNoStay: undefined,
+                    hotels: day.hotels.map((h) => ({
+                      ...h,
+                      refId: undefined,
+                      confirmedFor: undefined,
+                    })),
+                    visits: day.visits.map((v) => ({ ...v, refId: undefined })),
+                  })),
+                  customerName: undefined,
+                  contactInfo: undefined,
+                  originalMessage: undefined,
+                  acquisitionSource: undefined,
+                  contactChannel: undefined,
+                  destinations: undefined,
+                }
               : undefined,
             text: part,
           },
-          fields.omit({ customerName: true, contactInfo: true }),
+          note ? extractionFields(f) : modelFields,
         );
         if (!note || index > 0) {
           parsed.unresolved = [
@@ -355,23 +364,36 @@ export class Forms {
                 parsed[key] != null &&
                 f[key] !== parsed[key]
               )
-                parsed.unresolved.push(key + ' 在不同段落不一致，请核对');
+                parsed.unresolved.push(
+                  {
+                    country: '国家或地区',
+                    plannedDays: '服务天数',
+                    startDate: '开始日期',
+                    pax: '人数',
+                  }[key] + '在所选消息中不一致，请核对',
+                );
             }
           }
         }
         f = merge(f, parsed);
       }
-    } catch {
-      f = {
-        ...f,
-        unresolved: [
-          ...(f.unresolved ?? []),
-          '提取未完成，请对照定稿补齐或手动更正',
-        ],
-      };
+    } catch (error) {
+      const issue =
+        error instanceof ReviewFailure && error.httpStatus === 402
+          ? '助手账户余额不足，请联系管理员。请对照' +
+            (note ? '补充说明' : '所选消息') +
+            '手动补齐表单，核对后勾选「已核对并处理以上问题」。'
+          : note
+            ? '这次补充没能全部填入。可直接改表单，或在修改记录里点「再次使用」。'
+            : '部分消息没能填入表单，请对照所选消息补充。';
+      f = { ...f, unresolved: [...new Set([...(f.unresolved ?? []), issue])] };
     }
     // 勾选解决的仅限上次待核项，本次新发现的问题继续保留。
-    return merge(f, { ...personal, ...patch, unresolved: f.unresolved });
+    return merge(f, {
+      ...personal,
+      ...(patch?.days && note ? mergeManualDays(before, f, patch) : patch),
+      unresolved: f.unresolved,
+    });
   }
 
   private async fill(u: User, job: Job) {
@@ -387,7 +409,7 @@ export class Forms {
         if (session.archived) fail('会话已归档，请恢复后再核对');
         await this.checkAnswers(m, u, payload);
         const target = await this.access(m, u, q);
-        const config = await this.site.config(m, 'website');
+        const { config, catalog } = await this.site.snapshot(m, 'website');
         const outline =
           job.note ??
           (!job.previous && payload.original.length === 1
@@ -412,6 +434,24 @@ export class Forms {
               : (payload.fields.plannedDays ?? route.days.length);
           if (!extracted.requirements) extracted.requirements = outline;
         }
+        const clientMessages = payload.original.filter(
+          (_, i) => q.messages[i].role === 'user',
+        );
+        const source = [...clientMessages, ...payload.corrections].join('\n');
+        const reviewed = reconcile(
+          extracted,
+          payload.fields,
+          source,
+          job.patch,
+          payload.hotelConflicts,
+          config,
+          target.existing?.serviceDates,
+        );
+        if (q.source) {
+          extracted.contactChannel =
+            q.source.channel === 'mail' ? 'Email' : 'WhatsApp';
+          extracted.acquisitionSource = '';
+        }
         const result = await preview(
           m,
           this.site,
@@ -419,6 +459,8 @@ export class Forms {
           extracted,
           config,
           target,
+          catalog,
+          reviewed,
         );
         for (const d of route?.transfers ?? []) {
           if (job.patch?.days?.some((day) => day.number === d.number)) continue;
@@ -427,7 +469,12 @@ export class Forms {
           );
         }
         const state = result.issues.length ? 'incomplete' : 'ready';
-        const next = { ...payload, fields: extracted, preview: result };
+        const next = {
+          ...payload,
+          fields: extracted,
+          preview: result,
+          hotelConflicts: reviewed.hotelConflicts,
+        };
         await m.query(
           'UPDATE website_ai_forms SET payload=$2,state=$3,questioned=questioned OR $4,updated_at=now() WHERE id=$1',
           [id, next, state, !!result.issues.length],
@@ -437,8 +484,8 @@ export class Forms {
           q.sessionId,
           turn,
           result.issues.length
-            ? result.issues.join('。')
-            : '请核对预览，确认后才会创建。',
+            ? '还有 ' + result.issues.length + ' 项要核对，请在预览里修改。'
+            : '预览已更新。',
         );
         return this.lookup(m, u, id);
       });
@@ -508,7 +555,7 @@ export class Forms {
         );
         return this.lookup(m, u, id);
       }
-      if (t.state === 'processing') fail('正在核对定稿，请稍后查看');
+      if (t.state === 'processing') fail('正在生成预览，请稍候');
       await this.models.enabled('assistant');
       await this.access(m, u, p.start);
       await this.checkAnswers(m, u, p);
@@ -527,7 +574,7 @@ export class Forms {
         m,
         session,
         q.requestId,
-        q.note ?? '更新建单表单',
+        q.note ?? '已修改表单',
         [],
         'form',
       );
@@ -606,6 +653,29 @@ export class Forms {
         "UPDATE website_ai_forms SET state='created',result=$2,payload=NULL,version=version+1,updated_at=now() WHERE id=$1",
         [id, result],
       );
+      const title = [
+        p.preview.destinationNames?.slice(0, 3).join('、'),
+        plan.serviceDates?.length
+          ? plan.duration + ' 个服务日'
+          : plan.duration + ' 天',
+        plan.serviceDates?.length
+          ? plan.serviceDates.slice(0, 3).join('、') +
+            (plan.serviceDates.length > 3 ? '…' : '')
+          : plan.startDate,
+      ]
+        .filter(Boolean)
+        .join(' / ')
+        .slice(0, 100);
+      const [first] = await m.query<{ question: string }[]>(
+        'SELECT question FROM website_ai_turns WHERE session_id=$1 AND seq=1',
+        [task.session_id],
+      );
+      if (first && p.preview.destinationNames?.length) {
+        await m.query(
+          'UPDATE website_ai_sessions SET title=$1,version=version+1,updated_at=now() WHERE id=$2 AND title=$3',
+          [title, task.session_id, initialTitle(first.question)],
+        );
+      }
       return this.lookup(m, u, id);
     });
   }
