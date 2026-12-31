@@ -41,6 +41,7 @@ type Task = {
     previousFields?: Fields;
     letterOptions?: { id: number; start: number; end: number }[];
     preview: {
+      inquiry: Pick<WebsiteInquiry, 'receivedAt'>;
       questions: string[];
       issues: string[];
       changes: string[];
@@ -1800,6 +1801,142 @@ async function checkTravelEntry(
   assert.deepEqual(originalPlan.days, gap.days);
 }
 
+async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
+  const [mail] = await h.db.query<{ id: string; messageId: string }[]>(
+    `WITH thread AS (
+      INSERT INTO mail_threads(mailbox,subject,customer_email,last_at,has_inbound,owner_id)
+      VALUES ('test@example.test','Trip','source@example.test',now(),true,$1) RETURNING id)
+     INSERT INTO mail_messages(thread_id,direction,state,subject,sender,body,occurred_at)
+      SELECT id,'inbound','received','Trip','{"name":"Test","email":"source@example.test"}','Website','2026-12-30T19:05Z' FROM thread
+      RETURNING thread_id AS id, id AS "messageId"`,
+    [actor.id],
+  );
+  const [wa, tracked] = await h.db.query<{ id: string; messageId: string }[]>(
+    `WITH account AS (
+       INSERT INTO whatsapp_accounts(space_id,waba_id,phone) VALUES('source-space','source-wa','1111111111') RETURNING id),
+     contact AS (
+       INSERT INTO whatsapp_contacts(account_id,name,bsuid) SELECT id,'Test',name FROM account CROSS JOIN (VALUES('test.A'),('test.B')) AS names(name) RETURNING id,account_id),
+     conv AS (
+       INSERT INTO whatsapp_conversations(account_id,contact_id,owner_id)
+       SELECT account_id,id,$1 FROM contact RETURNING id,account_id)
+     INSERT INTO whatsapp_messages(account_id,conversation_id,direction,source,kind,text,status,occurred_at)
+       SELECT account_id,id,'inbound','customer','text','Friend referral','received','2026-12-30T19:05Z' FROM conv
+       RETURNING conversation_id AS id,id AS "messageId"`,
+    [actor.id],
+  );
+  await h.db.query(
+    `INSERT INTO whatsapp_message_sources(message_id,source_reference,acquisition_source) VALUES ($1,'tracking-test','广告追踪')`,
+    [tracked.messageId],
+  );
+  await h.db.query(
+    `INSERT INTO whatsapp_messages(account_id,conversation_id,direction,source,kind,text,status,occurred_at)
+      SELECT account_id,id,'inbound','customer','text','Another message','received',now() FROM whatsapp_conversations WHERE id=$1`,
+    [wa.id],
+  );
+  for (const source of [
+    { channel: 'mail', ...mail, version: 1 },
+    { channel: 'whatsapp', id: wa.id, version: 1 },
+    { channel: 'whatsapp', id: tracked.id, version: 1 },
+  ]) {
+    const session = await h.call<Session>(
+      actor,
+      'POST',
+      base + '/sessions',
+      { intake: true },
+      201,
+    );
+    const email = source.channel === 'mail';
+    const locked = source.id === tracked.id;
+    const reported = email ? '网站' : '朋友推荐';
+    const path = base + '/forms';
+    stub.output = {
+      type: 'json_object',
+      country: '马来西亚',
+      destinations: ['测试城'],
+      plannedDays: 2,
+      pax: 2,
+      serviceDates: ['2027-06-04', email ? '2027-06-06' : '2027-06-05'],
+      acquisitionSource: reported,
+      requirements:
+        '只想游览测试城；需要包车。两个服务日仍按原顺序，城市和住宿不变。',
+    };
+    const first = await h.call<Task>(
+      actor,
+      'POST',
+      path,
+      { sessionId: session.id, source, requestId: randomUUID() },
+      201,
+    );
+    const url = path + '/' + first.id;
+    assert.equal(
+      first.state,
+      'ready',
+      JSON.stringify(first.payload.preview.issues),
+    );
+    const { preview, fields } = first.payload;
+    assert.equal(preview.inquiry.receivedAt, '2026-12-31 03:05');
+    assert.equal(fields.acquisitionSource, locked ? '广告追踪' : reported);
+    assert.equal(fields.requirements, '需要包车。');
+    assert.equal(
+      preview.plan.title,
+      email ? '测试城 2 个服务日' : '测试城 2 日游',
+    );
+    assert(!preview.changes.some((msg) => msg.includes('对应的填写位置')));
+    stub.output = { type: 'json_object', acquisitionSource: '老客推荐' };
+    const updated = await h.call<Task>(actor, 'PUT', url, {
+      action: 'correct',
+      version: first.version,
+      requestId: randomUUID(),
+      note: '改成老客推荐',
+    });
+    assert.equal(
+      updated.payload.fields.acquisitionSource,
+      locked ? '广告追踪' : '老客推荐',
+    );
+    await h.call(
+      actor,
+      'PUT',
+      url,
+      {
+        action: 'correct',
+        version: updated.version,
+        requestId: randomUUID(),
+        patch: { receivedAt: '2026-12-30 00:00' },
+      },
+      400,
+      'VALIDATION_ERROR',
+    );
+    const corrected = await h.call<Task>(actor, 'PUT', url, {
+      action: 'correct',
+      version: updated.version,
+      requestId: randomUUID(),
+      patch: {
+        acquisitionSource: reported,
+        contactChannel: 'WeChat',
+        ...(locked && { title: '自定名称' }),
+      },
+    });
+    const saved = await h.call<Task>(
+      actor,
+      'POST',
+      url + '/confirm',
+      { version: corrected.version, confirm: true },
+      201,
+    );
+    const inquiry = await h.call<WebsiteInquiry>(
+      actor,
+      'GET',
+      '/website/inquiries/' + saved.result.inquiryId,
+    );
+    assert.equal(inquiry.ownerId, actor.id);
+    assert.equal(inquiry.acquisitionSource, locked ? '广告追踪' : reported);
+    assert.equal(inquiry.contactChannel, email ? 'Email' : 'WhatsApp');
+    assert.equal(inquiry.receivedAt, preview.inquiry.receivedAt);
+    assert.equal(inquiry.internalRemark, '需要包车。');
+    if (locked) assert.equal(corrected.payload.preview.plan.title, '自定名称');
+  }
+}
+
 async function main() {
   try {
     await h.start({
@@ -2738,6 +2875,7 @@ async function main() {
         version: pending.version,
       });
     }
+    await checkIntakeSource(b, formStub);
     formStub.output = undefined;
     for (const actor of [a, manager, admin]) {
       const sessionId = (

@@ -1,3 +1,4 @@
+import { preferenceSummary, removedSummaryCities } from './intake-summary';
 import {
   intakeContacts,
   intakeMask,
@@ -111,5 +112,47 @@ describe('和计调一起录入资料', () => {
       normalizeServiceDates(other);
       expect(other).toEqual(source);
     }
+  });
+});
+
+describe('询盘摘要只保留偏好', () => {
+  const before = { destinations: ['昆明', '大理', '沙溪', '丽江'] };
+  const after = { destinations: ['昆明', '大理', '丽江'] };
+  it('略去重复路线和操作说明，保留日期意向、年龄、服务和饮食', () => {
+    const text =
+      '私家车服务；全部酒店自行预订；只想游览昆明、大理、沙溪、丽江；尚未确定各晚住宿地点；9岁儿子为素食者；希望有英语导游。';
+    expect(preferenceSummary(text, before, after)).toBe(
+      '私家车服务；全部酒店自行预订；9岁儿子为素食者；希望有英语导游。',
+    );
+    const needs =
+      '计划明年春天；大理要海景房；携带折叠轮椅，需预留行李空间；请通过邮件回复。';
+    expect(
+      preferenceSummary(
+        needs + '三个服务日仍按原顺序，城市和住宿不变。',
+        before,
+        after,
+      ),
+    ).toBe(needs);
+    expect(preferenceSummary('想去香格里拉；一人素食。', before, after)).toBe(
+      '想去香格里拉；一人素食。',
+    );
+  });
+  it('删城仍有服务要求时须核对，后续无关补充不能绕过', () => {
+    const fields = { ...after, requirements: '沙溪需要无障碍客房' };
+    const pending = removedSummaryCities(before, fields);
+    expect(pending).toEqual(['沙溪']);
+    expect(
+      removedSummaryCities(fields, { ...fields, pax: 4 }, pending),
+    ).toEqual(pending);
+    expect(
+      removedSummaryCities(
+        fields,
+        { ...fields, requirements: '大理需要无障碍客房' },
+        pending,
+      ),
+    ).toEqual([]);
+    expect(
+      removedSummaryCities(fields, { ...fields, ...before }, pending),
+    ).toEqual([]);
   });
 });

@@ -61,9 +61,14 @@ export async function intakeSource(
   if (!content.trim()) fail('没有可提取的客户文字，请直接输入出行需求。', 400);
   fields.originalMessage = content;
   fields.contactChannel = source.channel === 'mail' ? 'Email' : 'WhatsApp';
-  fields.acquisitionSource =
-    'acquisitionSource' in notes ? notes.acquisitionSource : '';
-  return { fields, content };
+  // An absent tracking value must not override the customer's referral.
+  if ('acquisitionSource' in notes && notes.acquisitionSource.trim())
+    fields.acquisitionSource = notes.acquisitionSource.trim();
+  return {
+    fields,
+    content,
+    receivedAt: 'receivedAt' in notes ? notes.receivedAt : null,
+  };
 }
 
 async function mailText(

@@ -253,6 +253,8 @@ describe('从所选消息填写独立站询盘和行程', () => {
       })),
     });
     expect(result.changes).toHaveLength(1);
+    expect(result.changes[0]).toContain('导游、用车');
+    expect(result.changes[0]).not.toContain('internal');
     expect(result.questions).toEqual(['需要导游吗？\n\n需要导游吗？']);
     expect(
       fields.safeParse({ days: [{ number: 1, guide: '英语' }] }).success,
@@ -459,5 +461,26 @@ describe('所选来信片段', () => {
       ]);
       expect(result.changes[0]).toContain('重叠');
     }
+  });
+});
+
+describe('区分格式元数据和未录入的业务信息', () => {
+  it('只忽略顶层的 JSON 输出标记，仍报告未知值、日内字段和真实格式错误', () => {
+    const report = jest.fn();
+    const decoder = formDecoder(report);
+    expect(decoder.parse({ type: 'json_object', pax: 3 })).toEqual({ pax: 3 });
+    expect(report).not.toHaveBeenCalled();
+    decoder.parse({
+      type: 'private',
+      days: [{ number: 1, type: 'json_object' }],
+      pax: '家庭',
+    });
+    expect(report).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ path: ['pax'] }),
+        { path: ['type'], code: 'unmapped_field' },
+        { path: ['days', 0, 'type'], code: 'unmapped_field' },
+      ]),
+    );
   });
 });

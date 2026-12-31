@@ -37,6 +37,7 @@ import {
   normalizeServiceDates,
 } from './form-entry';
 import { intakeSource } from './intake-source';
+import { preferenceSummary, removedSummaryCities } from './intake-summary';
 import { today } from '../website/catalog.schema';
 import {
   contacts,
@@ -100,13 +101,18 @@ type Payload = {
   start: Start;
   original: string[];
   fields: Fields;
-  sourceChannel?: { contactInfo?: string; acquisitionSource?: string };
+  sourceChannel?: {
+    contactInfo?: string;
+    acquisitionSource?: string;
+    receivedAt?: string | null;
+  };
   previousFields?: Fields;
   letterOptions?: { id: number; start: number; end: number }[];
   preview?: Awaited<ReturnType<typeof preview>>;
   endDate?: string;
   multipleTrips?: boolean;
   pendingDays?: number[];
+  pendingSummaryCities?: string[];
   corrections: string[];
   questionsBefore?: Record<number, string[]>;
   requests: string[];
@@ -167,6 +173,7 @@ export class Forms {
     let ownerId = q.ownerId ?? (manager ? undefined : u.id);
     if (!q.inquiryId) requireAction(u, 'website:inquiry:create');
     const src = q.source;
+    let receivedAt: string | null = null;
     if (src) {
       requireAction(u, src.channel + ':inquiry:create');
       if (q.guided)
@@ -195,15 +202,16 @@ export class Forms {
       if (q.inquiryId && !r.inquiryId) fail('来源尚未关联此询盘');
       checkVersion(r.version, src.version);
       if (src.channel === 'mail')
-        await this.mail.original(m, src.id, src.messageId);
+        receivedAt = (await this.mail.original(m, src.id, src.messageId))
+          .receivedAt;
     }
     if (!q.inquiryId) {
       if (!ownerId) fail('请选择负责计调', 400);
-      if (!manager) return { ownerId, owner: u.nickname };
+      if (!manager) return { ownerId, owner: u.nickname, receivedAt };
       const owners = await this.site.owners(u, 'website', m);
       const selected = owners.find((o) => o.id === ownerId);
       if (!selected) fail('请选择启用的独立站计调', 400);
-      return { ownerId, owner: selected.name };
+      return { ownerId, owner: selected.name, receivedAt };
     }
     const e = await this.site.inquiry(q.inquiryId, u, m, lock);
     if (
@@ -417,6 +425,7 @@ export class Forms {
             sourceChannel: {
               contactInfo: fields.contactInfo,
               acquisitionSource: fields.acquisitionSource,
+              receivedAt: source.receivedAt ?? target.receivedAt,
             },
           }),
         };
@@ -617,6 +626,16 @@ export class Forms {
       }
       const f = merge(draft, part.values);
       if (intake) {
+        if (part.values.requirements) {
+          const summary = preferenceSummary(
+            part.values.requirements,
+            before,
+            f,
+          );
+          if (summary) f.requirements = summary;
+          else if (draft.requirements) f.requirements = draft.requirements;
+          else delete f.requirements;
+        }
         if (note) {
           const pending = new Set(intake.reset ? [] : job.payload.pendingDays);
           for (const day of part.values.days ?? []) pending.delete(day.number);
@@ -660,7 +679,9 @@ export class Forms {
           intake &&
           note &&
           !Object.keys(personal).length &&
-          (intake.reply.text || intake.reply.formatIssues?.length) &&
+          (intake.reply.text ||
+            intake.reply.formatIssues?.length ||
+            !Object.keys(result).length) &&
           isDeepStrictEqual(f, draft) &&
           !intake.reset &&
           part.multipleTrips === undefined &&
@@ -720,9 +741,10 @@ export class Forms {
         fields: f,
         unprocessed,
         letterOptions,
-        changes,
+        changes: notices,
         questions,
       } = await this.extract(u, job, record);
+      const changes: string[] = notices;
       if (record) record.merged = structuredClone(f);
       return await this.db.transaction(async (m) => {
         const task = await this.lookup(m, u, id, true);
@@ -762,8 +784,12 @@ export class Forms {
         if (q.source) {
           extracted.contactChannel =
             q.source.channel === 'mail' ? 'Email' : 'WhatsApp';
-          extracted.acquisitionSource =
-            payload.sourceChannel?.acquisitionSource ?? '';
+          const tracked = payload.sourceChannel?.acquisitionSource;
+          if (tracked || !q.guided) {
+            if (tracked && extracted.acquisitionSource !== tracked)
+              changes.push('获客来源沿用工作台的追踪记录。');
+            extracted.acquisitionSource = tracked ?? '';
+          }
           if (q.source.channel === 'mail' && payload.sourceChannel)
             extracted.contactInfo = payload.sourceChannel.contactInfo;
         }
@@ -776,7 +802,7 @@ export class Forms {
           config,
           target,
           catalog,
-          { changes, questions },
+          { changes, questions, receivedAt: payload.sourceChannel?.receivedAt },
         );
         if (q.guided) {
           if (unprocessed)
@@ -810,6 +836,23 @@ export class Forms {
               result.locations.push({ field: 'startDate', message });
             } else delete payload.endDate;
           }
+          const removed =
+            patch?.requirements !== undefined
+              ? []
+              : removedSummaryCities(
+                  payload.fields,
+                  extracted,
+                  payload.pendingSummaryCities,
+                );
+          if (removed.length) {
+            payload.pendingSummaryCities = removed;
+            const message =
+              '需求摘要还提到已移除的' +
+              removed.join('、') +
+              '，请核对相关服务需求。';
+            result.issues.push(message);
+            result.locations.push({ field: 'requirements', message });
+          } else delete payload.pendingSummaryCities;
           if (payload.multipleTrips)
             result.issues.push('会话里有多次询价，请说明这次要录入哪一趟。');
           const pending = payload.pendingDays?.filter(
@@ -1046,10 +1089,20 @@ export class Forms {
       if (!target) {
         if (src) {
           const dto = { ...inquiry, version: src.version };
+          const assistant = {
+            manager: m,
+            reportedSource: p.start.guided ? inquiry.acquisitionSource : '',
+          };
           const created =
             src.channel === 'mail'
-              ? await this.mail.createInquiry(src.id, src.messageId, dto, u, m)
-              : await this.whatsapp.createInquiry(src.id, dto, u, m);
+              ? await this.mail.createInquiry(
+                  src.id,
+                  src.messageId,
+                  dto,
+                  u,
+                  assistant,
+                )
+              : await this.whatsapp.createInquiry(src.id, dto, u, assistant);
           if (!created.created) fail('来源已绑定，请重新核对');
           target = await this.site.inquiry(created.inquiryId, u, m);
         } else target = await this.site.create(inquiry, u, m);

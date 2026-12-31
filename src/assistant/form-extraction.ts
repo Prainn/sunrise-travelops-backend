@@ -30,11 +30,11 @@ export function intakeInstruction(correction: boolean) {
   return `${task}
 返回扁平 JSON 对象，只允许以下字段。不得重复输入结构，不提问、不设计路线。
 pax 是明确的同行总人数，文字人数转整数，没有人数就省略（如只提到家庭）。country 客源国家或地区中文名，只能填一个。多个未指明主客源时省略，保留在摘要。不得按语言或目的地推断。
-contactChannel 实际或指定联系渠道 Email|WhatsApp|Website|WeChat|Referral，acquisitionSource 如何找到我们，中文。
+contactChannel 实际或指定联系渠道 Email|WhatsApp|Website|WeChat|Referral，acquisitionSource 是客户明确说明的获客途径（如朋友推荐、网站），用中文。不能从联系渠道推断获客来源。
 plannedDays 必须填已确定的服务天数，一周是7天，非确数或范围只记摘要。原文指定了具体哪一天，才能填连续日期 startDate 首日 YYYY-MM-DD、endDate 末日。只有明确分开的服务日才填 serviceDates 数组，起止日期绝不能填进数组。只说月份或季节则不填任何日期，把时间意向留在摘要，禁止猜月初。multipleTrips 多次询价且未明确本次需求才为 true，已指定为 false。
 destinations 是城市中文名数组，只说省份或景点时写入摘要。仅列目的地时绝不能填 days。
 days 仅收本次资料明确给出日序、日期或全程停留的城市，每条必填 basis（本次原句，逐字摘录、不翻译）和 number（服务日序号）。日期不等于日序，起点不明时不推算日序。同城用 city，可用 through 标末日序号。跨城用 departCity、via 数组、endCity。明确住宿才填 overnight。撤销途经用 via:[]。撤回全部逐日安排时用 resetDays 填本次原句。
-requirements 中文摘要，只写服务需求、偏好及未明确的时间意向，不重复人数、日期或城市字段。新增偏好时保留原有要求，修改人数时同步去掉摘要中过时的总人数。
+requirements 用独立中文短句记录服务需求、偏好和未明确的时间意向。不要复述已填的总人数、日期、城市清单或每日路线。不要写“待确认”“保持不变”“按原顺序”等操作说明。仅调整表单字段时省略 requirements。增改服务需求时返回更新后的完整摘要，保留其他偏好，如语言、儿童年龄和饮食、行李空间、自订酒店、联系偏好。
 所有城市用中文。跨城输出示例 {"days":[{"basis":"次日苏州到上海，住上海","number":2,"departCity":"苏州","endCity":"上海","overnight":"上海"}]}。
 `.trim();
 }
@@ -151,6 +151,17 @@ const fieldNames: Record<string, string> = {
   via: '途经城市',
   endCity: '到达城市',
   overnight: '住宿城市',
+  customerName: '客户称呼',
+  contactInfo: '联系方式',
+  title: '行程标题',
+  budget: '预算',
+  guide: '导游',
+  transport: '用车',
+  hotelStars: '酒店星级',
+  hotels: '酒店',
+  meals: '餐食',
+  visits: '景点',
+  services: '服务',
 };
 
 const dayKey = modelDay.pick({ number: true });
@@ -193,6 +204,8 @@ function extraFields(
   )
     return;
   for (const [key, value] of Object.entries(source)) {
+    // Only this exact top-level response-format marker is non-business data.
+    if (!path.length && key === 'type' && value === 'json_object') continue;
     const next = [...path, Array.isArray(source) ? Number(key) : key];
     if (Object.hasOwn(decoded, key)) {
       extraFields(
@@ -211,10 +224,29 @@ function extraFields(
   }
 }
 
+// Show recognised field labels once. Never render an arbitrary model key or value.
+function explainExtras(issues: FieldProblem[], input: Record<string, unknown>) {
+  const labels = new Set<string>();
+  const messages = new Set<string>();
+  let unmapped = false;
+  for (const issue of issues) {
+    if (issue.code === 'unmapped_field') {
+      unmapped = true;
+      const label = fieldNames[String(issue.path.at(-1))];
+      if (typeof label === 'string') labels.add(label);
+    } else messages.add(explainExtra(issue, input));
+  }
+  if (unmapped)
+    messages.add(
+      labels.size
+        ? '请对照原文核对「' + [...labels].join('、') + '」，有内容未能填入。'
+        : '部分内容没有对应的填写位置，请对照所选消息核对。',
+    );
+  return messages;
+}
+
 function explainExtra(issue: FieldProblem, input: Record<string, unknown>) {
   const key = String(issue.path[0]);
-  if (issue.code === 'unmapped_field')
-    return '部分内容没有对应的填写位置，请对照所选消息核对。';
   const value = input[key];
   const field = fieldNames[key];
   return Array.isArray(value)
@@ -240,10 +272,7 @@ export function formDecoder(report?: (issues: FieldProblem[]) => void) {
       report?.([...errors, ...extras]);
       return {
         ...data,
-        formatIssues: [
-          ...formatIssues,
-          ...new Set(extras.map((issue) => explainExtra(issue, input))),
-        ],
+        formatIssues: [...formatIssues, ...explainExtras(extras, input)],
       };
     };
     if (parsed.success) return finish(parsed.data);

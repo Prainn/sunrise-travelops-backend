@@ -15,7 +15,10 @@ import type {
   WebsiteDay,
 } from '../website/website.types';
 import type { WebsiteService } from '../website/website.service';
-import { sameServiceDates } from '../website/website-service-dates';
+import {
+  consecutiveServiceDays,
+  sameServiceDates,
+} from '../website/website-service-dates';
 import type { User } from './shared';
 export const label = z.string().trim().max(150);
 export const formDay = z.strictObject({
@@ -176,9 +179,11 @@ export async function preview(
   {
     changes: notices,
     questions,
+    receivedAt = null,
   }: {
     changes: string[];
     questions: string[];
+    receivedAt?: string | null;
   },
 ) {
   const issues: string[] = [],
@@ -249,6 +254,7 @@ export async function preview(
       businessUnit: 'website',
       ownerId,
       countryItemId: countries[0]?.id,
+      receivedAt,
       customerName: f.customerName,
       contactInfo: f.contactInfo ?? '',
       requirements:
@@ -366,16 +372,14 @@ export async function preview(
         .flatMap((id) => config.cities.find((c) => c.id === id)?.nameZh ?? []),
     ),
   ];
+  const cities = destinationNames.length ? destinationNames : f.destinations;
+  const hasGap = inquiry.serviceDates?.some(
+    (_, i) => i > 0 && !consecutiveServiceDays(inquiry.serviceDates, i + 1),
+  );
+  const suffix = ' ' + inquiry.plannedDays + (hasGap ? ' 个服务日' : ' 日游');
   const title =
-    (destinationNames.length || f.destinations?.length) && inquiry.plannedDays
-      ? (
-          (destinationNames.length ? destinationNames : f.destinations!).join(
-            '、',
-          ) +
-          ' ' +
-          inquiry.plannedDays +
-          ' 日游'
-        ).slice(0, 150)
+    cities?.length && inquiry.plannedDays
+      ? cities.join('、').slice(0, 150 - suffix.length) + suffix
       : '';
   if (inquiry.plannedDays) {
     for (const d of rows.values()) {

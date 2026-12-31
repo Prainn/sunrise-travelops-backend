@@ -971,31 +971,30 @@ export class WhatsappService {
     return { notes: data.input, messages };
   }
 
-  async prefill(id: string, user: AuthenticatedUser, m = this.db.manager) {
-    chatPermission(user, 'whatsapp:inquiry:create');
-    const c = await this.conversation(id, user, m);
-    mutableChat(c);
-    const notes = await this.recordedCustomerNotes(c, m);
+  private async firstInbound(id: string, m: EntityManager) {
     const [message] = await m.query<
       {
-        text: string;
-        occurredAt: Date;
+        receivedAt: string;
         sourceReference: string | null;
         websiteInquiryNo: string | null;
         landingPage: string | null;
         acquisitionSource: string | null;
       }[]
     >(
-      `SELECT m.text,m.occurred_at AS "occurredAt",s.source_reference AS "sourceReference",s.website_inquiry_no AS "websiteInquiryNo",s.landing_page AS "landingPage",s.acquisition_source AS "acquisitionSource"
+      `SELECT to_char(m.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS "receivedAt",
+        s.source_reference AS "sourceReference",s.website_inquiry_no AS "websiteInquiryNo",s.landing_page AS "landingPage",s.acquisition_source AS "acquisitionSource"
       FROM whatsapp_messages m LEFT JOIN whatsapp_message_sources s ON s.message_id=m.id WHERE m.conversation_id=$1 AND m.direction='inbound' ORDER BY m.seq LIMIT 1`,
       [id],
     );
-    const receivedAt = message?.occurredAt
-      ? new Date(message.occurredAt.getTime() + 28800000)
-          .toISOString()
-          .slice(0, 16)
-          .replace('T', ' ')
-      : null;
+    return message;
+  }
+
+  async prefill(id: string, user: AuthenticatedUser, m = this.db.manager) {
+    chatPermission(user, 'whatsapp:inquiry:create');
+    const c = await this.conversation(id, user, m);
+    mutableChat(c);
+    const notes = await this.recordedCustomerNotes(c, m);
+    const message = await this.firstInbound(id, m);
     return {
       version: c.version,
       inquiryId: c.inquiryId,
@@ -1004,7 +1003,7 @@ export class WhatsappService {
         customerName: c.name,
         contactInfo: notes.contactInfo,
         contactChannel: 'WhatsApp',
-        receivedAt,
+        receivedAt: message?.receivedAt ?? null,
         requirements: notes.requirements,
         countryItemId: notes.countryItemId,
         plannedDays: notes.plannedDays,
@@ -1029,7 +1028,7 @@ export class WhatsappService {
     id: string,
     input: CreateChatInquiryDto,
     user: AuthenticatedUser,
-    tx?: EntityManager,
+    assistant?: { manager: EntityManager; reportedSource: string },
   ) {
     chatPermission(user, 'whatsapp:inquiry:create');
     const create = async (manager: EntityManager) => {
@@ -1038,19 +1037,7 @@ export class WhatsappService {
       if (c.inquiryId) return { inquiryId: c.inquiryId, created: false };
       chatVersion(c, input.version);
       if (!c.ownerId) chatFail('CONFLICT', '请先分配计调', 409);
-      const [source] = await manager.query<
-        {
-          sourceReference: string;
-          websiteInquiryNo: string;
-          landingPage: string;
-          acquisitionSource: string;
-        }[]
-      >(
-        `SELECT s.source_reference AS "sourceReference",s.website_inquiry_no AS "websiteInquiryNo",s.landing_page AS "landingPage",s.acquisition_source AS "acquisitionSource"
-         FROM whatsapp_messages m LEFT JOIN whatsapp_message_sources s ON s.message_id=m.id
-         WHERE m.conversation_id=$1 AND m.direction='inbound' ORDER BY m.seq LIMIT 1`,
-        [id],
-      );
+      const source = await this.firstInbound(id, manager);
       const inquiry = await this.website.create(
         {
           ...input,
@@ -1062,7 +1049,12 @@ export class WhatsappService {
           whatsappSourceId: source?.sourceReference ?? '',
           websiteInquiryNo: source?.websiteInquiryNo ?? '',
           landingPage: source?.landingPage ?? '',
-          acquisitionSource: source?.acquisitionSource ?? '',
+          receivedAt: assistant
+            ? (source?.receivedAt ?? null)
+            : input.receivedAt,
+          acquisitionSource: assistant
+            ? source?.acquisitionSource?.trim() || assistant.reportedSource
+            : (source?.acquisitionSource ?? ''),
         },
         user,
         manager,
@@ -1081,7 +1073,7 @@ export class WhatsappService {
       });
       return { inquiryId: inquiry.id, created: true };
     };
-    return tx ? create(tx) : this.db.transaction(create);
+    return assistant ? create(assistant.manager) : this.db.transaction(create);
   }
   async enqueue(
     id: string,
