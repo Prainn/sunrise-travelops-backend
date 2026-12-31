@@ -21,11 +21,9 @@ import {
   modelFields,
   formDecoder,
   readForm,
-  applyCommon,
   modelDraft,
   formHistory,
   prompt,
-  type Common,
   type SelectedMessage,
 } from './form-extraction';
 import { normalizeServiceDates } from './form-entry';
@@ -79,7 +77,6 @@ type Payload = {
   preview?: Awaited<ReturnType<typeof preview>>;
   corrections: string[];
   questionsBefore?: Record<number, string[]>;
-  pendingDaily?: Common['daily'];
   requests: string[];
 };
 type Task = {
@@ -362,13 +359,13 @@ export class Forms {
       },
     } = job;
     const previousQuestions = job.payload.preview?.questions ?? [];
-    const common: Common = { daily: job.payload.pendingDaily };
+    const tier = job.payload.preview?.requestedTier ?? undefined;
     const draft = structuredClone(patch ? merge(before, patch) : before);
     if (job.previous && !note)
       return {
         fields: draft,
         changes: [],
-        common,
+        tier,
         questions: previousQuestions,
       };
 
@@ -399,7 +396,7 @@ export class Forms {
           ? {
               note,
               hasCustomerName,
-              draft: { ...modelDraft(draft), daily: common.daily },
+              draft: modelDraft(draft),
             }
           : { messages: selected, hasCustomerName },
         record
@@ -418,8 +415,7 @@ export class Forms {
       if (record) {
         record.mapped = structuredClone({
           fields: part.values,
-          daily: part.daily,
-          lodging: part.lodging,
+          tier: part.tier,
           originals: [...part.originals],
           questions: part.questions,
         });
@@ -430,11 +426,9 @@ export class Forms {
       if (letter.length > 20000)
         part.changes.push('客户来信超过 20,000 字，可从所选消息中摘录原文。');
       else if (letter && !before.originalMessage) f.originalMessage = letter;
-      if (part.daily) common.daily = { ...common.daily, ...part.daily };
-      common.lodging = part.lodging;
       return {
         fields: merge(f, personal),
-        common,
+        tier: part.tier ?? tier,
         changes: part.changes,
         questions: part.questions,
       };
@@ -450,7 +444,7 @@ export class Forms {
       if (record) record.problem = issue;
       return {
         fields: merge(draft, personal),
-        common,
+        tier,
         changes: [issue],
         // Earlier questions are already paired with this note in the history.
         // A failed request did not produce another assistant reply.
@@ -483,7 +477,7 @@ export class Forms {
     try {
       const {
         fields: f,
-        common,
+        tier,
         changes,
         questions,
       } = await this.extract(u, job, record);
@@ -505,22 +499,6 @@ export class Forms {
         await this.checkAnswers(m, u, payload);
         const target = await this.access(m, u, q);
         const { config, catalog } = await this.site.snapshot(m, 'website');
-        const duration =
-          target.existing?.plannedDays ??
-          job.patch?.serviceDates?.length ??
-          job.patch?.plannedDays ??
-          f.serviceDates?.length ??
-          f.plannedDays;
-        const tier =
-          applyCommon(
-            f,
-            common,
-            job.note ? payload.fields : undefined,
-            duration,
-          ) ??
-          payload.preview?.requestedTier ??
-          undefined;
-        if (record) record.expanded = structuredClone(f);
         const patch = job.patch;
         const extracted = patch
           ? merge(
@@ -532,9 +510,8 @@ export class Forms {
           : f;
         if (!job.previous && !target.existing) normalizeServiceDates(extracted);
         reconcile(extracted, payload.fields, {
-          privateCar: common.daily?.privateCar,
           patch: job.patch,
-          manualOnly: !!job.previous && !job.note && !payload.pendingDaily,
+          manualOnly: !!job.previous && !job.note,
         });
         if (q.source) {
           extracted.contactChannel =
@@ -577,7 +554,6 @@ export class Forms {
         const next = {
           ...payload,
           fields: extracted,
-          pendingDaily: duration ? undefined : common.daily,
           preview: result,
         };
         await m.query(

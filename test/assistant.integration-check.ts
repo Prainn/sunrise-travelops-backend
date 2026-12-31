@@ -840,7 +840,7 @@ async function checkFormMessages(
         ],
       },
     ],
-    questions,
+    text: questions.join('\n'),
   };
   const calls = inputs.length;
   const ready = await h.call<Task>(a, 'PUT', path, updates);
@@ -855,7 +855,7 @@ async function checkFormMessages(
   assert(inputs.at(-1)?.includes(answer));
   assert(!inputs.at(-1)?.includes('未选择'));
   assert(!inputs.at(-1)?.includes('核对样例'));
-  assert.deepEqual(ready.payload.preview.questions, questions);
+  assert.deepEqual(ready.payload.preview.questions, [questions.join('\n')]);
   assert.deepEqual(ready.payload.corrections, [note]);
   assert.deepEqual(ready.payload.original, [question, answer]);
   assert.equal(ready.payload.fields.requirements, updates.patch.requirements);
@@ -880,7 +880,7 @@ async function checkFormMessages(
     },
   });
   assert.equal(edited.version, 3);
-  assert.deepEqual(edited.payload.preview.questions, questions);
+  assert.deepEqual(edited.payload.preview.questions, [questions.join('\n')]);
   assert.equal(edited.state, 'ready');
   assert.deepEqual(edited.payload.corrections, [note]);
   assert.equal(inputs.length, calls + 1);
@@ -1065,7 +1065,7 @@ async function checkPartialSchedule(a: Actor, stub: { output?: object }) {
     country: '马来西亚',
     requirements: '三天，第二天在大理。',
     days: [{ number: 2, city: '大理', visits: [{ name: '客人指定的小店' }] }],
-    questions,
+    text: questions.join('\n'),
   };
   const task = await h.call<Task>(
     a,
@@ -1129,8 +1129,7 @@ async function checkLaterDuration(
   stub.output = {
     country: 'Malaysia',
     requirements: '昆明全程用车和英语导游',
-    daily: { city: '昆明', guide: '英语', privateCar: true },
-    questions: ['几天？'],
+    text: '几天？',
   };
   const first = await h.call<Task>(
     a,
@@ -1145,19 +1144,42 @@ async function checkLaterDuration(
   );
   assert.equal(first.state, 'incomplete');
   assert(!first.payload.fields.days?.length);
+  assert.deepEqual(first.payload.preview.questions, ['几天？']);
   const calls = stub.inputs.length;
-  const next = await h.call<Task>(a, 'PUT', base + '/forms/' + first.id, {
+  const manual = await h.call<Task>(a, 'PUT', base + '/forms/' + first.id, {
     action: 'correct',
     requestId: randomUUID(),
     version: first.version,
     patch: { plannedDays: 3 },
+  });
+  assert.equal(stub.inputs.length, calls);
+  assert(!manual.payload.fields.days?.length);
+  assert.deepEqual(manual.payload.preview.questions, ['几天？']);
+  stub.output = {
+    days: [
+      {
+        number: 1,
+        through: 3,
+        city: '昆明',
+        guide: '英语',
+        transport: [{ name: '专车', mode: 'private_vehicle' }],
+      },
+    ],
+  };
+  const next = await h.call<Task>(a, 'PUT', base + '/forms/' + first.id, {
+    action: 'correct',
+    requestId: randomUUID(),
+    version: manual.version,
+    note: '三天，按之前说的安排。',
   });
   assert.equal(
     next.state,
     'ready',
     JSON.stringify(next.payload.preview.issues),
   );
-  assert.equal(stub.inputs.length, calls);
+  assert.equal(stub.inputs.length, calls + 1);
+  assert(stub.inputs.at(-1)?.includes('几天？'));
+  assert(stub.inputs.at(-1)?.includes('全程都在昆明'));
   assert.equal(next.payload.fields.days!.length, 3);
   for (const day of next.payload.fields.days!) {
     assert.equal(day.depart, '昆明');
@@ -1237,8 +1259,7 @@ async function checkTravelEntry(
     ],
     contactChannel: 'Email',
     acquisitionSource: '独立站',
-    daily: { privateCar: true },
-    lodging: { stars: 4 },
+    hotelStars: 4,
     plannedDays: 2,
     startDate: '2027-04-20',
     pax: 2,
@@ -1432,7 +1453,7 @@ async function checkTravelEntry(
     startDate: '2027-04-20',
     country: 'Malaysia',
     requirements: '4月21日不住宿。',
-    questions: [optional],
+    text: optional,
     days: [
       { ...modelStay, number: 1 },
       { city: target.nameZh, noStay: true, number: 2 },
@@ -1475,7 +1496,7 @@ async function checkTravelEntry(
     type: 'json_object',
     requirements: '4月21日晚住洱海酒店，4月22日不住宿。',
     days: [{ ...modelStay, number: 2 }],
-    questions: [],
+    text: '',
   };
   const revised = await update(stale, {
     note: '是的，跟第一晚一样。',
@@ -2744,8 +2765,7 @@ async function main() {
       general = undefined;
       const questions = ['这两天都要车吗？', '客人从哪里来？'];
       formStub.entry = {
-        language: 'zh',
-        questions,
+        text: questions.join('\n'),
         days: [{ number: 1, city: '测试城' }],
       };
       const count = Number(calls);
@@ -2812,8 +2832,15 @@ async function main() {
         plannedDays: 2,
         requirements: '昆明包车',
         serviceDates: ['2027-06-04', '2027-06-05'],
-        daily: { city: '测试城', privateCar: true },
-        questions: ['客人从哪里来？'],
+        days: [
+          {
+            number: 1,
+            through: 2,
+            city: '测试城',
+            transport: [{ name: '专车', mode: 'private_vehicle' }],
+          },
+        ],
+        text: '客人从哪里来？',
       };
       const draft = await h.call<Task>(
         a,
@@ -2830,7 +2857,7 @@ async function main() {
       assert.equal(draft.payload.fields.startDate, '2027-06-04');
       assert.equal(draft.payload.fields.serviceDates, null);
       assert.deepEqual(draft.payload.original, [message.question]);
-      formStub.entry = { language: 'zh', questions: [] };
+      formStub.entry = { text: '' };
       const update = {
         ...message,
         requestId: randomUUID(),
@@ -2887,7 +2914,7 @@ async function main() {
       formStub.output = {
         ...formStub.output,
         country: '马来西亚',
-        questions: ['还需要安排酒店吗？'],
+        text: '还需要安排酒店吗？',
       };
       const selection = choose('user');
       const preview = await h.call<Task>(
@@ -2947,7 +2974,7 @@ async function main() {
       };
       formStub.output = {
         days: [{ number: 2, guide: '法语', internal: 77 }],
-        questions: [rideQuestion],
+        text: rideQuestion,
       };
       const first = await h.call<Task>(a, 'PUT', formUrl, correction);
       assert.deepEqual(first.payload.questionsBefore, {
@@ -2968,9 +2995,15 @@ async function main() {
       assert.deepEqual(changed.fields, first.payload.fields);
       assert.deepEqual(changed.decoded, {
         days: [{ number: 2, guide: '法语' }],
-        questions: [rideQuestion],
-        partial: true,
+        text: rideQuestion,
+        formatIssues: ['第 2 天 · 内部备注格式不符，请核对。'],
       });
+      assert(
+        first.payload.preview.changes.includes(
+          '第 2 天 · 内部备注格式不符，请核对。',
+        ),
+      );
+      assert.deepEqual(first.payload.preview.questions, [rideQuestion]);
       const afterFirst = formStub.inputs.length;
       await h.call<Task>(a, 'PUT', formUrl, correction);
       const manualId = randomUUID();
@@ -3008,7 +3041,7 @@ async function main() {
         version: manual.version,
         sessionId: destination.id,
       });
-      formStub.output = { questions: [] };
+      formStub.output = { text: '' };
       const second = await h.call<Task>(a, 'PUT', formUrl, {
         action: 'correct',
         version: moved.version,
@@ -3041,12 +3074,12 @@ async function main() {
       );
       assert.deepEqual(turns[0].data.messages, initial[0].data.messages);
       assert.deepEqual(turns[1].data, {
-        questions: preview.payload.preview.questions,
+        text: preview.payload.preview.questions[0],
       });
       assert.deepEqual(turns[2].data, {
         note: '自己订，第二天改成法语。联系 [联系方式已隐藏]',
       });
-      assert.deepEqual(turns[3].data, { questions: [rideQuestion] });
+      assert.deepEqual(turns[3].data, { text: rideQuestion });
       assert.deepEqual(turns[4].data, { note: '不变。' });
       assert.equal(turns[5].data.note, lastNote);
       assert.equal(turns.filter((t) => t.data.draft).length, 1);
@@ -3197,9 +3230,9 @@ async function main() {
       assert.equal(stopped.stage, 'stopped');
       assert.equal(stopped.rawReply, undefined);
       const retry = { ...message, requestId: randomUUID() };
-      formStub.raw = '  {"questions": [ "未完成" ';
+      formStub.raw = '  {"text": "未完成" ';
       await h.call(a, 'POST', retryPath, retry, 201);
-      formStub.entry = { language: 'zh', questions: [] };
+      formStub.entry = { text: '' };
       const invalid = formStub.raw;
       formStub.raw = undefined;
       const retried = await h.call<Session>(

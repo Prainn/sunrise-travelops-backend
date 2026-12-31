@@ -5,7 +5,7 @@ type Day = NonNullable<Fields['days']>[number];
 
 // Complete endpoints only when the structured route identifies a single city.
 // A name or note never determines the mode or whether the client booked a car.
-function localTransfers(day: Day, privateCar: boolean) {
+function localTransfers(day: Day) {
   const cities = new Set(
     [
       day.depart,
@@ -22,18 +22,6 @@ function localTransfers(day: Day, privateCar: boolean) {
     day.transport.some((t) => t.mode === 'hsr' || t.mode === 'flight')
   )
     return;
-  if (privateCar && !day.transport.length && day.depart && day.end) {
-    day.transport.push({
-      name: '市内专车',
-      mode: 'private_vehicle',
-      from: city,
-      to: city,
-      fee: 'UNKNOWN',
-      pickup: false,
-      dropoff: false,
-      order: 0,
-    });
-  }
   for (const leg of day.transport) {
     if (leg.pickup || leg.dropoff) {
       day.depart ||= city;
@@ -56,12 +44,11 @@ export function reconcile(
   f: Fields,
   previous: Fields,
   options: {
-    privateCar?: boolean;
     patch?: Fields;
     manualOnly?: boolean;
   } = {},
 ) {
-  const { patch, privateCar = false } = options;
+  const { patch } = options;
   for (const day of f.days ?? []) {
     const before = previous.days?.find((d) => d.number === day.number);
     const edited = patch?.days?.find((d) => d.number === day.number);
@@ -76,9 +63,9 @@ export function reconcile(
     if (
       !options.manualOnly &&
       !routeEdited &&
-      (!isDeepStrictEqual(before, day) || privateCar)
+      !isDeepStrictEqual(before, day)
     ) {
-      localTransfers(day, privateCar);
+      localTransfers(day);
     }
     if (!before || edited) continue;
     for (const visit of day.visits) {

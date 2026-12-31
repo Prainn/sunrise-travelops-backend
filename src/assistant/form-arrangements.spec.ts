@@ -8,7 +8,7 @@ import {
 } from './form-preview';
 import {
   modelFields,
-  applyCommon,
+  prompt,
   readForm,
   originalLetter,
   modelDraft,
@@ -97,7 +97,7 @@ describe('从所选消息填写独立站询盘和行程', () => {
     expect(formHistory(selected, notes, { 1: questions })).toEqual([
       { role: 'user', content: { messages: selected } },
       { role: 'user', content: { note: notes[0] } },
-      { role: 'assistant', content: { questions } },
+      { role: 'assistant', content: { text: questions.join('\n') } },
       { role: 'user', content: { note: notes[1] } },
     ]);
   });
@@ -107,7 +107,7 @@ describe('从所选消息填写独立站询盘和行程', () => {
     const r = readForm(
       modelFields.parse({
         plannedDays: 3,
-        daily: { city: ['甲', '乙'], guide: '日语', privateCar: true },
+        pax: '两人',
         days: [
           {
             number: 1,
@@ -117,29 +117,41 @@ describe('从所选消息填写独立站询盘和行程', () => {
           { city: '乙' },
           { number: 3, city: '丙' },
         ],
-        questions,
+        text: questions.join('\n'),
       }),
       [],
     );
     expect(r.values.days!.map((d) => d.number)).toEqual([1, 3]);
     expect(r.values.days![0].hotels[0]).toMatchObject({ tier: 'B' });
-    expect(r.daily).toEqual({ guide: '日语', privateCar: true });
-    expect(r.questions).toEqual(questions);
-    expect(r.changes).toHaveLength(1);
+    expect(r.questions).toEqual([questions.join('\n')]);
+    expect(r.changes).toEqual([
+      '人数格式不符，请核对。',
+      '第 1 天 · 酒店第 1 项 · 是否含早格式不符，请核对。',
+      '行程第 2 行 · 日序格式不符，请核对。',
+    ]);
   });
   it('同城、专车和导游适用三天，字段之外的字句不决定行程', () => {
     const questions = ['客人从哪里来？', '有几位？', '客人从哪里来？'];
     const result = readForm(
       modelFields.parse({
         plannedDays: 3,
-        daily: { city: '成都', privateCar: true, guide: '英语' },
-        questions,
+        destinations: ['成都'],
+        days: [
+          {
+            number: 1,
+            through: 3,
+            city: '成都',
+            guide: '英语',
+            transport: [{ name: '市内专车', mode: 'private_vehicle' }],
+          },
+        ],
+        text: questions.join('\n'),
       }),
       [{ role: 'user', id: 1, text: '三天都在成都，有专车和英语导游' }],
     );
     const f = result.values;
-    applyCommon(f, result);
-    reconcile(f, {}, { privateCar: result.daily?.privateCar });
+    reconcile(f, {});
+    expect(f.destinations).toEqual(['成都']);
     expect(f.pax).toBeUndefined();
     expect(f.days).toHaveLength(3);
     for (const day of f.days!) {
@@ -154,7 +166,7 @@ describe('从所选消息填写独立站询盘和行程', () => {
         ],
       });
     }
-    expect(result.questions).toEqual(questions);
+    expect(result.questions).toEqual([questions.join('\n')]);
     expect(f).not.toHaveProperty('questions');
   });
   it('摘要、提问、内部备注和消息里的关键词都不改写字段或补服务', () => {
@@ -164,7 +176,7 @@ describe('从所选消息填写独立站询盘和行程', () => {
       modelFields.parse({
         title: '保留询盘原名',
         requirements: text,
-        questions: [text],
+        text,
         plannedDays: 3,
         days: [
           { number: 1, city: '重庆', internal: text, hotels: [{ name: '乙' }] },
@@ -173,7 +185,6 @@ describe('从所选消息填写独立站询盘和行程', () => {
       [{ id: 1, role: 'user', text }],
     );
     const f = result.values;
-    applyCommon(f, result);
     reconcile(f, {
       requirements: '甲',
       days: [formDay.parse({ number: 1, hotels: [{ name: '甲' }] })],
@@ -189,22 +200,27 @@ describe('从所选消息填写独立站询盘和行程', () => {
     expect(f.title).toBe('保留询盘原名');
     expect(result.questions).toEqual([text]);
   });
-  it('通用字段与指定日、已选交通及房间详情合并，不重复接送机或更改手填路线', () => {
+  it('逐日读取酒店、交通和语种，保留手填路线和房间详情', () => {
     const result = readForm(
       modelFields.parse({
         plannedDays: 3,
-        daily: { city: '成都', guide: '英语', privateCar: true },
-        lodging: { stars: 4, breakfast: true, room: '双床房 1 间' },
+        hotelStars: 4,
         days: [
           {
             number: 1,
+            city: '成都',
+            guide: '英语',
             overnight: '成都',
-            transport: [{ pickup: true }],
-            hotels: [{ name: '甲' }],
+            transport: [{ mode: 'private_vehicle', pickup: true }],
+            hotels: [
+              { name: '甲', stars: 4, breakfast: true, room: '双床房 1 间' },
+            ],
           },
           {
             number: 2,
             guide: '法语',
+            city: '成都',
+            transport: [{ name: '专车', mode: 'private_vehicle' }],
             overnight: '成都',
             hotels: [
               { name: '乙', room: '大床房 2 间', breakfast: false, stars: 5 },
@@ -213,6 +229,8 @@ describe('从所选消息填写独立站询盘和行程', () => {
           {
             number: 3,
             noStay: true,
+            city: '成都',
+            guide: '英语',
             transport: [{ mode: 'private_vehicle', dropoff: true }],
           },
         ],
@@ -220,8 +238,8 @@ describe('从所选消息填写独立站询盘和行程', () => {
       [],
     );
     const f = result.values;
-    expect(applyCommon(f, result)).toBe('B');
-    reconcile(f, {}, { privateCar: true });
+    expect(result.tier).toBe('B');
+    reconcile(f, {});
     expect(f.days![0].hotels[0]).toMatchObject({
       name: '甲',
       room: '双床房 1 间',
@@ -249,33 +267,58 @@ describe('从所选消息填写独立站询盘和行程', () => {
     });
     const patch = structuredClone(f);
     patch.days![1].transport = [];
-    reconcile(patch, f, { patch, privateCar: true });
+    reconcile(patch, f, { patch });
     expect(patch.days![1].transport).toEqual([]);
   });
 
-  it('全程更正可以改每一天，保留本轮单独给出的安排和原草稿', () => {
+  it('改第三天的语种，再改交通，各天城市和语种都不被总述覆盖', () => {
+    expect(prompt).not.toContain('daily');
     const previous = fields.parse({
-      plannedDays: 3,
-      days: [1, 2, 3].map((number) => ({
+      plannedDays: 4,
+      days: [1, 2, 3, 4].map((number) => ({
         number,
-        guide: '法语',
-        depart: '甲',
-        end: '甲',
+        guide: '英语',
+        depart: number <= 2 ? '甲' : '乙',
+        end: number < 2 ? '甲' : '乙',
       })),
     });
-    const part = readForm(
-      modelFields.parse({
-        daily: { city: '乙', guide: '英语' },
-        days: [{ number: 2, guide: '日语' }],
-      }),
-      [],
+    const first = merge(
       previous,
+      extractionFields(previous).parse({
+        days: [{ number: 3, guide: '法语' }],
+        daily: {
+          city: '甲到乙共四天',
+          guide: '仅第三天法语',
+          privateCar: [true, true, true, true],
+        },
+      }),
     );
-    const draft = merge(structuredClone(previous), part.values);
-    applyCommon(draft, part, previous);
-    expect(draft.days.map((d) => d.guide)).toEqual(['英语', '日语', '英语']);
-    expect(draft.days.map((d) => d.depart)).toEqual(['乙', '乙', '乙']);
-    expect(previous.days![0].guide).toEqual('法语');
+    const draft = merge(
+      first,
+      extractionFields(first).parse({
+        days: [
+          { number: 3, transport: [{ name: '专车', mode: 'private_vehicle' }] },
+        ],
+      }),
+    );
+    reconcile(draft, first);
+    expect(draft.days.map((d) => d.guide)).toEqual([
+      '英语',
+      '英语',
+      '法语',
+      '英语',
+    ]);
+    expect(draft.days.map((d) => [d.depart, d.end])).toEqual([
+      ['甲', '甲'],
+      ['甲', '乙'],
+      ['乙', '乙'],
+      ['乙', '乙'],
+    ]);
+    expect(draft.days[2].transport).toMatchObject([
+      { mode: 'private_vehicle', from: '乙', to: '乙' },
+    ]);
+    expect(previous.days![2].guide).toBe('英语');
+    expect(modelDraft(draft)).not.toHaveProperty('daily');
   });
 
   it('助手只能提供表单字段，不能指定负责人、私人信息、资源 ID 或人工标记', () => {
@@ -451,7 +494,7 @@ describe('从所选消息填写独立站询盘和行程', () => {
       ],
     });
     const original = structuredClone(d);
-    reconcile({ days: [d] }, {}, { privateCar: true });
+    reconcile({ days: [d] }, {});
     const result = arrangeEvents(
       d,
       'a',
@@ -484,12 +527,12 @@ describe('从所选消息填写独立站询盘和行程', () => {
     });
     const f = { days: [day] };
     const original = structuredClone(f);
-    reconcile(f, {}, { privateCar: true });
+    reconcile(f, {});
     expect(f).toEqual(original);
     day.transport = [];
     day.via = [];
     const patch = structuredClone(f);
-    reconcile(f, original, { privateCar: true, patch });
+    reconcile(f, original, { patch });
     expect(f).toEqual(patch);
   });
   it('标出还没抵达就游览、已经离开才游览以及提前接站', () => {

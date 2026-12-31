@@ -39,6 +39,7 @@ export function expandDays<T extends Interval>(
         previousCity &&
         city &&
         previousCity !== city &&
+        !row.depart &&
         consecutiveServiceDays(dates, number) &&
         Object.keys(prior).every((k) =>
           ['number', 'through', 'city', 'depart', 'end'].includes(k),

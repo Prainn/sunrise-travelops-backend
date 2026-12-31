@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { expandDays } from './form-day-ranges';
+import { entryFields } from './form-entry';
 import { activity, fields, formDay, label, type Fields } from './form-preview';
 import { mask } from './shared';
 import type { DialogueTurn } from './models.service';
@@ -8,17 +9,17 @@ export const prompt = `任务：和计调一起填写询盘和行程。根据对
 输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼。draft 是最新表单，note 是计调的补充。更正时返回变更字段，按日序更新，日内列表整项替换。
 输出：中文 JSON，字段如下，未知可省略。
 {
-plannedDays:行程天数, requirements:需求摘要, startDate:首日 YYYY-MM-DD, serviceDates:不连续服务日期数组, pax:同行人数, country:客源国家或地区,
-daily:{city:每天所在城市, privateCar:每天是否用专车, guide:每天的导游语言},
+contactChannel:Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:获客来源,
+letters:[{id:客户原话所在的 user 消息序号, first:原话开头短句, last:原话结尾短句含落款}],
+country:客源国家或地区, pax:同行人数, startDate:首日 YYYY-MM-DD, plannedDays:行程天数, serviceDates:不连续服务日期数组,
+requirements:需求摘要, destinations:目的地城市名数组, title:行程名, hotelStars:客户要求的酒店星数,
 days:[{number:第几天, through:相同安排持续到第几天, city:所在城市, departCity:出发城市, via:途经城市数组, endCity:结束城市, overnight:住宿城市, noStay:当晚不住店, guide:导游语言, internal:当天时刻及备注,
 transport:[{name:交通名称, mode:private_vehicle|hsr|flight|other, fromCity:出发城市, toCity:到达城市, pickup:接机, dropoff:送机, order, fee}],
-visits:[{name:景点名称, order, description, fee, show}], hotels:[{name:酒店名称, stars, room, breakfast}],
+visits:[{name:景点名称, order, description, fee, show}], hotels:[{name:酒店名称, stars:星数, room:房型及间数, breakfast:是否含早}],
 meals:[{slot:breakfast|lunch|dinner, name, fee}], services:[{name, description, fee, show}]}],
-lodging:{stars:星数, room:房型及间数, breakfast:是否含早},
-contactChannel:Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:获客来源, letters:[{id:来信所在的 user 消息序号, first:原信开头短句, last:原信结尾短句含落款}],
-title:行程名, questions:[给计调的问题]
+text:给计调的提问原文
 }
-daily 适用于每一天，lodging 适用于每个住宿晚。order 是交通与游览共用的先后次序。fee 为费用状态 UNKNOWN、INCLUDED、EXCLUDED、OPTIONAL、SELF_PAY、RECOMMENDED。show 为是否对客展示。`;
+order 是交通与游览共用的先后次序。fee 为费用状态 UNKNOWN、INCLUDED、EXCLUDED、OPTIONAL、SELF_PAY、RECOMMENDED。show 为是否对客展示。`;
 
 type Day = z.infer<typeof formDay>;
 export type SelectedMessage = {
@@ -38,7 +39,10 @@ export function formHistory(
   for (const [i, note] of corrections.entries()) {
     const questions = questionsBefore[i];
     if (questions?.length)
-      history.push({ role: 'assistant', content: { questions } });
+      history.push({
+        role: 'assistant',
+        content: { text: questions.join('\n') },
+      });
     if (i < corrections.length - 1)
       history.push({ role: 'user', content: { note } });
   }
@@ -50,11 +54,6 @@ const room = z.object({
   stars: z.int().min(1).max(5).optional(),
   room: label.optional(),
   breakfast: z.boolean().optional(),
-});
-const daily = z.object({
-  city: label.optional(),
-  privateCar: z.boolean().optional(),
-  guide: label.optional(),
 });
 const modelActivity = z.object(activity.omit({ manual: true }).shape);
 const transport = formDay.shape.transport.removeDefault().element;
@@ -96,6 +95,7 @@ const response = z.object({
     pax: true,
     title: true,
     acquisitionSource: true,
+    destinations: true,
   }).shape,
   contactChannel: z
     .enum(['Email', 'WhatsApp', 'Website', 'WeChat', 'Referral'])
@@ -110,10 +110,9 @@ const response = z.object({
     )
     .max(100)
     .optional(),
-  daily: daily.optional(),
-  lodging: room.optional(),
+  hotelStars: room.shape.stars,
   days: z.array(modelDay).max(365).optional(),
-  questions: z.array(z.string()).optional(),
+  text: entryFields.shape.text.optional(),
 });
 
 // A blank model field is an omission. Empty lists and false are meaningful
@@ -128,6 +127,77 @@ function present(value: unknown): unknown {
     );
   return value;
 }
+const fieldNames: Record<string, string> = {
+  country: '国家或地区',
+  requirements: '需求摘要',
+  destinations: '目的地',
+  plannedDays: '服务天数',
+  startDate: '开始日期',
+  serviceDates: '服务日期',
+  pax: '人数',
+  title: '行程名',
+  acquisitionSource: '获客来源',
+  contactChannel: '联系渠道',
+  letters: '客户原信',
+  id: '消息序号',
+  first: '开头',
+  last: '结尾',
+  text: '助手提问',
+  days: '行程',
+  number: '日序',
+  through: '结束日',
+  city: '所在城市',
+  departCity: '出发城市',
+  via: '途经城市',
+  endCity: '到达城市',
+  overnight: '住宿城市',
+  noStay: '当晚不住店',
+  guide: '导游语言',
+  internal: '内部备注',
+  meals: '餐饮',
+  slot: '餐次',
+  transport: '交通',
+  mode: '交通方式',
+  fromCity: '出发城市',
+  toCity: '到达城市',
+  pickup: '接机',
+  dropoff: '送机',
+  order: '顺序',
+  fee: '费用状态',
+  name: '名称',
+  visits: '景点',
+  services: '服务',
+  description: '介绍',
+  show: '对客展示',
+  hotels: '酒店',
+  hotelStars: '酒店星级',
+  stars: '星级',
+  room: '房型',
+  breakfast: '是否含早',
+};
+
+const dayKey = modelDay.pick({ number: true });
+function formatIssue(
+  { path }: z.core.$ZodIssue,
+  input: Record<string, unknown>,
+) {
+  const parts: string[] = [];
+  for (const [i, key] of path.entries()) {
+    if (typeof key === 'number') {
+      const rows = input.days;
+      if (path[i - 1] === 'days' && Array.isArray(rows)) {
+        const day = dayKey.safeParse(rows[key]);
+        parts[parts.length - 1] = day.success
+          ? '第 ' + day.data.number + ' 天'
+          : '行程第 ' + (key + 1) + ' 行';
+      } else {
+        parts[parts.length - 1] += '第 ' + (key + 1) + ' 项';
+      }
+    } else parts.push(fieldNames[String(key)] ?? String(key));
+  }
+  return parts.join(' · ') + '格式不符，请核对。';
+}
+
 // Decode independently so one malformed field never discards valid details or
 // questions. A row without its required key is skipped, never given a guessed ID.
 export function formDecoder(report?: (issues: z.core.$ZodIssue[]) => void) {
@@ -136,6 +206,9 @@ export function formDecoder(report?: (issues: z.core.$ZodIssue[]) => void) {
     const parsed = response.safeParse(input);
     if (parsed.success) return parsed.data;
     report?.(parsed.error.issues);
+    const formatIssues = parsed.error.issues.map((issue) =>
+      formatIssue(issue, input),
+    );
     for (const { path } of parsed.error.issues) {
       const parent = path
         .slice(0, -1)
@@ -151,7 +224,7 @@ export function formDecoder(report?: (issues: z.core.$ZodIssue[]) => void) {
         delete (parent as Record<PropertyKey, unknown>)[field];
     }
     const cleaned = response.safeParse(input);
-    if (cleaned.success) return { ...cleaned.data, partial: true };
+    if (cleaned.success) return { ...cleaned.data, formatIssues };
     for (const key of new Set(
       cleaned.error.issues.map((issue) => String(issue.path[0])),
     )) {
@@ -170,12 +243,11 @@ export function formDecoder(report?: (issues: z.core.$ZodIssue[]) => void) {
       }
       delete input[key];
     }
-    return { ...response.parse(input), partial: true };
+    return { ...response.parse(input), formatIssues };
   });
 }
 export const modelFields = formDecoder();
-type Response = z.infer<typeof response> & { partial?: boolean };
-export type Common = Pick<Response, 'daily' | 'lodging'>;
+type Response = z.infer<typeof response> & { formatIssues?: string[] };
 
 function hotelFields<T extends z.infer<typeof room>>(input: T) {
   const { stars, ...rest } = input;
@@ -246,10 +318,7 @@ export function originalLetter(
 }
 
 type ModelDay = z.infer<typeof modelDay>;
-function mapDay(
-  { departCity, endCity, transport, ...day }: ModelDay,
-  common?: Common['daily'],
-) {
+function mapDay({ departCity, endCity, transport, ...day }: ModelDay) {
   return {
     ...day,
     ...(departCity && { depart: departCity }),
@@ -258,11 +327,7 @@ function mapDay(
       transport: transport.map(({ fromCity, toCity, name, mode, ...leg }) => ({
         ...leg,
         name: name || (leg.pickup ? '接机' : leg.dropoff ? '送机' : ''),
-        mode:
-          mode ??
-          (common?.privateCar
-            ? ('private_vehicle' as const)
-            : ('other' as const)),
+        mode: mode ?? ('other' as const),
         from: fromCity ?? '',
         to: toCity ?? '',
       })),
@@ -296,21 +361,12 @@ export function readForm(
   messages: SelectedMessage[],
   draft?: Fields,
 ) {
-  const {
-    days,
-    daily,
-    lodging,
-    letters,
-    questions = [],
-    partial,
-    ...facts
-  } = result;
+  const { days, hotelStars, letters, text, formatIssues, ...facts } = result;
   const expanded = expandDays(
-    days?.map((d) => mapDay(d, daily)) ?? [],
+    days?.map(mapDay) ?? [],
     facts.serviceDates ?? draft?.serviceDates,
   );
-  if (partial)
-    expanded.changes.push('部分内容的格式与表单不符，原文保留在所选消息中。');
+  if (formatIssues) expanded.changes.push(...formatIssues);
   const originals = new Set<string>();
   if (letters) {
     for (const span of letters) {
@@ -340,59 +396,8 @@ export function readForm(
   return {
     values,
     originals,
-    daily,
-    lodging,
-    questions,
+    tier: hotelStars ? starTiers[hotelStars - 1] : undefined,
+    questions: text ? [text] : [],
     changes: expanded.changes,
   };
-}
-
-// A common field is a compact representation of an explicit value, not an
-// invitation to infer one from the summary, place name or transport label.
-export function applyCommon(
-  f: Fields,
-  { daily, lodging }: Common,
-  previous?: Fields,
-  duration = f.serviceDates?.length || f.plannedDays,
-) {
-  if (duration && (daily?.city || daily?.guide || daily?.privateCar)) {
-    const days = (f.days ??= []);
-    const byNumber = new Map(days.map((d) => [d.number, d]));
-    for (let number = 1; number <= duration; number++) {
-      let d = byNumber.get(number);
-      if (!d) {
-        d = formDay.parse({ number });
-        days.push(d);
-      }
-      const old = previous?.days?.find((day) => day.number === number);
-      if (daily.city) {
-        if (!d.depart || d.depart === old?.depart) d.depart = daily.city;
-        if (!d.end || d.end === old?.end) d.end = daily.city;
-      }
-      if (daily.guide && (!d.guide || d.guide === old?.guide))
-        d.guide = daily.guide;
-    }
-    days.sort((a, b) => a.number - b.number);
-  }
-  const hotel = lodging && hotelFields(lodging);
-  if (hotel) {
-    for (const day of f.days ?? []) {
-      if (day.noStay) continue;
-      if (day.hotels.length === 1) {
-        const row = day.hotels[0];
-        const old = previous?.days?.find((d) => d.number === day.number)
-          ?.hotels[0];
-        if (hotel.tier && (!row.tier || row.tier === old?.tier))
-          row.tier = hotel.tier;
-        if (hotel.room && (!row.room || row.room === old?.room))
-          row.room = hotel.room;
-        if (
-          hotel.breakfast !== undefined &&
-          (row.breakfast === undefined || row.breakfast === old?.breakfast)
-        )
-          row.breakfast = hotel.breakfast;
-      }
-    }
-  }
-  return hotel?.tier;
 }

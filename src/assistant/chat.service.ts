@@ -811,7 +811,7 @@ export class Chat {
             {
               ...intake,
               entry: true,
-              ...(result.questions.length === 0 && { previewHint: true }),
+              ...(!result.text && { previewHint: true }),
               citations: 0,
             },
             'done',
