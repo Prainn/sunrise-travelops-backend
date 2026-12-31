@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { expandDays } from './form-day-ranges';
 import {
+  mergePreferences,
   preferenceText,
   preferences,
   topicNames,
@@ -35,13 +36,13 @@ export function intakeInstruction(correction: boolean, hasFreeText = false) {
     : '将本次来信或计调描述录入一张新询盘。按原文填写有依据的字段，未知省略。';
   return `${task}
 返回 JSON 对象，只允许以下字段。不得重复输入结构，不提问、不设计路线。
-pax 是明确的同行总人数，文字人数转整数，没有人数就省略（如只提到家庭）。country 客源国家或地区中文名，只能填一个。多个未指明主客源时省略，保留在摘要。不得按语言或目的地推断。
+pax 是明确的同行总人数，文字人数转整数，没有人数就省略（如只提到家庭）。country 客源国家或地区中文名，只能填一个。没有客源地省略此键，不填“未提及”。多个未指明主客源时省略，保留在摘要。不得按语言或目的地推断。
 contactChannel 实际或指定联系渠道 Email|WhatsApp|Website|WeChat|Referral，acquisitionSource 是客户明确说明的获客途径（如朋友推荐、网站），用中文。不能从联系渠道推断获客来源。
 plannedDays 必须填已确定的服务天数，一周是7天，非确数或范围只记摘要。原文指定了具体哪一天，才能填连续日期 startDate 首日 YYYY-MM-DD、endDate 末日。只有明确分开的服务日才填 serviceDates 数组，起止日期绝不能填进数组。只说月份或季节则不填任何日期，把时间意向留在摘要，禁止猜月初。multipleTrips 多次询价且未明确本次需求才为 true，已指定为 false。
 destinations 是城市中文名数组，只说省份或景点时写入摘要。仅列目的地时绝不能填 days。
 days 仅收本次资料明确给出日序、日期或全程停留的城市，每条必填 basis（本次原句，逐字摘录、不翻译）和 number（服务日序号）。日期不等于日序，起点不明时不推算日序。同城用 city，可用 through 标末日序号。跨城用 departCity、via 数组、endCity。明确住宿才填 overnight。撤销途经用 via:[]。撤回全部逐日安排时用 resetDays 填本次原句。
 requirements 按类别摘录客户明确的偏好，只用这些键：${topicNames}。值用简短的中文词组，不加句号，未提及的键省略。每个键只写本类偏好。示例 {"requirements":{"司机":"日语司机","导游":"法语导游","酒店":"酒店自理","饮食":"一人忌海鲜","服务范围":"间隔日不服务"}}。示例仅说明格式。
-保留儿童年龄、饮食、无障碍、行李等细节。服务范围只写服务限制，不填天数、日期和路线。酒店只写谁订、房型等。回复方式须有主动要求。时间意向只放未确定具体日期的月份、季节、天数范围。地点意向只放无法填入城市的省份或景点。
+儿童年龄写入随行人员。保留饮食、无障碍、行李等细节。用车只写车辆要求，司机语言写入司机。服务范围只写服务限制，不填天数、日期和路线。酒店只写谁订、房型等。回复方式须有主动要求。时间意向只放未确定具体日期的月份、季节、天数范围。地点意向只放无法填入城市的省份或景点。
 城市清单、路线、每晚住哪里、具体服务日期、总人数仅放在各自字段。任何类别都不记录“尚未确定”或“保持不变”等状态。仅改上述字段或来源等时省略整个 requirements。
 ${correction ? (hasFreeText ? '已填摘要是手写文本，需求有变时请按类别返回全部需求，保留未变内容。' : '需求有变时只返回变更类别的完整新内容，未改的由系统保留。例如只改司机语言时返回 {"requirements":{"司机":"中文司机"}}。') : '所有需求必须来自本次资料。'}
 所有城市用中文。跨城输出示例 {"days":[{"basis":"次日苏州到上海，住上海","number":2,"departCity":"苏州","endCity":"上海","overnight":"上海"}]}。
@@ -283,9 +284,16 @@ function explainExtra(issue: FieldProblem, input: Record<string, unknown>) {
 export function formDecoder(
   report?: (issues: FieldProblem[]) => void,
   prior?: PreferenceParts,
+  current = '',
 ) {
   return z.record(z.string(), z.unknown()).transform((raw) => {
     const input = present(raw) as Record<string, unknown>;
+    if (
+      prior &&
+      typeof input.country === 'string' &&
+      /^(?:未提及|未说明|未知|不详|unknown)$/iu.test(input.country.trim())
+    )
+      delete input.country;
     // Only the guided form requests topic changes. Validate the joined
     // result with the same length limit as a manual edit.
     let topics: PreferenceParts | undefined;
@@ -298,7 +306,7 @@ export function formDecoder(
       const patch = preferences.safeParse(input.requirements);
       if (patch.success) {
         if (Object.keys(patch.data).length) {
-          topics = { ...prior, ...patch.data };
+          topics = mergePreferences(prior, patch.data, current);
           input.requirements = preferenceText(topics);
         } else delete input.requirements;
       }
@@ -360,11 +368,11 @@ export function formDecoder(
 export const modelFields = formDecoder();
 type Response = z.infer<typeof response> & { formatIssues?: string[] };
 
-export function modelDraft(f: Fields) {
+export function modelDraft(f: Fields, parts?: PreferenceParts) {
   return {
     destinations: f.destinations,
     country: f.country,
-    requirements: f.requirements,
+    requirements: parts ?? f.requirements,
     plannedDays: f.plannedDays,
     startDate: f.startDate,
     serviceDates: f.serviceDates,

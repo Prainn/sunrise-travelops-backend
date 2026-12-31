@@ -571,12 +571,20 @@ export class Forms {
       ? {
           today: today(),
           ...((q.source || note) && {
-            已填资料: modelDraft({
-              ...draft,
-              // The inbox fixes the channel. It is not a request for a reply.
-              contactChannel: q.source ? undefined : draft.contactChannel,
-              requirements: draft.requirements && hide(draft.requirements),
-            }),
+            已填资料: modelDraft(
+              {
+                ...draft,
+                // The inbox fixes the channel. It is not a request for a reply.
+                contactChannel: q.source ? undefined : draft.contactChannel,
+                requirements: draft.requirements && hide(draft.requirements),
+              },
+              job.payload.preferenceParts &&
+                Object.fromEntries(
+                  Object.entries(job.payload.preferenceParts).map(
+                    ([topic, text]) => [topic, hide(text)],
+                  ),
+                ),
+            ),
           }),
           ...(job.payload.multipleTrips && {
             待选询价: [...original, ...corrections.slice(0, -1)].map(hide),
@@ -620,6 +628,7 @@ export class Forms {
               }));
           },
           q.guided ? (job.payload.preferenceParts ?? {}) : undefined,
+          current,
         ),
         undefined,
         note && !q.guided

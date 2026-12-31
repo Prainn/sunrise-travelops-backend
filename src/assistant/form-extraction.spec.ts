@@ -486,6 +486,51 @@ describe('区分格式元数据和未录入的业务信息', () => {
 });
 
 describe('询盘需求摘要的模型输出', () => {
+  it('语言司机错放在用车时仍替换司机，包车和导游保持不变', () => {
+    const prior = {
+      用车: '私人包车',
+      司机: '英语司机',
+      导游: '英语导游',
+      行李: '折叠轮椅，留足行李空间',
+    };
+    const decode = formDecoder(undefined, prior);
+    expect(
+      decode.parse({ requirements: { 用车: '中文司机' } }).requirements,
+    ).toBe('私人包车；中文司机；英语导游；折叠轮椅，留足行李空间');
+    expect(
+      decode.parse({ requirements: { 用车: '换成七座车' } }).requirements,
+    ).toBe('换成七座车；英语司机；英语导游；折叠轮椅，留足行李空间');
+    expect(modelDraft({ requirements: '原文' }, prior).requirements).toEqual(
+      prior,
+    );
+  });
+  it('原文有明确的儿童年龄时补足遗漏，未知客源不写占位词', () => {
+    const raw = { country: '未提及', requirements: { 饮食: '儿子吃素' } };
+    const parse = (input: string) =>
+      formDecoder(undefined, {}, input).parse(raw);
+    expect(parse("We're two adults and our son, age 9.")).toMatchObject({
+      requirements: '儿童9岁；儿子吃素',
+    });
+    expect(
+      parse("We're two adults and our son, age 9.").country,
+    ).toBeUndefined();
+    expect(parse('孩子10岁').requirements).toBe('儿童10岁；儿子吃素');
+    for (const input of [
+      'son, age 9 months',
+      'son, age 9.5',
+      '9 November, our son',
+      '儿子9月到',
+      '女儿5岁，儿子9岁',
+      'son, age 23',
+    ]) {
+      expect(parse(input).requirements).toBe('儿子吃素');
+    }
+    expect(
+      formDecoder(undefined, {}, 'son, age 9.').parse({
+        requirements: { 饮食: '9岁儿子吃素' },
+      }).requirements,
+    ).toBe('9岁儿子吃素');
+  });
   it('问询模式按类别增改，保留未变的要求，不修改模型原文', () => {
     const first = formDecoder(undefined, {}).parse({
       requirements: {

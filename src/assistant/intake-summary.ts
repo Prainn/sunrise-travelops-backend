@@ -27,6 +27,45 @@ export const preferences = z.partialRecord(
 );
 export type PreferenceParts = z.infer<typeof preferences>;
 
+export function mergePreferences(
+  prior: PreferenceParts,
+  patch: PreferenceParts,
+  current: string,
+) {
+  const next = { ...patch };
+  // A language-qualified driver can arrive under 用车. Classify it before
+  // merging to avoid overwriting a real vehicle request or keeping two drivers.
+  const phrase = next.用车;
+  if (
+    phrase &&
+    !next.司机 &&
+    /^(?:需要?|请安排|安排|希望有)?[\p{Script=Han}]{1,6}(?:语|文)(?:的|服务的)?(?:司机|驾驶员)[。！]?$/u.test(
+      phrase,
+    )
+  ) {
+    next.司机 = phrase;
+    delete next.用车;
+  }
+  const merged = { ...prior, ...next };
+  // Preserve an explicitly labelled child's age when the model omitted it.
+  // Use only the current message and skip ambiguous or multiple ages.
+  if (!/[岁龄]|\byears? old\b/iu.test(preferenceText(merged))) {
+    const ages = [
+      ...current.matchAll(
+        /\b(?:son|daughter|child)\s*[,:(]?\s*aged?\s*[:=]?\s*(\d{1,2})(?!\d|[.-]\d|\s*(?:months?|weeks?|days?)\b)|(?:孩子|小孩|儿子|女儿|儿童)[，,（( ]*(\d{1,2})\s*岁/giu,
+      ),
+    ];
+    if (ages.length === 1) {
+      const age = Number(ages[0][1] ?? ages[0][2]);
+      if (age > 0 && age < 18)
+        merged.随行人员 = [merged.随行人员, '儿童' + age + '岁']
+          .filter(Boolean)
+          .join('，');
+    }
+  }
+  return merged;
+}
+
 export function preferenceText(parts: PreferenceParts) {
   // JSONB does not retain the insertion order of object keys.
   return [...new Set(topics.map((key) => parts[key]).filter(Boolean))].join(
@@ -49,10 +88,17 @@ export function cleanPreferences(
       '',
     );
     if (!text) continue;
-    if (key === '服务范围') {
+    if (key === '服务范围' || key === '时间意向') {
       const duration =
-        /^(?:仅|只|仅限)?(?:服务)?(\d+)\s*(?:天|日|个服务日)$/u.exec(text);
-      if (duration && Number(duration[1]) === after.plannedDays) continue;
+        /^(?:仅|只|仅限)?(?:服务)?(\d+|[一二三四五六七八九十])\s*(?:天|日|个服务日)$/u.exec(
+          text,
+        );
+      if (
+        duration &&
+        (Number(duration[1]) ||
+          '零一二三四五六七八九十'.indexOf(duration[1])) === after.plannedDays
+      )
+        continue;
     }
     // Flash sometimes copies the entire dated transfer list into the
     // driver request. Remove only a repeated schedule, never a date-specific

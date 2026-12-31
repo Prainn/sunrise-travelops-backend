@@ -1801,7 +1801,10 @@ async function checkTravelEntry(
   assert.deepEqual(originalPlan.days, gap.days);
 }
 
-async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
+async function checkIntakeSource(
+  actor: Actor,
+  stub: { output?: object; inputs: string[] },
+) {
   const [mail] = await h.db.query<{ id: string; messageId: string }[]>(
     `WITH thread AS (
       INSERT INTO mail_threads(mailbox,subject,customer_email,last_at,has_inbound,owner_id)
@@ -1913,7 +1916,7 @@ async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
     );
     let revision = updated;
     if (email) {
-      stub.output = { requirements: { 司机: '中文司机' } };
+      stub.output = { requirements: { 用车: '中文司机' } };
       revision = await h.call<Task>(actor, 'PUT', url, {
         action: 'correct',
         version: updated.version,
@@ -1925,6 +1928,17 @@ async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
         '中文司机；酒店自订；带折叠轮椅',
       );
       assert(!('preferenceParts' in revision.payload));
+      const request = JSON.parse(stub.inputs.at(-1)!) as {
+        messages: { content: string }[];
+      };
+      const body = JSON.parse(request.messages.at(-1)!.content) as {
+        已填资料: { requirements: unknown };
+      };
+      assert.deepEqual(body.已填资料.requirements, {
+        司机: '英语司机',
+        酒店: '酒店自订',
+        无障碍: '带折叠轮椅',
+      });
     }
     const corrected = await h.call<Task>(actor, 'PUT', url, {
       action: 'correct',
