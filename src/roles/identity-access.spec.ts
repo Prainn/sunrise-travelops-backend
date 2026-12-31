@@ -13,7 +13,7 @@ describe('headquarters inquiry page settings', () => {
   } as UserIdentityEntity;
 
   it.each(['sunrise', 'murphy'])(
-    'limits %s to published knowledge and chat',
+    'grants %s assistant and personal AI tools without administration',
     (username) => {
       const identity = { ...boss, username };
       const { permissions, eligible } = identityDefaults(identity);
@@ -30,9 +30,30 @@ describe('headquarters inquiry page settings', () => {
         'website:knowledge:list',
       ]);
       const ordinary = identityDefaults({ ...identity, username: 'other' });
-      expect(permissions.filter((p) => !knowledge(p))).toEqual(
-        ordinary.permissions,
-      );
+      expect(
+        permissions.filter((p) => p.startsWith('website:ai-review:')),
+      ).toEqual(['website:ai-review:submit']);
+      expect(
+        [...eligible].filter((p) => p.startsWith('website:ai-review:')),
+      ).toEqual(['website:ai-review:submit']);
+      const tools = resolveIdentityAccess(identity, [], {
+        'page:website-ai-review': true,
+        'page:notification-records': true,
+        'page:website-ai-reviews': true,
+        'website:ai-review:manage': true,
+      });
+      expect(tools.allowedRoutes.sort()).toEqual([
+        'Dashboard',
+        'NotificationRecords',
+        'Profile',
+        'WebsiteAiReview',
+      ]);
+      expect(tools.permissions).not.toContain('website:ai-review:manage');
+      expect(
+        permissions.filter(
+          (p) => !knowledge(p) && p !== 'website:ai-review:submit',
+        ),
+      ).toEqual(ordinary.permissions);
       expect([...ordinary.eligible].filter(knowledge)).toEqual([]);
     },
   );

@@ -21,6 +21,12 @@ export function isHeadquartersBoss({ scope, roles }: AccessIdentity): boolean {
   return scope === 'headquarters' && roles.includes('BOSS');
 }
 
+export function isReservedBoss(
+  actor: Pick<AuthenticatedUser, 'username' | 'scope' | 'roles'>,
+): boolean {
+  return isHeadquartersBoss(actor) && BOSS_USERNAMES.includes(actor.username);
+}
+
 /** Headquarters-wide inquiry, tour and ledger creation responsibilities. */
 export function isHeadquartersBusinessAdmin(actor: AccessIdentity): boolean {
   return (
@@ -32,7 +38,6 @@ export function isHeadquartersBusinessAdmin(actor: AccessIdentity): boolean {
 export const BOSS_DENIED_PERMISSIONS = [
   'website:customer:list',
   'website:customer:update',
-  'website:ai-review:submit',
   'website:ai-review:list',
   'website:ai-review:manage',
   'sys:oss:list',

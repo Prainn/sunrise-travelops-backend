@@ -1405,7 +1405,7 @@ async function main() {
        SELECT account_id,id,$1 FROM contact RETURNING id`,
       [b.id],
     );
-    for (const actor of [a, manager, admin]) {
+    for (const actor of [a, manager, admin, boss]) {
       const sessionId = (
         await h.call(actor, 'POST', base + '/sessions', {}, 201)
       ).id;
@@ -1525,42 +1525,58 @@ async function main() {
         404,
         'NOT_FOUND',
       );
-      const source =
-        actor === manager
-          ? { ...mail, channel: 'mail', version: 1 }
-          : { ...whatsapp, channel: 'whatsapp', version: 1 };
-      const fromInbox = await h.call<Task>(
-        actor,
-        'POST',
-        forms,
-        { ...start(), source },
-        201,
-      );
-      const linked = await h.call<Task>(
-        actor,
-        'POST',
-        forms + '/' + fromInbox.id + '/confirm',
-        { version: fromInbox.version, confirm: true },
-        201,
-      );
-      const assigned = await h.call<{ ownerId: string }>(
-        actor,
-        'GET',
-        '/website/inquiries/' + linked.result.inquiryId,
-      );
-      assert.equal(assigned.ownerId, b.id);
-      await h.db.query(
-        "UPDATE website_inquiries SET status='archived' WHERE id=$1",
-        [linked.result.inquiryId],
-      );
-      await h.call(
-        actor,
-        'POST',
-        forms,
-        { ...start(), inquiryId: linked.result.inquiryId },
-        403,
-        'AUTH_FORBIDDEN',
-      );
+      if (actor === boss) {
+        for (const source of [
+          { ...mail, channel: 'mail', version: 1 },
+          { ...whatsapp, channel: 'whatsapp', version: 1 },
+        ]) {
+          await h.call(
+            actor,
+            'POST',
+            forms,
+            { ...start(), source },
+            403,
+            'AUTH_FORBIDDEN',
+          );
+        }
+      } else {
+        const source =
+          actor === manager
+            ? { ...mail, channel: 'mail', version: 1 }
+            : { ...whatsapp, channel: 'whatsapp', version: 1 };
+        const fromInbox = await h.call<Task>(
+          actor,
+          'POST',
+          forms,
+          { ...start(), source },
+          201,
+        );
+        const linked = await h.call<Task>(
+          actor,
+          'POST',
+          forms + '/' + fromInbox.id + '/confirm',
+          { version: fromInbox.version, confirm: true },
+          201,
+        );
+        const assigned = await h.call<{ ownerId: string }>(
+          actor,
+          'GET',
+          '/website/inquiries/' + linked.result.inquiryId,
+        );
+        assert.equal(assigned.ownerId, b.id);
+        await h.db.query(
+          "UPDATE website_inquiries SET status='archived' WHERE id=$1",
+          [linked.result.inquiryId],
+        );
+        await h.call(
+          actor,
+          'POST',
+          forms,
+          { ...start(), inquiryId: linked.result.inquiryId },
+          403,
+          'AUTH_FORBIDDEN',
+        );
+      }
       for (const create of [true, false]) {
         const expected = create ? b.id : a.id;
         const task = await h.call<Task>(
