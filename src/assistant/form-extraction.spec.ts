@@ -486,6 +486,50 @@ describe('区分格式元数据和未录入的业务信息', () => {
 });
 
 describe('询盘需求摘要的模型输出', () => {
+  it('问询模式按类别增改，保留未变的要求，不修改模型原文', () => {
+    const first = formDecoder(undefined, {}).parse({
+      requirements: {
+        行李: '预留行李空间',
+        司机: '英语司机',
+        酒店: '自订酒店',
+        无障碍: '折叠轮椅',
+      },
+    });
+    expect(first.requirements).toBe(
+      '英语司机；自订酒店；折叠轮椅；预留行李空间',
+    );
+    const change = { requirements: { 司机: '中文司机' } };
+    const next = formDecoder(undefined, first.preferenceParts).parse(change);
+    expect(next.requirements).toBe(
+      '中文司机；自订酒店；折叠轮椅；预留行李空间',
+    );
+    expect(change).toEqual({ requirements: { 司机: '中文司机' } });
+    expect(first.preferenceParts?.司机).toBe('英语司机');
+    expect(
+      formDecoder(undefined, next.preferenceParts).parse({
+        pax: 4,
+        requirements: {},
+      }),
+    ).toEqual({ pax: 4 });
+    expect(modelFields.parse(change).requirements).toBeUndefined();
+  });
+  it('不绑定未知类别、嵌套对象、模型伪造的内部字段或合并后超长的分项', () => {
+    const decode = formDecoder(undefined, { 导游: '英语导游' });
+    for (const requirements of [
+      { 路线: '大理' },
+      { 司机: { 语言: '中文' } },
+      { 司机: '中'.repeat(20000) },
+    ]) {
+      const result = decode.parse({ requirements, pax: 3 });
+      expect(result.requirements).toBeUndefined();
+      expect(result.preferenceParts).toBeUndefined();
+      expect(result.pax).toBe(3);
+      expect(result.formatIssues?.join('')).toContain('需求摘要');
+    }
+    expect(
+      decode.parse({ preferenceParts: { 导游: '德语' } }).preferenceParts,
+    ).toBeUndefined();
+  });
   it('接收纯文字列表，保留原始回复，表单始终使用字符串', () => {
     const input = {
       requirements: ['包车服务', '自行预订酒店', '9岁儿童素食', '英语导游'],

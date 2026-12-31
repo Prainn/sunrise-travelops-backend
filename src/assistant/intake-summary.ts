@@ -1,4 +1,83 @@
+import { z } from 'zod';
 import type { Fields } from './form-preview';
+
+// The form has one editable text field. Keep the topics separate while
+// the planner is correcting it so a driver change can't rewrite the diet.
+const topics = [
+  '用车',
+  '司机',
+  '导游',
+  '酒店',
+  '随行人员',
+  '饮食',
+  '无障碍',
+  '行李',
+  '服务范围',
+  '回复方式',
+  '预算',
+  '时间意向',
+  '地点意向',
+  '游览偏好',
+  '客源说明',
+] as const;
+export const topicNames = topics.join('、');
+export const preferences = z.partialRecord(
+  z.enum(topics),
+  z.string().trim().min(1).max(20000),
+);
+export type PreferenceParts = z.infer<typeof preferences>;
+
+export function preferenceText(parts: PreferenceParts) {
+  // JSONB does not retain the insertion order of object keys.
+  return [...new Set(topics.map((key) => parts[key]).filter(Boolean))].join(
+    '；',
+  );
+}
+
+export function cleanPreferences(
+  parts: PreferenceParts,
+  before: Fields,
+  after: Fields,
+  current: string,
+) {
+  const kept: PreferenceParts = {};
+  for (const key of topics) {
+    const value = parts[key];
+    if (!value) continue;
+    let text = preferenceSummary(value, before, after, current).replace(
+      /[。；;]+$/u,
+      '',
+    );
+    if (!text) continue;
+    if (key === '服务范围') {
+      const duration =
+        /^(?:仅|只|仅限)?(?:服务)?(\d+)\s*(?:天|日|个服务日)$/u.exec(text);
+      if (duration && Number(duration[1]) === after.plannedDays) continue;
+    }
+    // Flash sometimes copies the entire dated transfer list into the
+    // driver request. Remove only a repeated schedule, never a date-specific
+    // service such as an accessible vehicle on the first day.
+    if (after.serviceDates?.length && /\d+月\d+日/u.test(text)) {
+      if (key === '服务范围')
+        text = text.replace(
+          /^(?:仅|只)服务[\d年月日、和及共个天\s]+[，,](?=(?:不提供)?(?:中间|间隔|空档))/u,
+          '',
+        );
+      if (key === '司机' && parts.服务范围) {
+        const list =
+          /[，,](?:仅|只)服务以下[^：:]+[：:](\d+(?:年|月).+)$/u.exec(text);
+        if (list) {
+          let rest = list[1];
+          for (const city of cities(after)) rest = rest.replaceAll(city, '');
+          if (/^[\d年月日、，→到至经途由\s]+$/u.test(rest))
+            text = text.slice(0, list.index);
+        }
+      }
+    }
+    if (text) kept[key] = text;
+  }
+  return kept;
+}
 
 function cities(fields: Fields) {
   return new Set([
@@ -33,7 +112,7 @@ export function preferenceSummary(
     );
     if (
       subject !== line &&
-      /^(?:各晚|每晚|每天|每日|具体)?(?:住宿(?:安排|地点|城市)?|过夜城市|所在城市|路线|行程)(?:安排)?$/u.test(
+      /^(?:各晚|每晚|每天|每日|具体)?(?:(?:住宿|夜宿|过夜)(?:地点|城市)?|所在城市|路线|行程)(?:安排)?$/u.test(
         subject,
       )
     )
@@ -61,7 +140,7 @@ export function preferenceSummary(
       );
     if (status) return false;
     const route = line.replace(
-      /^(?:目的地(?:城市)?|(?:只)?(?:想|希望|计划)?(?:游览|游玩|前往|去|到访))(?:为|是|包括|[：:])?/u,
+      /^(?:目的地(?:城市)?|仅限|(?:只)?(?:想|希望|计划)?(?:游览|游玩|前往|去|到访))(?:为|是|包括|[：:])?/u,
       '',
     );
     const names = route.split(/(?:[、，,→]|以及|和|及|至|到|途经|经由)/u);

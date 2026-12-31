@@ -1857,8 +1857,9 @@ async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
       pax: 2,
       serviceDates: ['2027-06-04', email ? '2027-06-06' : '2027-06-05'],
       acquisitionSource: reported,
-      requirements:
-        '只想游览测试城；需要包车。两个服务日仍按原顺序，城市和住宿不变。',
+      requirements: email
+        ? { 司机: '英语司机', 酒店: '酒店自订', 无障碍: '带折叠轮椅' }
+        : '只想游览测试城；需要包车。两个服务日仍按原顺序，城市和住宿不变。',
     };
     const first = await h.call<Task>(
       actor,
@@ -1876,7 +1877,11 @@ async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
     const { preview, fields } = first.payload;
     assert.equal(preview.inquiry.receivedAt, '2026-12-31 03:05');
     assert.equal(fields.acquisitionSource, locked ? '广告追踪' : reported);
-    assert.equal(fields.requirements, '需要包车。');
+    assert.equal(
+      fields.requirements,
+      email ? '英语司机；酒店自订；带折叠轮椅' : '需要包车。',
+    );
+    assert(!('preferenceParts' in first.payload));
     assert.equal(
       preview.plan.title,
       email ? '测试城 2 个服务日' : '测试城 2 日游',
@@ -1906,16 +1911,39 @@ async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
       400,
       'VALIDATION_ERROR',
     );
+    let revision = updated;
+    if (email) {
+      stub.output = { requirements: { 司机: '中文司机' } };
+      revision = await h.call<Task>(actor, 'PUT', url, {
+        action: 'correct',
+        version: updated.version,
+        requestId: randomUUID(),
+        note: '改中文司机',
+      });
+      assert.equal(
+        revision.payload.fields.requirements,
+        '中文司机；酒店自订；带折叠轮椅',
+      );
+      assert(!('preferenceParts' in revision.payload));
+    }
     const corrected = await h.call<Task>(actor, 'PUT', url, {
       action: 'correct',
-      version: updated.version,
+      version: revision.version,
       requestId: randomUUID(),
       patch: {
+        ...(email && { requirements: '改为只租车' }),
         acquisitionSource: reported,
         contactChannel: 'WeChat',
         ...(locked && { title: '自定名称' }),
       },
     });
+    if (email) {
+      const [row] = await h.db.query<{ grouped: boolean }[]>(
+        "SELECT payload ? 'preferenceParts' AS grouped FROM website_ai_forms WHERE id=$1",
+        [first.id],
+      );
+      assert.equal(row.grouped, false);
+    }
     const saved = await h.call<Task>(
       actor,
       'POST',
@@ -1937,7 +1965,7 @@ async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
       [first.id],
     );
     assert.equal(snapshot.receivedAt, inquiry.receivedAt);
-    assert.equal(inquiry.internalRemark, '需要包车。');
+    assert.equal(inquiry.internalRemark, email ? '改为只租车' : '需要包车。');
     if (locked) assert.equal(corrected.payload.preview.plan.title, '自定名称');
   }
 }

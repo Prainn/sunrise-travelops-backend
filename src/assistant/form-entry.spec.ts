@@ -1,4 +1,8 @@
-import { preferenceSummary, removedSummaryCities } from './intake-summary';
+import {
+  cleanPreferences,
+  preferenceSummary,
+  removedSummaryCities,
+} from './intake-summary';
 import {
   intakeContacts,
   intakeMask,
@@ -116,6 +120,38 @@ describe('和计调一起录入资料', () => {
 });
 
 describe('询盘摘要只保留偏好', () => {
+  it('只清理分项里的重复时间和路线，保留具体服务及空档限制', () => {
+    const schedule = {
+      destinations: ['成都', '雅安', '康定'],
+      serviceDates: ['2027-10-05', '2027-10-07', '2027-10-10'],
+    };
+    const items = {
+      司机: '需要英语司机，仅服务以下三个日期，中间日期不服务：2027年10月5日成都到雅安、10月7日雅安到康定、10月10日康定到成都。',
+      服务范围: '仅服务2027年10月5日、7日和10日，不提供中间日期服务。',
+      时间意向: '尚未确定各晚住宿地点。',
+      酒店: '酒店自订。',
+      用车: '10月5日需要无障碍车',
+    };
+    expect(cleanPreferences(items, {}, schedule, '')).toEqual({
+      司机: '需要英语司机',
+      服务范围: '不提供中间日期服务',
+      酒店: '酒店自订',
+      用车: '10月5日需要无障碍车',
+    });
+    expect(
+      cleanPreferences(
+        { 服务范围: '仅5天', 导游: '仅5天英语导游' },
+        {},
+        { plannedDays: 5 },
+        '',
+      ),
+    ).toEqual({ 导游: '仅5天英语导游' });
+    const driver =
+      '需要英语司机，仅服务以下日期：10月5日成都到雅安需帮忙搬行李';
+    expect(
+      cleanPreferences({ ...items, 司机: driver }, {}, schedule, '').司机,
+    ).toBe(driver);
+  });
   const before = { destinations: ['昆明', '大理', '沙溪', '丽江'] };
   const after = { destinations: ['昆明', '大理', '丽江'] };
   it('略去重复路线和操作说明，保留日期意向、年龄、服务和饮食', () => {
@@ -136,6 +172,13 @@ describe('询盘摘要只保留偏好', () => {
     expect(preferenceSummary('想去香格里拉；一人素食。', before, after)).toBe(
       '想去香格里拉；一人素食。',
     );
+    expect(
+      preferenceSummary(
+        '包车；自行预订酒店；需英语导游；孩子9岁，素食；仅限昆明、大理、沙溪、丽江；未确定夜宿地点',
+        before,
+        after,
+      ),
+    ).toBe('包车；自行预订酒店；需英语导游；孩子9岁，素食');
   });
   it('不把渠道当成联系偏好，不保留住宿待定状态；仍保留有依据的回复及服务要求', () => {
     const info = {

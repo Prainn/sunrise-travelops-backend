@@ -20,7 +20,6 @@ import {
   type Fields,
 } from './form-preview';
 import {
-  modelFields,
   formDecoder,
   readForm,
   formHistory,
@@ -37,7 +36,13 @@ import {
   normalizeServiceDates,
 } from './form-entry';
 import { intakeSource } from './intake-source';
-import { preferenceSummary, removedSummaryCities } from './intake-summary';
+import {
+  preferenceSummary,
+  preferenceText,
+  cleanPreferences,
+  removedSummaryCities,
+  type PreferenceParts,
+} from './intake-summary';
 import { today } from '../website/catalog.schema';
 import {
   contacts,
@@ -113,6 +118,7 @@ type Payload = {
   multipleTrips?: boolean;
   pendingDays?: number[];
   pendingSummaryCities?: string[];
+  preferenceParts?: PreferenceParts;
   corrections: string[];
   questionsBefore?: Record<number, string[]>;
   requests: string[];
@@ -224,13 +230,16 @@ export class Forms {
       fail('请核对独立站询盘归属和编辑权限', 403);
     return { existing: e, ownerId: e.ownerId, owner: e.owner };
   }
-  private lookup(m: EntityManager, u: User, id: string, lock = false) {
-    return one<Task>(
+  private async lookup(m: EntityManager, u: User, id: string, lock = false) {
+    const task = await one<Task>(
       m,
       'SELECT * FROM website_ai_forms WHERE id=$1 AND owner_id=$2 AND identity_id=$3' +
         (lock ? ' FOR UPDATE' : ''),
       [id, u.id, u.identityId],
     );
+    // Only a locked edit needs the per-topic draft. The public field stays text.
+    if (!lock && task.payload) delete task.payload.preferenceParts;
+    return task;
   }
   private async validAnswers(m: EntityManager, u: User, p: Payload) {
     const ids = p.start.messages
@@ -514,6 +523,7 @@ export class Forms {
     } = job;
     const previousQuestions = job.payload.preview?.questions ?? [];
     const draft = structuredClone(patch ? merge(before, patch) : before);
+    if (patch?.requirements !== undefined) delete job.payload.preferenceParts;
     if (job.previous && !note)
       return {
         fields: draft,
@@ -586,7 +596,7 @@ export class Forms {
           ...(job.calendar && { inquiry: job.calendar }),
         };
     try {
-      const result = await this.models.json(
+      const { preferenceParts, ...result } = await this.models.json(
         {
           feature: 'assistant',
           step: 'form',
@@ -594,16 +604,23 @@ export class Forms {
           sessionId: q.sessionId,
           turnId: turn.id,
         },
-        q.guided ? intakeInstruction(!!note) : prompt,
+        q.guided
+          ? intakeInstruction(
+              !!note,
+              !!draft.requirements && !job.payload.preferenceParts,
+            )
+          : prompt,
         input,
-        record
-          ? formDecoder((issues) => {
+        formDecoder(
+          (issues) => {
+            if (record)
               record.invalidFields = issues.map(({ path, code }) => ({
                 path,
                 code,
               }));
-            })
-          : modelFields,
+          },
+          q.guided ? (job.payload.preferenceParts ?? {}) : undefined,
+        ),
         undefined,
         note && !q.guided
           ? formHistory(selected, corrections, draft, questionsBefore)
@@ -629,14 +646,17 @@ export class Forms {
       const f = merge(draft, part.values);
       if (intake) {
         if (part.values.requirements) {
-          const summary = preferenceSummary(
-            part.values.requirements,
-            before,
-            f,
-            current,
-          );
-          if (summary) f.requirements = summary;
-          else if (draft.requirements) f.requirements = draft.requirements;
+          const parts =
+            preferenceParts &&
+            cleanPreferences(preferenceParts, before, f, current);
+          const summary = parts
+            ? preferenceText(parts)
+            : preferenceSummary(part.values.requirements, before, f, current);
+          if (summary) {
+            f.requirements = summary;
+            job.payload.preferenceParts =
+              patch?.requirements === undefined ? parts : undefined;
+          } else if (draft.requirements) f.requirements = draft.requirements;
           else delete f.requirements;
         }
         if (note) {
