@@ -20,7 +20,7 @@ describe('和计调一起录入资料', () => {
       ],
     });
     const selected = [{ id: 1, role: 'user' as const, text: message }];
-    const { reply } = intakeChanges(result, message);
+    const { reply, missed } = intakeChanges(result, message);
     const part = readForm(reply, selected);
     expect(part.values).toEqual({
       destinations: ['昆明', '建水', '元阳'],
@@ -29,7 +29,7 @@ describe('和计调一起录入资料', () => {
         { number: 3, depart: '元阳', end: '元阳', via: [], overnight: '' },
       ],
     });
-    expect(part.changes.join('')).toContain('原句');
+    expect(missed).toEqual([1, 2]);
     expect(intakeChanges(result, '改成四人').reply.days).toEqual([]);
   });
 

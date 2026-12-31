@@ -3455,6 +3455,37 @@ async function main() {
       assert.equal(updated.payload.fields.originalMessage, message.question);
       assert.deepEqual(updated.payload.preview.questions, []);
       assert.match((await detail(session.id)).turns.at(-1)!.answer, /确认创建/);
+      const reviseIntake = (task: Task, note: string) =>
+        h.call<Task>(a, 'PUT', formsPath + '/' + task.id, {
+          version: task.version,
+          action: 'correct',
+          requestId: randomUUID(),
+          note,
+        });
+      formStub.output = { days: [{ number: 2, overnight: '测试城' }] };
+      const skipped = await reviseIntake(updated, '第二天住测试城。');
+      assert.equal(skipped.state, 'incomplete');
+      assert.match(skipped.payload.preview.questions.join(''), /D2/);
+      assert.deepEqual(skipped.payload.fields.days, []);
+      await h.call(
+        a,
+        'POST',
+        formsPath + '/' + skipped.id + '/confirm',
+        { version: skipped.version, confirm: true },
+        409,
+        'CONFLICT',
+      );
+      formStub.output = { pax: 4 };
+      const onlyCount = await reviseIntake(skipped, '同行四人。');
+      assert.equal(onlyCount.state, 'incomplete');
+      assert.match(onlyCount.payload.preview.questions.join(''), /D2/);
+      formStub.output = {
+        days: [{ basis: '第二晚住测试城', number: 2, overnight: '测试城' }],
+      };
+      const restored = await reviseIntake(onlyCount, '第二晚住测试城。');
+      assert.equal(restored.state, 'ready');
+      assert.equal(restored.payload.fields.days?.[0].overnight, '测试城');
+      assert.equal(restored.payload.fields.pax, 4);
       formStub.output = {
         plannedDays: 3,
         startDate: '2027-06-04',
@@ -3466,7 +3497,7 @@ async function main() {
         formsPath + '/' + draft.id,
         {
           action: 'correct',
-          version: updated.version,
+          version: restored.version,
           requestId: randomUUID(),
           note: '服务3天，6月4号到5号。',
         },

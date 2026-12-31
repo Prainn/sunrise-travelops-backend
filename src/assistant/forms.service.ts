@@ -101,6 +101,7 @@ type Payload = {
   preview?: Awaited<ReturnType<typeof preview>>;
   endDate?: string;
   multipleTrips?: boolean;
+  pendingDays?: number[];
   corrections: string[];
   questionsBefore?: Record<number, string[]>;
   requests: string[];
@@ -539,7 +540,12 @@ export class Forms {
       ...(job.calendar && { inquiry: job.calendar }),
       ...(q.guided && {
         today: today(),
-        ...(q.source && !note && { saved: modelDraft(draft) }),
+        ...((q.source || note) && {
+          current: modelDraft({
+            ...draft,
+            requirements: draft.requirements && hide(draft.requirements),
+          }),
+        }),
       }),
     };
     try {
@@ -553,7 +559,7 @@ export class Forms {
         },
         q.guided ? intakePrompt : prompt,
         safeNote
-          ? { note: safeNote, ...context }
+          ? { ...context, note: safeNote }
           : { messages: material, ...context },
         record
           ? formDecoder((issues) => {
@@ -565,7 +571,12 @@ export class Forms {
           : modelFields,
         undefined,
         note
-          ? formHistory(material, corrections.map(hide), draft, questionsBefore)
+          ? formHistory(
+              material,
+              corrections.map(hide),
+              q.guided ? undefined : draft,
+              questionsBefore,
+            )
           : [],
         record,
       );
@@ -588,6 +599,18 @@ export class Forms {
         record.stage = 'merge';
       }
       const f = merge(draft, part.values);
+      if (intake) {
+        if (note) {
+          const pending = new Set(intake.reset ? [] : job.payload.pendingDays);
+          for (const day of part.values.days ?? []) pending.delete(day.number);
+          for (const day of intake.missed) pending.add(day);
+          if (intake.missedReset)
+            for (const day of draft.days ?? []) pending.add(day.number);
+          job.payload.pendingDays = [...pending];
+        } else if (intake.missed.length) {
+          part.changes.push('部分每日城市找不到对应原句，未自动填写。');
+        }
+      }
       if (q.guided && !job.previous && q.source) {
         Object.assign(f, draft);
       }
@@ -756,6 +779,18 @@ export class Forms {
           }
           if (payload.multipleTrips)
             result.issues.push('会话里有多次询价，请说明这次要录入哪一趟。');
+          const pending = payload.pendingDays?.filter(
+            (n) =>
+              n <= result.plan.days.length &&
+              !patch?.days?.some((d) => d.number === n),
+          );
+          if (pending?.length) {
+            payload.pendingDays = pending;
+            result.issues.push(
+              pending.map((n) => 'D' + n).join('、') +
+                ' 的城市更改未能与原文核对。请重新说明这几天的安排，或点「查看已填信息」修改。',
+            );
+          } else delete payload.pendingDays;
         }
         const reply = q.guided ? intakeReply(extracted, result) : '';
         if (q.guided) result.questions = result.issues.length ? [reply] : [];
