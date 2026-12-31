@@ -207,6 +207,10 @@ export class ToursService {
     ].includes(user.id);
   }
 
+  private canAssignGuide(user: AuthenticatedUser, operatorId: unknown) {
+    return this.isAdmin(user) || operatorId === user.id;
+  }
+
   // ---------- reads ----------
   async flightMap(
     query: FlightMapQuery,
@@ -440,6 +444,11 @@ export class ToursService {
         row.status === 'active' &&
         related &&
         user.permissions.includes('tour:update'),
+      canAssignGuide:
+        row.status === 'active' &&
+        related &&
+        user.permissions.includes('tour:update') &&
+        this.canAssignGuide(user, row.operatorId),
       canCancel:
         row.status === 'active' &&
         related &&
@@ -1176,11 +1185,7 @@ export class ToursService {
         invalid('手工成团必须填写资料且不能关联询盘或报价');
       src = await this.manualSource(manager, input.manualSource!, user);
     } else {
-      if (
-        input.manualSource !== undefined ||
-        (input.sourceModule !== 'website' && input.scheduleMode === 'manual')
-      )
-        invalid('关联来源不能提交手工资料或手填时间');
+      if (input.manualSource !== undefined) invalid('关联来源不能提交手工资料');
       src = await this.resolve(
         manager,
         input.sourceModule,
@@ -1236,6 +1241,7 @@ export class ToursService {
       manager,
       null,
       input.guideServices,
+      this.canAssignGuide(user, operator.id),
       onChange,
     );
 
@@ -1366,7 +1372,8 @@ export class ToursService {
           conflict('成团来源已关联其他客户');
         throw err;
       });
-    await saveGuideServices(manager, inserted[0].id, services, user.id);
+    if (services)
+      await saveGuideServices(manager, inserted[0].id, services, user.id);
     if (src.module === 'standard' && src.inquiryId)
       await cancelInquiryReminders(manager, src.inquiryId);
     return inserted[0].id;
@@ -1461,6 +1468,7 @@ export class ToursService {
         manager,
         id,
         input.guideServices,
+        this.canAssignGuide(user, tour.operator_id),
         onChange,
       );
       await manager.query(
@@ -1502,7 +1510,7 @@ export class ToursService {
           src ? (src.agencyId ?? null) : tour.agency_id,
         ],
       );
-      await saveGuideServices(manager, id, services, user.id);
+      if (services) await saveGuideServices(manager, id, services, user.id);
     });
     return this.get(id, user);
   }

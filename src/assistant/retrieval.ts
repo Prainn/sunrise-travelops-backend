@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import { z } from 'zod';
 import { WebsiteService } from '../website/website.service';
 import { inPeriod, runs, openingWindows } from '../website/catalog-calendar';
@@ -34,6 +34,7 @@ export const lookup = z
       'knowledge',
       'both',
       'recommend',
+      'entry',
     ]),
   })
   .transform((q) => ({
@@ -477,13 +478,17 @@ export class Retrieval {
     const current = await this.sourceCheck(u, sources);
     return sources.every(current);
   }
-  async sourceCheck(u: User, sources: Citation[]) {
+  async sourceCheck(
+    u: User,
+    sources: Citation[],
+    db: DataSource | EntityManager = this.db,
+  ) {
     const ids = new Set(
       sources.filter((s) => s.kind === 'knowledge').map((s) => s.id),
     );
     const revisions = new Map<string, number>();
     if (ids.size && u.permissions.includes('website:knowledge:list')) {
-      const rows = await this.db.query<{ id: string; version: number }[]>(
+      const rows = await db.query<{ id: string; version: number }[]>(
         `SELECT id,version FROM (${liveEntries}) x WHERE id=ANY($1::uuid[]) AND coalesce((content->>'validFrom')::date,'-infinity')<=(now() at time zone 'Asia/Shanghai')::date`,
         [[...ids]],
       );
@@ -494,7 +499,7 @@ export class Retrieval {
       sources.some((s) => s.kind !== 'knowledge') &&
       u.permissions.includes('website:config:list')
     ) {
-      const [v] = await this.db.query<{ version: number }[]>(
+      const [v] = await db.query<{ version: number }[]>(
         "SELECT version FROM website_config_current WHERE business_unit='website'",
       );
       configVersion = v?.version;

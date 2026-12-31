@@ -20,7 +20,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { OmitType } from '@nestjs/swagger';
+import { OmitType, PickType } from '@nestjs/swagger';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { WebsiteInquiryDto } from '../website/website.dto';
 export class ChatListQuery extends PaginationQueryDto {
@@ -30,6 +30,7 @@ export class ChatListQuery extends PaginationQueryDto {
   @IsOptional() @IsUUID() accountId?: string;
   @IsOptional() @IsIn(['true', 'false']) unread?: string;
 }
+export class ChatDetailQuery extends PickType(ChatListQuery, ['keyword']) {}
 export class MessageListQuery extends PaginationQueryDto {
   @IsOptional() @Matches(/^\d{1,19}$/) beforeSeq?: string;
   @IsOptional() @Matches(/^\d{1,19}$/) afterSeq?: string;

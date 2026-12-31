@@ -323,8 +323,10 @@ export class MailService {
     });
   }
   async original(m: EntityManager, id: string, source: string) {
-    const [msg] = await m.query<MailMessage[]>(
-      `SELECT ${messageColumns} FROM mail_messages m WHERE m.thread_id=$1 AND m.id=$2 AND m.deleted_at IS NULL AND m.direction='inbound'`,
+    const [msg] = await m.query<(MailMessage & { receivedAt: string })[]>(
+      `SELECT ${messageColumns},
+         to_char(m.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS "receivedAt"
+       FROM mail_messages m WHERE m.thread_id=$1 AND m.id=$2 AND m.deleted_at IS NULL AND m.direction='inbound'`,
       [id, source],
     );
     if (!msg) mailFail('NOT_FOUND', '所选来信不在此会话中', 404);
@@ -580,7 +582,7 @@ export class MailService {
     source: string,
     input: CreateChatInquiryDto,
     user: AuthenticatedUser,
-    tx?: EntityManager,
+    assistant?: { manager: EntityManager; reportedSource: string },
   ) {
     const create = async (m: EntityManager) => {
       const t = await this.thread(id, user, m, true);
@@ -591,10 +593,6 @@ export class MailService {
       if (t.inquiryId) return { inquiryId: t.inquiryId, created: false };
       mailVersion(t.version, input.version);
       if (!t.ownerId) mailFail('CONFLICT', '请先分配收客计调', 409);
-      const [{ receivedAt }] = await m.query<{ receivedAt: string }[]>(
-        "SELECT to_char($1::timestamptz AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS \u0022receivedAt\u0022",
-        [original.occurredAt],
-      );
       const created = await this.website.create(
         {
           ...input,
@@ -603,9 +601,9 @@ export class MailService {
           status: 'new',
           lostReason: '',
           contactInfo: original.replyTo[0]?.email || original.sender.email,
-          receivedAt,
+          receivedAt: original.receivedAt,
           contactChannel: 'Email',
-          acquisitionSource: '',
+          acquisitionSource: assistant?.reportedSource ?? '',
           whatsappSourceId: '',
           websiteInquiryNo: '',
           landingPage: '',
@@ -620,7 +618,7 @@ export class MailService {
       );
       return { inquiryId: created.id, created: true };
     };
-    return tx ? create(tx) : this.db.transaction(create);
+    return assistant ? create(assistant.manager) : this.db.transaction(create);
   }
   private async attachment(
     id: string,

@@ -4,24 +4,25 @@ const PREVIEW_LENGTH = 160;
 
 // Quotes have already been deduplicated and anchored in reading order.
 // Search the full visible turns before the response trims older bodies.
-export function firstMailMatch(
+export function mailSearchMatches(
   messages: MailReadingMessage[],
   keyword?: string,
 ) {
   const term = keyword?.trim().toLowerCase();
   if (!term) return;
+  const matches: { sourceMessageId: string; quotePosition?: number }[] = [];
   for (const message of messages) {
     for (const quote of message.quotedHistory) {
       if (quote.body.toLowerCase().includes(term))
-        return {
+        matches.push({
           sourceMessageId: quote.sourceMessageId,
           quotePosition: quote.position,
-        };
+        });
     }
     if ((message.authoredBody ?? message.body).toLowerCase().includes(term))
-      return { sourceMessageId: message.id };
+      matches.push({ sourceMessageId: message.id });
   }
-  return null;
+  return matches;
 }
 
 function preview(body: string): { body: string; bodyDeferred?: true } {

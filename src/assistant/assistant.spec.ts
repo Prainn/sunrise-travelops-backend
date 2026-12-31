@@ -2,6 +2,7 @@ import { utils, write } from '@e965/xlsx';
 import { segments } from './files';
 import { capacity, compress } from './chat.service';
 import { fields, merge } from './form-preview';
+import { expandDays } from './form-day-ranges';
 import { mask, type User } from './shared';
 import type { DataSource } from 'typeorm';
 import { ReviewSettings } from '../ai-review/review-settings.service';
@@ -30,7 +31,7 @@ describe('独立站助手边界', () => {
     expect(capacity({ rounds: 1, tokens: 100000 }).readOnly).toBe(true);
     expect(capacity({ rounds: 100, tokens: 100 }).readOnly).toBe(true);
   });
-  it('分段更正保留未修改的日程，费用和展示缺省保持保守', () => {
+  it('按日序更新城市，保留未修改的行程日', () => {
     const a = fields.parse({
       days: [
         { number: 1, depart: '大理' },
@@ -38,13 +39,59 @@ describe('独立站助手边界', () => {
       ],
     });
     const b = fields.parse({
-      days: [{ number: 2, end: '大理', visits: [{ name: '测试' }] }],
+      days: [{ number: 2, end: '大理' }],
     });
     expect(merge(a, b).days[0]).toEqual(a.days![0]);
-    expect(merge(a, b).days[1].visits[0]).toMatchObject({
-      fee: 'UNKNOWN',
-      show: false,
+    expect(merge(a, b).days[1]).toEqual(b.days![0]);
+  });
+  it('展开已给出的日序区间，同一交界日只记一次', () => {
+    const plan = expandDays([
+      { number: 1, city: '昆明' },
+      { number: 2, through: 4, city: '大理' },
+      { number: 4, through: 7, city: '丽江' },
+      { number: 8, city: '昆明' },
+    ]);
+    expect(plan.days).toHaveLength(8);
+    expect(plan.days[3]).toMatchObject({
+      number: 4,
+      depart: '大理',
+      end: '丽江',
     });
+    expect(plan.days[7]).toMatchObject({
+      number: 8,
+      depart: '昆明',
+      end: '昆明',
+    });
+    expect(plan.changes).toHaveLength(1);
+    expect(plan.days[1]).toMatchObject({
+      number: 2,
+      depart: '大理',
+      end: '大理',
+    });
+    const transfer = expandDays([
+      { number: 1, city: '丽江' },
+      { number: 2, city: '昆明', depart: '丽江' },
+    ]);
+    expect(transfer.days[1]).toMatchObject({
+      number: 2,
+      depart: '丽江',
+      end: '昆明',
+    });
+  });
+  it('空档不自动衔接，缺失的日序不从文字推算', () => {
+    const rows = [
+      { number: 1, city: '昆明' },
+      { number: 2, city: '丽江' },
+    ];
+    expect(
+      expandDays(rows, ['2027-05-03', '2027-05-06']).days[1],
+    ).toMatchObject({ depart: '丽江' });
+    expect(expandDays([{ number: 1 }, { number: 3 }]).days).toEqual([
+      { number: 1 },
+      { number: 3 },
+    ]);
+    expect(expandDays([{ number: 1, through: 365 }]).days).toHaveLength(365);
+    expect(expandDays([{ number: 2, through: 1 }]).changes).toHaveLength(1);
   });
   it('遮盖联系方式、姓名和证件，保留服务日期', () => {
     const s = mask(

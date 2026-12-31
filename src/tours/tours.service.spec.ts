@@ -110,8 +110,9 @@ function setup(
         return [
           {
             id: other,
-            status: 'active',
+            status: tour?.status ?? 'active',
             businessUnit: tour?.business_unit ?? 'shengxu',
+            creatorId: tour?.creator_id ?? actor,
             collectCoordinatorId: tour?.collect_coordinator_id ?? actor,
             operatorId: tour?.operator_id ?? actor,
             guideName: 'Booked name',
@@ -286,25 +287,21 @@ describe('manual tour contract and scope', () => {
       inquiryId: other,
       quoteId: other,
     };
-    await expect(service.create(linked, user)).rejects.toMatchObject({
-      status: 400,
-      response: { message: '关联来源不能提交手工资料或手填时间' },
-    });
-    expect(query).not.toHaveBeenCalled();
-
     const source = { id: other, business_unit: user.scope, owner_id: user.id };
     query.mockResolvedValueOnce([source]).mockResolvedValueOnce([]);
-    const flight: CreateTourDto = {
-      ...linked,
-      scheduleMode: 'flight',
-      pickupAt: undefined,
-      dropAt: undefined,
-      pickupFlightId: actor,
-      dropFlightId: other,
-    };
-    await expect(service.create(flight, user)).rejects.toMatchObject({
+    await expect(service.create(linked, user)).rejects.toMatchObject({
       status: 409,
       response: { message: '询盘没有已确认报价' },
+    });
+    query.mockResolvedValueOnce([source]).mockResolvedValueOnce([
+      {
+        id: other,
+        snapshot: { itinerary: { startDate: '2026-10-25', days: 3 } },
+      },
+    ]);
+    await expect(service.create(linked, user)).rejects.toMatchObject({
+      status: 400,
+      response: { message: '此关联来源须选择接送航班' },
     });
   });
   it('keeps source unit and country immutable when editing', async () => {
@@ -426,6 +423,7 @@ describe('tour and independent rating access', () => {
         await expect(service.get(other, current)).resolves.toMatchObject({
           id: other,
           canEdit: true,
+          canAssignGuide: true,
           canCancel: false,
         });
         const [sql, params] = query.mock.calls.at(-1)!;
@@ -447,6 +445,102 @@ describe('tour and independent rating access', () => {
       }
     },
   );
+
+  it('uses the assigned operator, not creator, collector or account duty, for guide changes', async () => {
+    for (const collectId of [actor, other]) {
+      const { service } = setup({
+        ...savedTour(),
+        collect_coordinator_id: collectId,
+        operator_id: other,
+      });
+      const current = identity('shengxu', 'operation');
+      const page = await service.list(new TourQueryDto(), current);
+      expect(page.list[0]).toMatchObject({
+        canEdit: true,
+        canAssignGuide: false,
+      });
+      await expect(
+        service.update(
+          other,
+          {
+            ...updateInput(),
+            manualSource: undefined,
+            operatorId: actor,
+            guideServices: [],
+          },
+          current,
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+  });
+
+  it('blocks assignment during creation when another coordinator operates the tour', async () => {
+    const { service } = setup();
+    await expect(
+      service.create(
+        {
+          ...input(),
+          operatorId: other,
+          guideServices: [{ ...updateInput().guideServices[0], id: undefined }],
+        },
+        user,
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it.each([
+    { id: actor },
+    { guideId: actor },
+    { language: 'French' },
+    { serviceStartDate: '2026-10-26' },
+    { serviceEndDate: '2026-10-29' },
+    { remark: '新备注' },
+    { scheduleConflictToken: 'a'.repeat(64) },
+  ])(
+    'rejects read-only guide edits %j before writing the tour',
+    async (change) => {
+      const { service, query } = setup({ ...savedTour(), operator_id: other });
+      const patch = updateInput();
+      patch.operatorId = other;
+      Object.assign(patch.guideServices[0], change);
+      await expect(service.update(other, patch, user)).rejects.toMatchObject({
+        status: 403,
+        code: 'AUTH_FORBIDDEN',
+      });
+      expect(
+        query.mock.calls.some(([sql]) => sql.includes('UPDATE tours')),
+      ).toBe(false);
+    },
+  );
+
+  it('respects manager access, update permission and cancellation', async () => {
+    const tour = { ...savedTour(), operator_id: other };
+    const { service } = setup(tour);
+    const manager = identity('shengxu', 'reception', [
+      'BUSINESS_MANAGER',
+      'COORDINATOR',
+    ]);
+    for (const current of [
+      manager,
+      { ...user, scope: 'headquarters' as const, roles: ['ROOT'] },
+    ]) {
+      await expect(service.get(other, current)).resolves.toMatchObject({
+        canAssignGuide: true,
+      });
+      await service.update(
+        other,
+        { ...updateInput(), operatorId: other, guideServices: [] },
+        current,
+      );
+    }
+    await expect(
+      service.get(other, { ...manager, permissions: ['tour:list'] }),
+    ).resolves.toMatchObject({ canAssignGuide: false });
+    const cancelled = setup({ ...tour, status: 'cancelled' });
+    await expect(cancelled.service.get(other, manager)).resolves.toMatchObject({
+      canAssignGuide: false,
+    });
+  });
 
   it.each(['shengxu', 'linxi', 'website'] as const)(
     '%s coordinator tour access preserves own rating writes',

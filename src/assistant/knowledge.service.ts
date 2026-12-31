@@ -122,6 +122,7 @@ export class Knowledge {
     const q = read(
       z.strictObject({
         ...paging,
+        entryId: uuid.optional(),
         keyword: z.string().max(100).optional(),
         view: z.enum(['live', 'mine', 'review']).default('live'),
         state: z.string().max(20).optional(),
@@ -138,17 +139,19 @@ export class Knowledge {
           coalesce(e.draft,h.content) content,
           EXISTS (SELECT 1 FROM jsonb_array_elements_text(coalesce(e.draft,h.content)->'parts') source(id)
                   WHERE NOT EXISTS (SELECT 1 FROM website_kb_parts p WHERE p.id=source.id::uuid AND p.body IS NOT NULL)) AS "sourceMissing",
-          case when h.content->>'validTo'<$3 AND e.draft IS NULL THEN 'review' ELSE e.state END state FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published WHERE ($4::uuid IS NULL OR e.owner_id=$4)
+          case when h.content->>'validTo'<$4 AND e.draft IS NULL THEN 'review' ELSE e.state END state FROM website_kb_entries e LEFT JOIN website_kb_history h ON h.entry_id=e.id AND h.version=e.published WHERE ($5::uuid IS NULL OR e.owner_id=$5)
           ${q.view === 'review' ? "AND e.state <> 'draft'" : ''}`;
     return queryPage<{ id: string; state: string; content: Article }>(
       this.db,
       q,
       `SELECT * FROM (${entries}) entry WHERE ($1::text IS NULL OR state=$1)
+       AND ($3::uuid IS NULL OR id=$3)
        AND ($2::text IS NULL OR position(lower($2) in lower(concat_ws(' ',content->>'title',
         (SELECT string_agg(word,' ' ORDER BY n) FROM jsonb_array_elements_text(content->'keywords') WITH ORDINALITY AS k(word,n)),content->>'body')))>0)`,
       [
         q.state || null,
         q.keyword || null,
+        q.entryId ?? null,
         ...(live ? [] : [today(), q.view === 'mine' ? u.id : null]),
       ],
       // Approval must not move the reviewed rows off the current page.

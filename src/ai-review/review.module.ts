@@ -1,6 +1,7 @@
 import { Models } from '../assistant/models.service';
 import { Knowledge } from '../assistant/knowledge.service';
 import { Chat } from '../assistant/chat.service';
+import { IntakeRecords } from '../assistant/intake-records';
 import { Forms } from '../assistant/forms.service';
 import { Retrieval } from '../assistant/retrieval';
 import { Imports } from '../assistant/imports.service';
@@ -34,6 +35,7 @@ import { DeepSeek } from './deepseek';
     Knowledge,
     Chat,
     Forms,
+    IntakeRecords,
     Retrieval,
     Imports,
     Usage,

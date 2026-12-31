@@ -115,7 +115,8 @@ function unreadCountSql(conversationId: 'c.id' | '$1') {
 }
 
 // Match the latest text on each bubble, including edits of imported messages.
-const searchableMessages = `
+function searchableMessages(conversationId: 'c.id' | '$1') {
+  return `
     WITH edits AS (
       SELECT DISTINCT ON (coalesce(original.id,e.id)) coalesce(original.id,e.id) AS id,
         CASE WHEN jsonb_typeof(e.attachment#>'{edit,message,text,body}')='string'
@@ -128,15 +129,16 @@ const searchableMessages = `
               AND h.kind='history_import' AND h.state='done'
               AND h.payload#>>'{record,UniqueMessageId}'=e.attachment#>>'{edit,original_message_id}'
           ))
-      WHERE e.conversation_id=c.id AND (e.kind='edit' OR e.attachment->>'type'='edit')
+      WHERE e.conversation_id=${conversationId} AND (e.kind='edit' OR e.attachment->>'type'='edit')
       ORDER BY coalesce(original.id,e.id),e.occurred_at DESC,e.seq DESC
     )
-    SELECT m.occurred_at,m.seq AS sort_id,0 AS part,
+    SELECT m.id,m.occurred_at,m.seq AS sort_id,0 AS part,
       CASE WHEN edits.id IS NOT NULL THEN edits.body
            WHEN m.kind NOT IN ('reaction','edit') AND m.attachment->>'type' IS DISTINCT FROM 'edit'
            THEN ${messageTextSql('m')} END AS body
     FROM whatsapp_messages m LEFT JOIN edits ON edits.id=m.id
-    WHERE m.conversation_id=c.id`;
+    WHERE m.conversation_id=${conversationId}`;
+}
 
 @Injectable()
 export class WhatsappService {
@@ -338,18 +340,26 @@ export class WhatsappService {
       chatFail('CONFLICT', '当前会话不能回复', 409);
   }
 
-  async detail(id: string, user: AuthenticatedUser) {
+  async detail(id: string, user: AuthenticatedUser, keyword?: string) {
     const c = await this.conversation(id, user);
-    const [related, [{ unreadCount }], { outboundEnabled }] = await Promise.all(
-      [
+    const term = keyword?.trim();
+    const [related, [{ unreadCount }], { outboundEnabled }, searchMatches] =
+      await Promise.all([
         this.related(this.db.manager, c),
         this.db.query<{ unreadCount: number }[]>(
           `SELECT ${unreadCountSql('$1')} AS "unreadCount"`,
           [c.id],
         ),
         this.runtime.state(),
-      ],
-    );
+        term
+          ? this.db.query<{ id: string; seq: string }[]>(
+              `SELECT id,sort_id::text AS seq FROM (${searchableMessages('$1')}) hits
+               WHERE strpos(lower(body),lower($2))>0
+               ORDER BY occurred_at DESC,sort_id DESC`,
+              [c.id, term],
+            )
+          : undefined,
+      ]);
     const ownOrManager = chatManager(user) || c.ownerId === user.id;
     const formed = related.tours.some((t) => t.conversationId === c.id);
     const assignmentBlockedReason = chatAssignmentBlockedReason(
@@ -365,6 +375,7 @@ export class WhatsappService {
     return {
       ...c,
       ...related,
+      searchMatches,
       ledger: user.permissions.includes('ledger:direct:list')
         ? related.ledger
         : null,
@@ -459,7 +470,7 @@ export class WhatsappService {
           'p.bsuid',
           'u.nickname',
         ],
-        searchableMessages,
+        searchableMessages('c.id'),
       );
       where.push(search.filter);
       // A manual contact name hides the username in the normal list title.
@@ -947,31 +958,43 @@ export class WhatsappService {
       return row;
     });
   }
-  async prefill(id: string, user: AuthenticatedUser) {
-    chatPermission(user, 'whatsapp:inquiry:create');
-    const c = await this.conversation(id, user);
-    mutableChat(c);
-    const notes = await this.recordedCustomerNotes(c);
-    const [message] = await this.db.query<
+  async intakeText(id: string, user: AuthenticatedUser, m: EntityManager) {
+    chatPermission(user, 'whatsapp:conversation:list');
+    const data = await this.prefill(id, user, m);
+    if (data.ownerId !== user.id)
+      chatFail('AUTH_FORBIDDEN', '只能从本人负责的会话新建询盘', 403);
+    const messages = await m.query<{ body: string }[]>(
+      `SELECT body FROM (${searchableMessages('$1')} AND m.direction='inbound') parts
+       WHERE nullif(trim(body),'') IS NOT NULL ORDER BY sort_id DESC LIMIT 101`,
+      [id],
+    );
+    return { notes: data.input, messages };
+  }
+
+  private async firstInbound(id: string, m: EntityManager) {
+    const [message] = await m.query<
       {
-        text: string;
-        occurredAt: Date;
+        receivedAt: string;
         sourceReference: string | null;
         websiteInquiryNo: string | null;
         landingPage: string | null;
         acquisitionSource: string | null;
       }[]
     >(
-      `SELECT m.text,m.occurred_at AS "occurredAt",s.source_reference AS "sourceReference",s.website_inquiry_no AS "websiteInquiryNo",s.landing_page AS "landingPage",s.acquisition_source AS "acquisitionSource"
+      `SELECT to_char(m.occurred_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI') AS "receivedAt",
+        s.source_reference AS "sourceReference",s.website_inquiry_no AS "websiteInquiryNo",s.landing_page AS "landingPage",s.acquisition_source AS "acquisitionSource"
       FROM whatsapp_messages m LEFT JOIN whatsapp_message_sources s ON s.message_id=m.id WHERE m.conversation_id=$1 AND m.direction='inbound' ORDER BY m.seq LIMIT 1`,
       [id],
     );
-    const receivedAt = message?.occurredAt
-      ? new Date(message.occurredAt.getTime() + 28800000)
-          .toISOString()
-          .slice(0, 16)
-          .replace('T', ' ')
-      : null;
+    return message;
+  }
+
+  async prefill(id: string, user: AuthenticatedUser, m = this.db.manager) {
+    chatPermission(user, 'whatsapp:inquiry:create');
+    const c = await this.conversation(id, user, m);
+    mutableChat(c);
+    const notes = await this.recordedCustomerNotes(c, m);
+    const message = await this.firstInbound(id, m);
     return {
       version: c.version,
       inquiryId: c.inquiryId,
@@ -980,7 +1003,7 @@ export class WhatsappService {
         customerName: c.name,
         contactInfo: notes.contactInfo,
         contactChannel: 'WhatsApp',
-        receivedAt,
+        receivedAt: message?.receivedAt ?? null,
         requirements: notes.requirements,
         countryItemId: notes.countryItemId,
         plannedDays: notes.plannedDays,
@@ -1005,7 +1028,7 @@ export class WhatsappService {
     id: string,
     input: CreateChatInquiryDto,
     user: AuthenticatedUser,
-    tx?: EntityManager,
+    assistant?: { manager: EntityManager; reportedSource: string },
   ) {
     chatPermission(user, 'whatsapp:inquiry:create');
     const create = async (manager: EntityManager) => {
@@ -1014,19 +1037,7 @@ export class WhatsappService {
       if (c.inquiryId) return { inquiryId: c.inquiryId, created: false };
       chatVersion(c, input.version);
       if (!c.ownerId) chatFail('CONFLICT', '请先分配计调', 409);
-      const [source] = await manager.query<
-        {
-          sourceReference: string;
-          websiteInquiryNo: string;
-          landingPage: string;
-          acquisitionSource: string;
-        }[]
-      >(
-        `SELECT s.source_reference AS "sourceReference",s.website_inquiry_no AS "websiteInquiryNo",s.landing_page AS "landingPage",s.acquisition_source AS "acquisitionSource"
-         FROM whatsapp_messages m LEFT JOIN whatsapp_message_sources s ON s.message_id=m.id
-         WHERE m.conversation_id=$1 AND m.direction='inbound' ORDER BY m.seq LIMIT 1`,
-        [id],
-      );
+      const source = await this.firstInbound(id, manager);
       const inquiry = await this.website.create(
         {
           ...input,
@@ -1038,7 +1049,12 @@ export class WhatsappService {
           whatsappSourceId: source?.sourceReference ?? '',
           websiteInquiryNo: source?.websiteInquiryNo ?? '',
           landingPage: source?.landingPage ?? '',
-          acquisitionSource: source?.acquisitionSource ?? '',
+          receivedAt: assistant
+            ? (source?.receivedAt ?? null)
+            : input.receivedAt,
+          acquisitionSource: assistant
+            ? source?.acquisitionSource?.trim() || assistant.reportedSource
+            : (source?.acquisitionSource ?? ''),
         },
         user,
         manager,
@@ -1057,7 +1073,7 @@ export class WhatsappService {
       });
       return { inquiryId: inquiry.id, created: true };
     };
-    return tx ? create(tx) : this.db.transaction(create);
+    return assistant ? create(assistant.manager) : this.db.transaction(create);
   }
   async enqueue(
     id: string,

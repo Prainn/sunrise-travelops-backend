@@ -49,7 +49,7 @@ import {
   UpdateMailRuntimeDto,
   ReadMailDto,
 } from './mail.dto';
-import { firstMailMatch, mailDetailMessages } from './mail-detail';
+import { mailSearchMatches, mailDetailMessages } from './mail-detail';
 import { MailService } from './mail.service';
 import { MailReplies } from './mail.replies';
 import { MailRuntime } from './mail-runtime.service';
@@ -148,7 +148,7 @@ export class MailController {
     const detail = await this.mail.detail(id, user);
     return {
       ...detail,
-      firstMatch: firstMailMatch(detail.messages, query.keyword),
+      searchMatches: mailSearchMatches(detail.messages, query.keyword),
       messages: mailDetailMessages(detail.messages),
     };
   }

@@ -160,12 +160,12 @@ async function main() {
     'Second body',
   );
   const afterQuote = await get();
-  const hidden = await h.call<{ firstMatch: unknown }>(
+  const hidden = await h.call<{ searchMatches: unknown }>(
     mango,
     'GET',
     '/mail/threads/' + thread + '?keyword=history',
   );
-  assert.equal(hidden.firstMatch, null);
+  assert.deepEqual(hidden.searchMatches, []);
   await h.page(mango, search('history'), []);
   await h.page(mango, search('first body'), [thread]);
   assert.equal(afterQuote.messages.length, 2);

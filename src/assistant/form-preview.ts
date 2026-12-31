@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { plainToInstance } from 'class-transformer';
 import { validateSync, type ValidationError } from 'class-validator';
 import { z } from 'zod';
@@ -8,100 +9,112 @@ import {
   WebsiteCreateInquiryDto,
   WebsiteCreateItineraryDto,
 } from '../website/website.dto';
-import type { WebsiteInquiry, WebsiteConfig } from '../website/website.types';
+import type {
+  WebsiteInquiry,
+  WebsiteConfig,
+  WebsiteDay,
+} from '../website/website.types';
 import type { WebsiteService } from '../website/website.service';
-import { sameServiceDates } from '../website/website-service-dates';
-import { type User } from './shared';
-const label = z.string().trim().max(150),
-  fee = z
-    .enum([
-      'INCLUDED',
-      'EXCLUDED',
-      'OPTIONAL',
-      'SELF_PAY',
-      'RECOMMENDED',
-      'UNKNOWN',
-    ])
-    .default('UNKNOWN');
-const activity = z.strictObject({
-  name: label.min(1),
-  fee,
-  show: z.boolean().default(false),
-  description: z.string().max(2000).default(''),
-  manual: z.boolean().default(false),
-});
-const day = z.strictObject({
+import {
+  consecutiveServiceDays,
+  sameServiceDates,
+} from '../website/website-service-dates';
+import type { User } from './shared';
+export const label = z.string().trim().max(150);
+export const formDay = z.strictObject({
   number: z.int().positive().max(365),
   depart: label.default(''),
-  via: z.array(label).default([]),
+  via: z.array(label).max(365).default([]),
   end: label.default(''),
   overnight: label.default(''),
-  visits: z.array(activity).default([]),
-  transport: z
-    .array(
-      z.strictObject({
-        name: label,
-        from: label,
-        to: label,
-        mode: z.enum(['hsr', 'private_vehicle', 'flight', 'other']),
-        fee,
-        pickup: z.boolean().default(false),
-        dropoff: z.boolean().default(false),
-      }),
-    )
-    .default([]),
-  meals: z
-    .array(
-      z.strictObject({
-        slot: z.enum(['breakfast', 'lunch', 'dinner']),
-        name: label,
-        fee,
-      }),
-    )
-    .default([]),
-  hotels: z
-    .array(
-      z.strictObject({
-        name: label,
-        tier: z.enum(['A', 'B', 'C', 'D']).optional(),
-        room: label.default(''),
-        breakfast: z.boolean().optional(),
-      }),
-    )
-    .default([]),
-  services: z.array(activity).default([]),
-  guide: label.default(''),
-  internal: z.string().max(200).default(''),
 });
 export const fields = z.strictObject({
+  originalMessage: z.string().trim().max(20000).optional(),
+  contactChannel: z.string().trim().max(100).optional(),
+  acquisitionSource: z.string().trim().max(2048).optional(),
+  destinations: z.array(label.min(1)).max(365).optional(),
   customerName: label.optional(),
   contactInfo: z.string().max(500).optional(),
   country: label.optional(),
   requirements: z.string().max(20000).optional(),
-  plannedDays: z.int().positive().max(365).optional(),
+  plannedDays: z.int().positive().max(365).nullable().optional(),
   startDate: z.iso.date().nullable().optional(),
   serviceDates: z.array(z.iso.date()).min(1).max(365).nullable().optional(),
   pax: z.int().positive().max(10000).nullable().optional(),
   title: label.optional(),
-  days: z.array(day).max(365).optional(),
-  unresolved: z.array(z.string().max(500)).max(500).optional(),
+  days: z.array(formDay).max(365).optional(),
 });
 export type Fields = z.infer<typeof fields>;
-export const prompt = `只提取用户定稿，不规划或补选，未提供的字段省略，不返回 null。不推断客户姓名、联系方式、国籍。返回 JSON 对象 {country:国家原名,requirements:可对客的明确需求说明,plannedDays:总天数,startDate:YYYY-MM-DD,serviceDates:仅自选不连续服务日数组,pax:总人数,title:标题,days:[{number:日序号,depart:出发城市,via:途经城市数组,end:结束城市,overnight:住宿城市,visits:[{name,description,show,fee}],transport:[{name,from:城市,to:城市,mode:hsr|private_vehicle|flight|other,fee,pickup:接机布尔,dropoff:送机布尔}],meals:[{slot:breakfast|lunch|dinner,name,fee}],hotels:[{name,tier:A|B|C|D,room,breakfast:布尔}],services:[{name,show,fee}],guide:导游语言,internal:仅内部备注}],unresolved:无法确定的歧义、无法保存的限制原文和日序号的字符串数组}。fee 只能 INCLUDED,EXCLUDED,OPTIONAL,SELF_PAY,RECOMMENDED,UNKNOWN。未说明费用用 UNKNOWN，未明确展示 show 为 false。不得把自订酒店写为我方酒店。保留备选、自理、不含及冲突。成本投诉和内部信息只能写 internal。按补充只输出变动字段，变动日返回完整当日，已解决事项从 unresolved 移除，不明内容不擅自推断。`;
+
+// Missing city fields in a manual change must not become empty strings.
+const changedDay = z.strictObject({
+  number: formDay.shape.number,
+  depart: label.optional(),
+  via: formDay.shape.via.removeDefault().optional(),
+  end: label.optional(),
+  overnight: label.optional(),
+});
+export const manualPatch = fields.extend({
+  days: z.array(changedDay).max(365).optional(),
+});
+
+export function editedFields(
+  before: Fields,
+  patch: z.infer<typeof manualPatch>,
+): Fields {
+  const { days, ...inquiry } = patch;
+  if (!days) return inquiry;
+  const updated = new Map<number, z.infer<typeof formDay>>();
+  for (const row of days) {
+    const current =
+      updated.get(row.number) ??
+      before.days?.find((d) => d.number === row.number);
+    updated.set(
+      row.number,
+      formDay.parse({
+        number: row.number,
+        depart: row.depart ?? current?.depart,
+        via: row.via ?? current?.via,
+        end: row.end ?? current?.end,
+        overnight: row.overnight ?? current?.overnight,
+      }),
+    );
+  }
+  return { ...inquiry, days: [...updated.values()] };
+}
+
+// Each edited day arrives in full. When a note accompanies it, only the
+// cities the planner actually changed take precedence over the reply.
+export function mergeManualDays(
+  before: Fields,
+  proposed: Fields,
+  patch: Fields,
+) {
+  const days = patch.days?.map((manual) => {
+    const old =
+      before.days?.find((d) => d.number === manual.number) ??
+      formDay.parse({ number: manual.number });
+    const next = proposed.days?.find((d) => d.number === manual.number);
+    if (!next) return manual;
+    return {
+      number: manual.number,
+      depart: old.depart === manual.depart ? next.depart : manual.depart,
+      via: isDeepStrictEqual(old.via, manual.via) ? next.via : manual.via,
+      end: old.end === manual.end ? next.end : manual.end,
+      overnight:
+        old.overnight === manual.overnight ? next.overnight : manual.overnight,
+    };
+  });
+  return { ...patch, ...(days && { days }) };
+}
+
 export function merge(a: Fields, b: Fields) {
   const days = new Map((a.days ?? []).map((d) => [d.number, d]));
-  const seen = new Set<number>(),
-    unresolved = [...(b.unresolved ?? a.unresolved ?? [])];
-  for (const d of b.days ?? []) {
-    if (seen.has(d.number)) unresolved.push('D' + d.number + ' 重复，请确认');
-    seen.add(d.number);
-    days.set(d.number, d);
-  }
+  for (const d of b.days ?? []) days.set(d.number, d);
   return {
     ...a,
     ...b,
     days: [...days.values()].sort((x, y) => x.number - y.number),
-    unresolved,
   };
 }
 function errors(list: ValidationError[], prefix = ''): string[] {
@@ -115,47 +128,82 @@ function problems(o: object) {
     validateSync(o, { whitelist: true, forbidNonWhitelisted: true }),
   );
 }
+// Use the same set of fields for preview and confirmation, including when
+// the planner resumes a stored preview. Details belong to the itinerary editor.
+export function cityDay({
+  id,
+  dayNumber,
+  departCityId,
+  endCityId,
+  viaCityIds,
+  overnightCityId,
+}: Pick<
+  WebsiteDay,
+  | 'id'
+  | 'dayNumber'
+  | 'departCityId'
+  | 'endCityId'
+  | 'viaCityIds'
+  | 'overnightCityId'
+>) {
+  return {
+    id,
+    dayNumber,
+    departCityId,
+    endCityId,
+    viaCityIds: viaCityIds ?? [],
+    overnightCityId,
+    eventOrder: [],
+    internalRemark: '',
+    guideLanguage: '',
+    items: [],
+    legs: [],
+    hotels: [],
+    meals: [],
+    services: [],
+  };
+}
+
 export async function preview(
   m: EntityManager,
   site: WebsiteService,
   u: User,
   f: Fields,
+  config: WebsiteConfig,
   {
     existing,
     ownerId,
     owner,
   }: { existing?: WebsiteInquiry; ownerId: string; owner: string },
+  catalog: Awaited<ReturnType<WebsiteService['snapshot']>>['catalog'],
+  {
+    changes: notices,
+    questions,
+    receivedAt = null,
+  }: {
+    changes: string[];
+    questions: string[];
+    receivedAt?: string | null;
+  },
 ) {
-  const issues = [...(f.unresolved ?? [])],
-    changes: string[] = [];
-  const config = await site.config(m, 'website');
-  const visible = [
-    f.title,
-    f.requirements,
-    ...(f.days ?? []).flatMap((d) => [
-      d.guide,
-      ...d.visits.flatMap((v) => [v.name, v.description]),
-      ...d.meals.map((v) => v.name),
-      ...d.services.map((v) => v.name),
-      ...d.transport.map((v) => v.name),
-      ...d.hotels.map((v) => v.room),
-    ]),
-  ];
-  if (
-    visible.some(
-      (s) =>
-        s &&
-        /内部成本|底价|采购价|投诉|利润|计调经验|内部备注|internal cost|margin|complaint/i.test(
-          s,
-        ),
-    )
-  )
-    issues.push('请将成本、投诉和内部说明移至内部备注');
-  if (!existing && f.requirements)
-    changes.push('需求说明取自整理稿，请核对客户原话');
-  if (!f.title) changes.push('行程标题留空');
+  const issues: string[] = [],
+    changes = [...notices];
+  const aliases = new Map(catalog.cities.map((r) => [r.id, r.aliases]));
+  const locations: {
+    message: string;
+    field: string;
+    day?: number;
+    index?: number;
+  }[] = [];
+  function issue(message: string, field: string, day?: number, index?: number) {
+    issues.push(message);
+    locations.push({ message, field, day, index });
+  }
+
   let inquiry: WebsiteCreateInquiryDto;
   const dates = f.serviceDates?.slice().sort() ?? null;
+  if (!existing && (f.customerName?.length ?? 0) > 100)
+    issue('客户称呼不能超过 100 个字', 'customerName');
   if (existing) {
     const {
       countryItemId,
@@ -183,27 +231,38 @@ export async function preview(
       (dates && !sameServiceDates(dates, serviceDates)) ||
       (f.plannedDays && f.plannedDays !== plannedDays)
     )
-      issues.push('服务日期或天数与已有询盘冲突，请先处理');
+      issue('服务日期或天数与原询盘不一致，请核对。', 'inquiryCalendar');
   } else {
-    const countries = await m.query<{ id: string }[]>(
-      `SELECT i.id FROM system_business_dictionary_items i JOIN system_business_dictionary_types t ON t.id=i.type_id WHERE t.code='country-region' AND i.status='enabled' AND i.deleted_at IS NULL AND t.deleted_at IS NULL AND lower($1) IN (lower(i.name),lower(i.english_name),lower(i.code))`,
+    const countries = await m.query<{ id: string; name: string }[]>(
+      `SELECT i.id,i.name FROM system_business_dictionary_items i JOIN system_business_dictionary_types t ON t.id=i.type_id
+       WHERE t.code='country-region' AND i.status='enabled' AND i.deleted_at IS NULL AND t.deleted_at IS NULL
+         AND lower($1) IN (lower(i.name),lower(i.english_name),lower(i.code))`,
       [f.country || null],
     );
-    if (countries.length !== 1) issues.push('请提供唯一有效的国家或地区');
-    if (!f.customerName) issues.push('请补充客户称呼');
-    if (!f.requirements) issues.push('请补充需求说明');
-    if (!dates && !f.plannedDays) issues.push('请确认服务天数');
+    if (countries.length === 1) {
+      f.country = countries[0].name;
+    } else issue('请从列表中选择客户所在的国家或地区', 'country');
+    if (!f.customerName) issue('请填写客户称呼', 'customerName');
+    if (!f.requirements && !f.originalMessage)
+      issue('请填写客户原话或需求摘要', 'requirements');
+    if (!dates && !f.plannedDays) issue('请确认服务天数', 'plannedDays');
     if (dates && f.plannedDays && dates.length !== f.plannedDays)
-      issues.push('自选服务日期与天数不一致');
+      issue('自选服务日期与天数不一致，请核对并重新选日期', 'startDate');
     if (dates && dates.length !== new Set(dates).size)
-      issues.push('自选服务日期重复');
+      issue('自选服务日期重复，请重新选择', 'startDate');
     inquiry = plainToInstance(WebsiteCreateInquiryDto, {
       businessUnit: 'website',
       ownerId,
       countryItemId: countries[0]?.id,
+      receivedAt,
       customerName: f.customerName,
       contactInfo: f.contactInfo ?? '',
-      requirements: f.requirements,
+      requirements:
+        f.originalMessage ||
+        (f.requirements ? '【计调整理】' + f.requirements : ''),
+      internalRemark: f.originalMessage ? (f.requirements ?? '') : '',
+      contactChannel: f.contactChannel ?? '',
+      acquisitionSource: f.acquisitionSource ?? '',
       startDate: dates?.[0] ?? f.startDate ?? null,
       serviceDates: dates,
       plannedDays: dates?.length ?? f.plannedDays,
@@ -211,161 +270,136 @@ export async function preview(
     });
     if (!issues.length) issues.push(...problems(inquiry));
   }
-  const days = (f.days ?? []).map((d, i) => {
-    const at = 'D' + d.number + ' ';
-    const find = <
-      T extends
-        | WebsiteConfig['cities'][number]
-        | WebsiteConfig['attractions'][number]
-        | WebsiteConfig['hotels'][number],
-    >(
-      rows: T[],
+  const matchesName = (
+    r: { id: string; nameZh: string; nameEn: string },
+    name: string,
+  ) =>
+    !!name &&
+    [r.nameZh, r.nameEn, ...(aliases.get(r.id) ?? [])].some(
+      (n) => n.toLowerCase() === name.toLowerCase(),
+    );
+  if (!existing) {
+    for (const name of f.destinations ?? []) {
+      const cities = config.cities.filter(
+        (c) => c.status === 'enabled' && matchesName(c, name),
+      );
+      if (cities.length !== 1)
+        issue('目的地「' + name + '」未找到唯一的启用城市', 'destinations');
+      else if (!inquiry.destinations.includes(cities[0].id))
+        inquiry.destinations.push(cities[0].id);
+    }
+  }
+  // A service day exists even if its city is not yet known. The calendar
+  // determines the row count, independent of the number or order of replies.
+  const rows = new Map(f.days?.map((d) => [d.number, d]));
+  const coveredDays: number[] = [];
+  const days = Array.from({ length: inquiry.plannedDays ?? 0 }, (_, index) => {
+    const number = index + 1;
+    const d = rows.get(number) ?? formDay.parse({ number });
+    const at = 'D' + number + ' ';
+    const city = (
       name: string,
+      field: string,
+      description: string,
+      index?: number,
     ) => {
-      const matches = rows.filter(
-        (r) =>
-          name &&
-          r.status === 'enabled' &&
-          [r.nameZh, r.nameEn].some(
-            (n) => n.toLowerCase() === name.toLowerCase(),
-          ),
+      const matches = config.cities.filter(
+        (r) => r.status === 'enabled' && matchesName(r, name),
       );
-      if (matches.length !== 1) {
-        issues.push(
-          at +
-            (name || '城市') +
-            (matches.length ? '有多个匹配，请明确' : '未匹配，请核对'),
-        );
-        return;
-      }
-      return matches[0];
+      if (matches.length === 1) return matches[0].id;
+      issue(
+        at +
+          description +
+          (name
+            ? '「' +
+              name +
+              '」' +
+              (matches.length
+                ? '有多个匹配，请选择'
+                : '没有匹配，请改名或重新选择')
+            : '还没有填写'),
+        field,
+        number,
+        index,
+      );
+      return '';
     };
-    const city = (name: string) => find(config.cities, name)?.id ?? '';
-    const departCityId = city(d.depart),
-      endCityId = city(d.end),
-      viaCityIds = d.via.map(city),
-      overnightCityId = d.overnight ? city(d.overnight) : null;
-    const route = [departCityId, ...viaCityIds, endCityId, overnightCityId];
+    const departCityId = d.depart ? city(d.depart, 'depart', '出发城市') : '',
+      endCityId = d.end ? city(d.end, 'end', '到达城市') : '',
+      viaCityIds = d.via.map((name, i) => city(name, 'via', '途经城市', i)),
+      overnightCityId = d.overnight
+        ? city(d.overnight, 'overnight', '住宿城市')
+        : null;
     if (
-      i &&
-      f.days?.[i - 1].end !== d.depart &&
-      (!inquiry.serviceDates ||
-        Date.parse(inquiry.serviceDates[i]) -
-          Date.parse(inquiry.serviceDates[i - 1]) ===
-          86400000)
+      departCityId ||
+      endCityId ||
+      viaCityIds.some(Boolean) ||
+      overnightCityId
     )
-      issues.push(at + '与前一天结束城市不衔接');
-    const items = d.visits.map((v) => {
-      const a = v.manual
-        ? undefined
-        : find(
-            config.attractions.filter((r) => route.includes(r.cityId)),
-            v.name,
-          );
+      coveredDays.push(number);
+    for (const [index, id] of viaCityIds.entries()) {
       if (
-        a &&
-        (v.name !== a.nameZh ||
-          v.description !== a.descriptionZh ||
-          a.descriptionEn)
+        id &&
+        (id === departCityId ||
+          id === endCityId ||
+          viaCityIds.indexOf(id) !== index)
       )
-        changes.push(
-          at + v.name + ' 将使用资源的中英文名称和描述，请对照整理稿',
+        issue(
+          at + '途经城市与当天出发、到达或其他途经城市重复',
+          'via',
+          d.number,
+          index,
         );
-      return {
-        id: randomUUID(),
-        attractionId: a?.id ?? null,
-        nameZh: v.name,
-        nameEn: '',
-        descriptionZh: v.description,
-        descriptionEn: '',
-        feeState: v.fee,
-        appears: v.show && v.fee !== 'UNKNOWN',
-      };
-    });
-    const legs = d.transport.map((t) => {
-      const fromCityId = city(t.from),
-        toCityId = city(t.to);
-      if (!route.includes(fromCityId) || !route.includes(toCityId))
-        issues.push(at + t.name + ' 与当天路线不一致');
-      return {
-        id: randomUUID(),
-        routeId: null,
-        fromCityId,
-        toCityId,
-        nameZh: t.name,
-        nameEn: '',
-        mode: t.mode,
-        feeState: t.fee,
-        isAirportPickup: t.pickup,
-        isAirportDropoff: t.dropoff,
-      };
-    });
-    const hotels = d.hotels.map((h) => {
-      if (!overnightCityId || !h.tier || h.breakfast === undefined)
-        issues.push(at + '请核对住宿城市、酒店档次及含早情况');
-      const hotel = find(
-        config.hotels.filter((r) => r.cityId === overnightCityId),
-        h.name,
-      );
-      return {
-        id: randomUUID(),
-        configHotelId: hotel?.id ?? null,
-        resourceId: null,
-        nameZh: h.name,
-        nameEn: hotel?.nameEn ?? '',
-        cityId: overnightCityId,
-        tier: h.tier,
-        roomType: h.room,
-        breakfastIncluded: h.breakfast,
-      };
-    });
-    const meals = d.meals.map((r) => ({
+    }
+    return cityDay({
       id: randomUUID(),
-      slot: r.slot,
-      restaurantZh: r.name,
-      restaurantEn: '',
-      resourceId: null,
-      feeState: r.fee,
-    }));
-    if (new Set(meals.map((r) => r.slot)).size !== meals.length)
-      issues.push(at + '同一餐次有多家餐厅，请选择');
-    const services = d.services.map((r) => ({
-      id: randomUUID(),
-      nameZh: r.name,
-      nameEn: '',
-      feeState: r.fee,
-      appears: r.show && r.fee !== 'UNKNOWN',
-    }));
-    if (
-      [...items, ...services, ...legs, ...meals].some(
-        (r) => r.feeState === 'UNKNOWN',
-      )
-    )
-      changes.push(at + '未说明的费用按未知处理');
-    return {
-      id: randomUUID(),
-      dayNumber: d.number,
+      dayNumber: number,
       departCityId,
       endCityId,
       viaCityIds,
       overnightCityId,
-      internalRemark: d.internal,
-      items,
-      legs,
-      hotels,
-      meals,
-      services,
-      guideLanguage: d.guide,
-    };
+    });
   });
-  for (let n = 1; n <= inquiry.plannedDays; n++)
-    if (!days.some((d) => d.dayNumber === n))
-      issues.push('请补充 D' + n + ' 安排');
-  if (days.some((d) => d.dayNumber > inquiry.plannedDays) || !days.length)
-    issues.push('请核对逐日安排与服务天数');
+  const destinationNames = [
+    ...new Set(
+      days
+        .flatMap((d) => [
+          d.departCityId,
+          ...d.viaCityIds,
+          d.endCityId,
+          d.overnightCityId,
+        ])
+        .flatMap((id) => config.cities.find((c) => c.id === id)?.nameZh ?? []),
+    ),
+  ];
+  const cities = destinationNames.length ? destinationNames : f.destinations;
+  const hasGap = inquiry.serviceDates?.some(
+    (_, i) => i > 0 && !consecutiveServiceDays(inquiry.serviceDates, i + 1),
+  );
+  const suffix = ' ' + inquiry.plannedDays + (hasGap ? ' 个服务日' : ' 日游');
+  const title =
+    cities?.length && inquiry.plannedDays
+      ? cities.join('、').slice(0, 150 - suffix.length) + suffix
+      : '';
+  if (inquiry.plannedDays) {
+    for (const d of rows.values()) {
+      if (d.number <= inquiry.plannedDays) continue;
+      const cities = [
+        ...new Set([d.depart, ...d.via, d.end, d.overnight].filter(Boolean)),
+      ];
+      if (cities.length)
+        changes.push(
+          '第 ' +
+            d.number +
+            ' 天超出服务天数，' +
+            cities.join('、') +
+            '不在本次行程内。',
+        );
+    }
+  }
   const plan = plainToInstance(WebsiteCreateItineraryDto, {
     inquiryVersion: existing?.version ?? 1,
-    title: f.title ?? '',
+    title: f.title ?? title,
     duration: inquiry.plannedDays,
     serviceDates: inquiry.serviceDates,
     startDate: inquiry.startDate,
@@ -381,14 +415,43 @@ export async function preview(
       normalized = { ...plan, days: validated.days as typeof plan.days };
     } catch (e) {
       if (!(e instanceof BusinessException)) throw e;
-      issues.push(e.message);
+      const { dayNumber, cityId } = e.details;
+      const day = days.find((d) => d.dayNumber === dayNumber);
+      if (day && typeof cityId === 'string') {
+        if (
+          !existing &&
+          inquiry.destinations.length &&
+          !inquiry.destinations.includes(cityId)
+        ) {
+          issue('D' + day.dayNumber + ' ' + e.message, 'destinations');
+        } else {
+          const index = day.viaCityIds.indexOf(cityId);
+          const field =
+            day.departCityId === cityId
+              ? 'depart'
+              : day.endCityId === cityId
+                ? 'end'
+                : index >= 0
+                  ? 'via'
+                  : 'overnight';
+          issue(
+            'D' + day.dayNumber + ' ' + e.message,
+            field,
+            day.dayNumber,
+            field === 'via' ? index : undefined,
+          );
+        }
+      } else issues.push(e.message);
     }
   return {
+    questions,
     issues: [...new Set(issues)],
     changes,
+    locations,
+    destinationNames,
     inquiry,
     owner,
     plan: normalized,
-    coveredDays: days.map((d) => d.dayNumber),
+    coveredDays,
   };
 }
