@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { Injectable } from '@nestjs/common';
+import { HttpException, Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { z } from 'zod';
 import { isFullAdministrator } from '../auth/account-access';
@@ -25,9 +25,13 @@ import {
   readForm,
   formHistory,
   prompt,
+  intakePrompt,
+  modelDraft,
   type SelectedMessage,
 } from './form-extraction';
-import { normalizeServiceDates } from './form-entry';
+import { intakeReply, normalizeServiceDates } from './form-entry';
+import { intakeSource } from './intake-source';
+import { today } from '../website/catalog.schema';
 import {
   contacts,
   checkVersion,
@@ -71,13 +75,31 @@ const start = z.strictObject({
   ownerId: uuid.optional(),
   source: origin.optional(),
 });
+const direct = start
+  .pick({
+    requestId: true,
+    sessionId: true,
+    ownerId: true,
+    source: true,
+  })
+  .extend({ question: text.optional(), asOriginal: z.boolean().optional() })
+  .refine(
+    (v) =>
+      Boolean(v.source) !== Boolean(v.question) &&
+      (!v.asOriginal || !!v.question),
+    '请输入客户资料或选择一个来源',
+  );
+type Start = z.infer<typeof start> & { guided?: boolean };
 type Payload = {
-  start: z.infer<typeof start>;
+  start: Start;
   original: string[];
   fields: Fields;
+  sourceChannel?: { contactInfo?: string; acquisitionSource?: string };
   previousFields?: Fields;
   letterOptions?: { id: number; start: number; end: number }[];
   preview?: Awaited<ReturnType<typeof preview>>;
+  endDate?: string;
+  multipleTrips?: boolean;
   corrections: string[];
   questionsBefore?: Record<number, string[]>;
   requests: string[];
@@ -125,12 +147,7 @@ export class Forms {
     private mail: MailService,
     private whatsapp: WhatsappService,
   ) {}
-  private async access(
-    m: EntityManager,
-    u: User,
-    q: z.infer<typeof start>,
-    lock = false,
-  ) {
+  private async access(m: EntityManager, u: User, q: Start, lock = false) {
     requireAction(u, 'website:inquiry:list');
     requireAction(u, 'website:itinerary:create');
     const manager = managesWebsite(u);
@@ -145,11 +162,21 @@ export class Forms {
     const src = q.source;
     if (src) {
       requireAction(u, src.channel + ':inquiry:create');
+      if (q.guided)
+        requireAction(
+          u,
+          src.channel === 'mail'
+            ? 'mail:thread:list'
+            : 'whatsapp:conversation:list',
+        );
       const r =
         src.channel === 'mail'
           ? await this.mail.thread(src.id, u, m, lock)
           : await this.whatsapp.conversation(src.id, u, m, lock);
-      if (!manager && r.ownerId !== u.id) fail('请先核对工作台归属', 403);
+      if ((q.guided || !manager) && r.ownerId !== u.id)
+        fail('只能选择本人负责的会话', 403);
+      if (q.guided && 'state' in r && r.state === 'archived')
+        fail('历史会话只读');
       if (!r.ownerId) fail('请先在工作台分配负责计调');
       ownerId = r.ownerId;
       if (r.inquiryId && r.inquiryId !== q.inquiryId) {
@@ -205,7 +232,22 @@ export class Forms {
   async get(u: User, id: string, m = this.db.manager) {
     const task = await this.lookup(m, u, id);
     if (task.payload) {
-      await this.access(m, u, task.payload.start);
+      const { start } = task.payload;
+      try {
+        await this.access(m, u, start);
+      } catch (error) {
+        // A reassigned, stale or already-bound conversation cannot be read.
+        // Return just enough for its original operator to discard this draft.
+        if (
+          start.guided &&
+          start.source &&
+          error instanceof HttpException &&
+          [403, 404, 409].includes(error.getStatus())
+        ) {
+          return { ...task, state: 'invalidated', payload: null };
+        }
+        throw error;
+      }
       if (!(await this.validAnswers(m, u, task.payload)))
         return { ...task, state: 'invalidated', payload: null };
     }
@@ -248,7 +290,7 @@ export class Forms {
           [task.result.itineraryId, task.result.inquiryId],
         );
       }
-      const { source, messages } = selection;
+      const { source, messages, guidedOriginal } = selection;
       if (!task.payload) {
         // Confirm and cancel clear the editable draft. Recheck the live sources.
         const inquiryId = task.result?.inquiryId ?? selection.inquiryId;
@@ -262,12 +304,20 @@ export class Forms {
         }
         if (source) {
           requireAction(u, source.channel + ':inquiry:create');
+          if (guidedOriginal)
+            requireAction(
+              u,
+              source.channel === 'mail'
+                ? 'mail:thread:list'
+                : 'whatsapp:conversation:list',
+            );
           const current =
             source.channel === 'mail'
               ? await this.mail.thread(source.id, u, m)
               : await this.whatsapp.conversation(source.id, u, m);
           if (
-            (!managesWebsite(u) && current.ownerId !== u.id) ||
+            ((!!guidedOriginal || !managesWebsite(u)) &&
+              current.ownerId !== u.id) ||
             (current.inquiryId ?? undefined) !== inquiryId
           )
             fail('来源已变更', 403);
@@ -275,6 +325,13 @@ export class Forms {
             await this.mail.original(m, source.id, source.messageId);
         }
       }
+      if (guidedOriginal)
+        return {
+          question,
+          original: [{ role: 'user', text: guidedOriginal }],
+          ...data,
+          saved,
+        };
       const turns = await this.chat.formTurns(
         m,
         u,
@@ -291,10 +348,24 @@ export class Forms {
   }
 
   async start(u: User, input: unknown) {
-    const q = read(start, input);
+    const first =
+      input && typeof input === 'object' && 'messages' in input
+        ? undefined
+        : read(direct, input);
+    const q: Start = first
+      ? {
+          guided: true,
+          requestId: first.requestId,
+          sessionId: first.sessionId,
+          ownerId: first.ownerId,
+          source: first.source,
+          messages: [{ turnId: first.requestId, role: 'user' }],
+        }
+      : read(start, input);
     await this.models.enabled('assistant');
     const job = await this.db.transaction(async (m): Promise<Job | Task> => {
       const s = await this.chat.session(m, u, q.sessionId, true);
+      if (s.intake !== !!first) fail('请使用与会话一致的录入方式', 400);
       const [existing] = await m.query<{ id: string }[]>(
         `SELECT id FROM website_ai_forms WHERE id=$1 OR
           (session_id=$2 AND owner_id=$3 AND identity_id=$4 AND state='processing'
@@ -305,6 +376,45 @@ export class Forms {
       if (existing) return this.get(u, existing.id, m);
       writable(s);
       const target = await this.access(m, u, q);
+      if (first) {
+        const [prior] = await m.query<{ id: string }[]>(
+          "SELECT id FROM website_ai_forms WHERE session_id=$1 AND state<>'cancelled' LIMIT 1",
+          [s.id],
+        );
+        if (prior) fail('本会话已有询盘或待核对的资料，请刷新会话');
+        const source = q.source
+          ? await intakeSource(
+              m,
+              u,
+              q.source,
+              this.whatsapp,
+              (await this.site.snapshot(m, 'website')).config.cities,
+            )
+          : undefined;
+        const content = source?.content ?? first.question!;
+        const question =
+          first.question ??
+          (q.source?.channel === 'mail'
+            ? '已选择邮件会话'
+            : '已选择 WhatsApp 会话');
+        const fields =
+          source?.fields ??
+          (first.asOriginal ? { originalMessage: content } : {});
+        const payload: Payload = {
+          start: q,
+          original: [content],
+          fields,
+          corrections: [],
+          requests: [q.requestId],
+          ...(source && {
+            sourceChannel: {
+              contactInfo: fields.contactInfo,
+              acquisitionSource: fields.acquisitionSource,
+            },
+          }),
+        };
+        return this.begin(m, s, u, payload, question);
+      }
       const turns = await this.chat.formTurns(
         m,
         u,
@@ -329,14 +439,6 @@ export class Forms {
         selected.some((item) => !item.content.trim())
       )
         fail('请勾选当前会话中可查看的消息，不能重复选择', 400);
-      const turn = await this.chat.reserve(
-        m,
-        s,
-        q.requestId,
-        '核对所选消息',
-        [],
-        'form',
-      );
       const payload: Payload = {
         start: {
           ...q,
@@ -347,19 +449,39 @@ export class Forms {
         corrections: [],
         requests: [q.requestId],
       };
-      await m.query(
-        "INSERT INTO website_ai_forms(id,session_id,owner_id,identity_id,state,payload) VALUES ($1,$2,$3,$4,'processing',$5)",
-        [q.requestId, s.id, u.id, u.identityId, payload],
-      );
-      return {
-        id: q.requestId,
-        version: 1,
+      return this.begin(
+        m,
+        s,
+        u,
         payload,
-        turn,
-        calendar: inquiryCalendar(target.existing),
-      };
+        '核对所选消息',
+        inquiryCalendar(target.existing),
+      );
     });
     return 'turn' in job ? this.fill(u, job) : job;
+  }
+  private async begin(
+    m: EntityManager,
+    session: Awaited<ReturnType<Chat['session']>>,
+    u: User,
+    payload: Payload,
+    question: string,
+    calendar?: Job['calendar'],
+  ): Promise<Job> {
+    const { sessionId, requestId } = payload.start;
+    const turn = await this.chat.reserve(
+      m,
+      session,
+      requestId,
+      question,
+      [],
+      'form',
+    );
+    await m.query(
+      "INSERT INTO website_ai_forms(id,session_id,owner_id,identity_id,state,payload) VALUES ($1,$2,$3,$4,'processing',$5)",
+      [requestId, sessionId, u.id, u.identityId, payload],
+    );
+    return { id: requestId, version: 1, payload, turn, calendar };
   }
   private async extract(u: User, job: Job, record?: IntakeData) {
     const {
@@ -388,13 +510,23 @@ export class Forms {
       role: q.messages[i].role,
       text: value,
     }));
-    const personal = contacts(
-      note ??
-        selected
-          .filter((m) => m.role === 'user')
-          .map((m) => m.text)
-          .join('\n'),
-    );
+    const material =
+      q.guided && q.source && draft.customerName
+        ? selected.map((item) => ({
+            ...item,
+            text: item.text.replaceAll(draft.customerName!, '[客户称呼已隐藏]'),
+          }))
+        : selected;
+    const personal =
+      q.guided && q.source && !note
+        ? {}
+        : contacts(
+            note ??
+              selected
+                .filter((m) => m.role === 'user')
+                .map((m) => m.text)
+                .join('\n'),
+          );
     const hasCustomerName = !!(
       job.calendar ||
       personal.customerName ||
@@ -403,6 +535,10 @@ export class Forms {
     const context = {
       hasCustomerName,
       ...(job.calendar && { inquiry: job.calendar }),
+      ...(q.guided && {
+        today: today(),
+        ...(q.source && !note && { saved: modelDraft(draft) }),
+      }),
     };
     try {
       const result = await this.models.json(
@@ -413,8 +549,8 @@ export class Forms {
           sessionId: q.sessionId,
           turnId: turn.id,
         },
-        prompt,
-        note ? { note, ...context } : { messages: selected, ...context },
+        q.guided ? intakePrompt : prompt,
+        note ? { note, ...context } : { messages: material, ...context },
         record
           ? formDecoder((issues) => {
               record.invalidFields = issues.map(({ path, code }) => ({
@@ -424,13 +560,13 @@ export class Forms {
             })
           : modelFields,
         undefined,
-        note ? formHistory(selected, corrections, draft, questionsBefore) : [],
+        note ? formHistory(material, corrections, draft, questionsBefore) : [],
         record,
       );
       const part = readForm(
-        result,
+        q.guided ? { ...result, letters: undefined } : result,
         selected,
-        note ? draft : undefined,
+        note || q.guided ? draft : undefined,
         job.calendar?.serviceDates,
       );
       if (record) {
@@ -442,6 +578,28 @@ export class Forms {
         record.stage = 'merge';
       }
       const f = merge(draft, part.values);
+      if (q.guided && !job.previous && q.source) {
+        Object.assign(f, draft);
+      }
+      if (q.guided) {
+        if (part.multipleTrips !== undefined)
+          job.payload.multipleTrips = part.multipleTrips;
+        if (part.endDate && !f.serviceDates?.length) {
+          job.payload.endDate = part.endDate;
+          if (f.startDate && !f.plannedDays) {
+            const length =
+              (Date.parse(part.endDate) - Date.parse(f.startDate)) / 86400000 +
+              1;
+            if (length >= 1 && length <= 365) f.plannedDays = length;
+          }
+        } else if (
+          part.values.startDate ||
+          part.values.plannedDays ||
+          part.values.serviceDates
+        ) {
+          delete job.payload.endDate;
+        }
+      }
       const { letter } = part;
       if (letter.length > 20000)
         part.changes.push('客户来信超过 20,000 字，可从所选消息中摘录原文。');
@@ -456,11 +614,13 @@ export class Forms {
       const issue =
         error instanceof ReviewFailure && error.httpStatus === 402
           ? '助手账户余额不足，请联系管理员。请对照' +
-            (note ? '补充说明' : '所选消息') +
+            (note ? '补充说明' : q.guided ? '客户资料' : '所选消息') +
             '手动补齐表单。'
           : note
             ? '这次补充没能全部填入。可直接改表单，或在修改记录里点「再次使用」。'
-            : '部分消息没能填入表单，请对照所选消息补充。';
+            : q.guided
+              ? '未能提取全部信息，请对照客户资料补充。'
+              : '部分消息没能填入表单，请对照所选消息补充。';
       if (record) record.problem = issue;
       return {
         fields: merge(draft, personal),
@@ -482,6 +642,7 @@ export class Forms {
         version: job.version,
         selection: {
           messages: q.messages,
+          ...(q.guided && { guidedOriginal: payload.original[0] }),
           source: q.source,
           inquiryId: q.inquiryId,
         },
@@ -527,11 +688,22 @@ export class Forms {
                 : patch,
             )
           : f;
-        if (!job.previous && !target.existing) normalizeServiceDates(extracted);
+        if (
+          !target.existing &&
+          (!job.previous ||
+            (q.guided &&
+              job.note &&
+              !patch?.serviceDates &&
+              !payload.fields.serviceDates))
+        )
+          normalizeServiceDates(extracted);
         if (q.source) {
           extracted.contactChannel =
             q.source.channel === 'mail' ? 'Email' : 'WhatsApp';
-          extracted.acquisitionSource = '';
+          extracted.acquisitionSource =
+            payload.sourceChannel?.acquisitionSource ?? '';
+          if (q.source.channel === 'mail' && payload.sourceChannel)
+            extracted.contactInfo = payload.sourceChannel.contactInfo;
         }
         if (record && !record.problem) record.stage = 'preview';
         const result = await preview(
@@ -544,6 +716,39 @@ export class Forms {
           catalog,
           { changes, questions },
         );
+        if (q.guided) {
+          if (
+            patch &&
+            ('plannedDays' in patch ||
+              'startDate' in patch ||
+              'serviceDates' in patch)
+          )
+            delete payload.endDate;
+          if (
+            payload.endDate &&
+            extracted.startDate &&
+            !extracted.serviceDates
+          ) {
+            const length =
+              (Date.parse(payload.endDate) - Date.parse(extracted.startDate)) /
+                86400000 +
+              1;
+            if (length !== extracted.plannedDays) {
+              const message =
+                '服务日期 ' +
+                extracted.startDate +
+                ' 至 ' +
+                payload.endDate +
+                ' 与服务天数不符，请确认实际服务日期。';
+              result.issues.push(message);
+              result.locations.push({ field: 'startDate', message });
+            } else delete payload.endDate;
+          }
+          if (payload.multipleTrips)
+            result.issues.push('会话里有多次询价，请说明这次要录入哪一趟。');
+        }
+        const reply = q.guided ? intakeReply(extracted, result) : '';
+        if (q.guided) result.questions = result.issues.length ? [reply] : [];
         const unchanged =
           !!job.note && isDeepStrictEqual(extracted, payload.fields);
         if (unchanged) result.changes.unshift('这次补充后，表单内容没有变化。');
@@ -593,13 +798,14 @@ export class Forms {
           m,
           q.sessionId,
           turn,
-          result.issues.length
-            ? '还有 ' + result.issues.length + ' 项要核对，请在预览里修改。'
-            : unchanged
-              ? '表单内容没有变化。'
-              : '预览已更新。',
+          reply ||
+            (result.issues.length
+              ? '还有 ' + result.issues.length + ' 项要核对，请在预览里修改。'
+              : unchanged
+                ? '表单内容没有变化。'
+                : '预览已更新。'),
           [],
-          {},
+          q.guided ? { intake: true, formId: id } : {},
           'done',
           capture,
         );
@@ -683,7 +889,11 @@ export class Forms {
       await this.checkAnswers(m, u, p);
       if (q.action === 'move') {
         if (q.sessionId === t.session_id) fail('请选择另一会话', 400);
-        writable(await this.chat.session(m, u, q.sessionId, true));
+        const dest = await this.chat.session(m, u, q.sessionId, true);
+        writable(dest);
+        if (dest.intake !== !!p.start.guided)
+          fail('请在相同模式的会话继续', 400);
+        if (dest.intake && dest.rounds) fail('请使用空白询盘会话', 400);
         p.start.sessionId = q.sessionId;
         await m.query(
           'UPDATE website_ai_forms SET session_id=$2,payload=$3,version=version+1,updated_at=now() WHERE id=$1',
@@ -790,7 +1000,10 @@ export class Forms {
       );
       await this.records.saved(m, id, p.requests.at(-1)!, target, draft);
       const title = [
-        p.preview.destinationNames?.slice(0, 3).join('、'),
+        (p.preview.destinationNames?.length
+          ? p.preview.destinationNames
+          : p.fields.destinations
+        )?.join('、'),
         plan.serviceDates?.length
           ? plan.duration + ' 个服务日'
           : plan.duration + ' 天',
@@ -806,7 +1019,7 @@ export class Forms {
         'SELECT question FROM website_ai_turns WHERE session_id=$1 AND seq=1',
         [task.session_id],
       );
-      if (first && p.preview.destinationNames?.length) {
+      if (first && (p.start.guided || p.preview.destinationNames?.length)) {
         await m.query(
           'UPDATE website_ai_sessions SET title=$1,version=version+1,updated_at=now() WHERE id=$2 AND title=$3',
           [title, task.session_id, initialTitle(first.question)],

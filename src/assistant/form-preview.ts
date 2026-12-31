@@ -367,9 +367,11 @@ export async function preview(
     ),
   ];
   const title =
-    destinationNames.length && inquiry.plannedDays
+    (destinationNames.length || f.destinations?.length) && inquiry.plannedDays
       ? (
-          destinationNames.slice(0, 3).join('、') +
+          (destinationNames.length ? destinationNames : f.destinations!).join(
+            '、',
+          ) +
           ' ' +
           inquiry.plannedDays +
           ' 日游'

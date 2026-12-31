@@ -351,8 +351,20 @@ export class AssistantController {
   @Post('sessions')
   @Permissions('website:knowledge:use')
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '新建助手会话' })
-  @ApiBody({ schema: { type: 'object' } })
+  @ApiOperation({ summary: '新建普通会话或询盘会话' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        intake: {
+          type: 'boolean',
+          description: '开启独立询盘会话，不能续聊其他会话',
+        },
+        title: { type: 'string' },
+        continued: { type: 'string', format: 'uuid' },
+      },
+    },
+  })
   newSession(@CurrentUser() u: User, @Body() b: unknown) {
     return this.chat.create(u, b);
   }
@@ -447,15 +459,19 @@ export class AssistantController {
     'website:inquiry:list',
   )
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '从所选消息核对询盘和每天的城市' })
+  @ApiOperation({ summary: '从客户资料或所选消息核对询盘和每日城市' })
   @ApiBody({
     schema: {
       type: 'object',
-      required: ['requestId', 'sessionId', 'messages'],
+      required: ['requestId', 'sessionId'],
+      description:
+        '新建询盘会话单选 question 或 source；普通会话从 messages 提取。',
       additionalProperties: false,
       properties: {
         requestId: { type: 'string', format: 'uuid' },
         sessionId: { type: 'string', format: 'uuid' },
+        question: { type: 'string', maxLength: 20000 },
+        asOriginal: { type: 'boolean', description: '将输入全文作为客户原话' },
         messages: {
           type: 'array',
           minItems: 1,

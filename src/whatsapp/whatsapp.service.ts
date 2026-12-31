@@ -958,12 +958,25 @@ export class WhatsappService {
       return row;
     });
   }
-  async prefill(id: string, user: AuthenticatedUser) {
+  async intakeText(id: string, user: AuthenticatedUser, m: EntityManager) {
+    chatPermission(user, 'whatsapp:conversation:list');
+    const data = await this.prefill(id, user, m);
+    if (data.ownerId !== user.id)
+      chatFail('AUTH_FORBIDDEN', '只能从本人负责的会话新建询盘', 403);
+    const messages = await m.query<{ body: string }[]>(
+      `SELECT body FROM (${searchableMessages('$1')} AND m.direction='inbound') parts
+       WHERE nullif(trim(body),'') IS NOT NULL ORDER BY sort_id DESC LIMIT 101`,
+      [id],
+    );
+    return { notes: data.input, messages };
+  }
+
+  async prefill(id: string, user: AuthenticatedUser, m = this.db.manager) {
     chatPermission(user, 'whatsapp:inquiry:create');
-    const c = await this.conversation(id, user);
+    const c = await this.conversation(id, user, m);
     mutableChat(c);
-    const notes = await this.recordedCustomerNotes(c);
-    const [message] = await this.db.query<
+    const notes = await this.recordedCustomerNotes(c, m);
+    const [message] = await m.query<
       {
         text: string;
         occurredAt: Date;

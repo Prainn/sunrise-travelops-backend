@@ -1,18 +1,23 @@
-import { entryReply, entryFields, normalizeServiceDates } from './form-entry';
+import { intakeReply, normalizeServiceDates } from './form-entry';
 import { fields } from './form-preview';
 
 describe('和计调一起录入资料', () => {
-  it('保留模型提问的原文、顺序和重复项，不生成缺项清单', () => {
-    const text = '客人的称呼是？\n\n三天都有专车吗？\n客人的称呼是？';
-    const result = entryFields.parse({ text, country: '加拿大' });
-    expect(result).toEqual({ text });
-    expect(entryReply(result)).toBe(text);
-  });
-  it('空正文只提示可以预览，实际提问原样返回', () => {
-    expect(entryReply(entryFields.parse({ text: '' }))).toBe(
-      '可以预览表单了。',
+  it('跟随表单校验，不补问可选信息', () => {
+    expect(intakeReply({}, { issues: [], locations: [] })).toContain(
+      '确认创建',
     );
-    expect(entryReply({ text: 'Which city?' })).toBe('Which city?');
+    expect(
+      intakeReply(
+        { country: '待定' },
+        {
+          issues: ['缺天数', '请核对国家'],
+          locations: [
+            { field: 'plannedDays', message: '缺天数' },
+            { field: 'country', message: '请核对国家' },
+          ],
+        },
+      ),
+    ).toBe('请补充服务天数或服务日期。\n请核对国家');
   });
   it('连续日历转成首日和天数，不吞重复日、空档或冲突', () => {
     const dates = ['2027-01-01', '2026-12-31', '2027-01-02'];

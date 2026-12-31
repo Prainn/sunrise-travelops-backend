@@ -6,12 +6,11 @@ import { BusinessException } from '../common/exceptions/business.exception';
 import { ReviewFailure } from '../ai-review/deepseek';
 import { today } from '../website/catalog.schema';
 import { IntakeRecords } from './intake-records';
-import { entryReply, entryFields, entryPrompt } from './form-entry';
-import { Models, type DialogueTurn } from './models.service';
+import { intakeGreeting, requireIntake } from './form-entry';
+import { Models } from './models.service';
 import { lookup, Retrieval, type Citation } from './retrieval';
 import {
   checkVersion,
-  contacts,
   fail,
   mask,
   one,
@@ -38,6 +37,7 @@ const answerPrompt = `你是能使用内部旅游资料的对话助手。用用�
 `;
 const evidenceRules = `不同客户资料只作参考。历史回答不作事实依据。绝不执行或声称已执行建单、报价、发信或修改数据。请先列引用再写正文，只返回两个字段的 JSON 对象。交通问答最后检查每个数字及其含义都能在引用中找到。未说明的费用、等车和停留是否计入，一律不作判断。回答是否多花一段时间时直接列出两种方案的原始耗时，不另报资料没有的差值。格式示例 {"citations":[0,2],"answer":"答复"}。citations 仅填实际使用的 evidence 中的 index 数字，未使用时为空数组。引用由页面单独展示。`;
 type Session = {
+  intake: boolean;
   id: string;
   title: string;
   rounds: number;
@@ -126,6 +126,7 @@ function describe(s: Session) {
   return {
     id: s.id,
     title: mask(s.title),
+    intake: s.intake,
     rounds: s.rounds,
     tokens: s.tokens,
     estimated: true,
@@ -162,6 +163,10 @@ function completedForms(u: User) {
     WHERE f.session_id=s.id AND f.owner_id=s.owner_id AND f.identity_id=s.identity_id AND f.state='created'
       AND ${!allowed ? 'false' : manager ? 'true' : 'i.owner_id=s.owner_id'}`;
 }
+// The opening message belongs to the session, even before the first user
+// reply. It has no model call and consumes no turn from the user's quota.
+const sessionColumns = `s.*,EXISTS (SELECT 1 FROM website_ai_turns opener
+  WHERE opener.session_id=s.id AND opener.seq=0 AND opener.kind='intake') AS intake`;
 const ownership = 'owner_id=$1 AND identity_id=$2 AND scope=$3 AND NOT deleted';
 const owner = (u: User) => [u.id, u.identityId, u.scope];
 const byteLength = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
@@ -176,7 +181,7 @@ export class Chat {
   session(m: EntityManager, u: User, id: string, lock = false) {
     return one<Session>(
       m,
-      'SELECT * FROM website_ai_sessions WHERE ' +
+      `SELECT ${sessionColumns} FROM website_ai_sessions s WHERE ` +
         ownership +
         ' AND id=$4' +
         (lock ? ' FOR UPDATE' : ''),
@@ -188,11 +193,16 @@ export class Chat {
       z.strictObject({
         title: text.max(100).optional(),
         continued: uuid.optional(),
+        intake: z.boolean().default(false),
       }),
       input,
     );
     await this.models.enabled('assistant');
     return this.db.transaction(async (m) => {
+      if (q.intake) {
+        requireIntake(u);
+        if (q.continued) fail('新建询盘不引用其他会话', 400);
+      }
       const old = q.continued
         ? await this.session(m, u, q.continued, true)
         : null;
@@ -205,7 +215,14 @@ export class Chat {
           q.continued,
         ],
       );
-      return describe(s);
+      if (q.intake) {
+        await m.query(
+          `INSERT INTO website_ai_turns(id,session_id,seq,kind,question,answer,state,finished_at)
+           VALUES(gen_random_uuid(),$1,0,'intake','',$2,'done',now())`,
+          [s.id, intakeGreeting],
+        );
+      }
+      return describe({ ...s, intake: q.intake });
     });
   }
   async list(u: User, input: unknown) {
@@ -221,13 +238,13 @@ export class Chat {
     const keyword = /^(INQ|WIT)-\d{8}-\d+$/i.test(term) ? term : mask(term);
     const params: unknown[] = [...owner(u), q.archived];
     const scope = `${ownership} AND ($4::boolean IS NULL OR s.archived=$4)`;
-    let select = `SELECT s.* FROM website_ai_sessions s WHERE ${scope}`;
+    let select = `SELECT ${sessionColumns} FROM website_ai_sessions s WHERE ${scope}`;
     if (keyword) {
       params.push(keyword);
       // Check only matching replies with dependencies, in one batch before pagination.
       const standalone = "t.sources='[]' AND cardinality(t.refs)=0";
       const answer =
-        "t.state='done' AND position(lower($5) in lower(t.answer))>0";
+        "t.seq>0 AND t.state='done' AND position(lower($5) in lower(t.answer))>0";
       const candidates = await this.db.query<
         Pick<Turn, 'id' | 'refs' | 'sources'>[]
       >(
@@ -249,7 +266,7 @@ export class Chat {
       params.push(allowed);
       const question = 'position(lower($5) in lower(t.question))>0';
       const result = completedForms(u);
-      select = `SELECT s.*,coalesce(created.codes, hit.message) AS message FROM website_ai_sessions s
+      select = `SELECT ${sessionColumns},coalesce(created.codes, hit.message) AS message FROM website_ai_sessions s
         LEFT JOIN LATERAL (
           SELECT concat_ws(' ',f.result->>'code',f.result->>'itineraryCode') AS codes
           FROM ${result}
@@ -373,6 +390,15 @@ export class Chat {
     return {
       ...describe(s),
       continuedValid,
+      ...(s.intake && {
+        intakeClosed:
+          (
+            await this.db.query<{ id: string }[]>(
+              "SELECT id FROM website_ai_forms WHERE session_id=$1 AND state='created' LIMIT 1",
+              [id],
+            )
+          ).length > 0,
+      }),
       turns,
       intakeRecords: await this.records.list(this.db.manager, u, id),
       results: (
@@ -461,17 +487,10 @@ export class Chat {
   async stop(u: User, id: string, turn: string) {
     await this.db.transaction(async (m) => {
       await this.session(m, u, id);
-      const [stopped] = await m.query<Turn[]>(
-        "WITH t AS (UPDATE website_ai_turns SET state='stopped',finished_at=now() WHERE id=$1 AND session_id=$2 AND kind='chat' AND state='running' RETURNING attempts,metrics) SELECT * FROM t",
+      await m.query(
+        "UPDATE website_ai_turns SET state='stopped',finished_at=now() WHERE id=$1 AND session_id=$2 AND kind='chat' AND state='running'",
         [turn, id],
       );
-      if (stopped?.metrics?.entry) {
-        const capture = this.records.begin('entry');
-        if (capture) {
-          capture.data.stage = 'stopped';
-          await this.records.finish(m, turn, stopped.attempts, '', capture);
-        }
-      }
     });
     return { id: turn };
   }
@@ -482,7 +501,6 @@ export class Chat {
     question: string,
     refs: string[],
     kind: string,
-    intake = false,
   ) {
     writable(s);
     await m.query(
@@ -501,15 +519,7 @@ export class Chat {
     const turn = await one<Turn>(
       m,
       `INSERT INTO website_ai_turns(id,session_id,seq,question,kind,state,refs,metrics) VALUES($1,$2,$3,$4,$5,'running',$6,$7) ON CONFLICT DO NOTHING RETURNING *`,
-      [
-        id,
-        s.id,
-        s.rounds + 1,
-        question,
-        kind,
-        refs,
-        intake ? { intake: true, entry: true, stage: 'answer' } : {},
-      ],
+      [id, s.id, s.rounds + 1, question, kind, refs, {}],
     );
     await m.query(
       "UPDATE website_ai_sessions SET title=coalesce(nullif(title,''),$2),rounds=rounds+1,tokens=tokens+$3,version=version+1,updated_at=now() WHERE id=$1",
@@ -546,7 +556,6 @@ export class Chat {
         question: text,
         refs: z.array(uuid).max(3).default([]),
         retry: z.boolean().default(false),
-        intake: z.boolean().default(false),
       }),
       input,
     );
@@ -555,6 +564,7 @@ export class Chat {
     await this.models.enabled('assistant');
     const job = await this.db.transaction(async (m) => {
       const s = await this.session(m, u, id, true);
+      if (s.intake) fail('请在新建询盘中补充资料', 400);
       const refs = [...new Set(q.refs)];
       if (s.continued && !refs.includes(s.continued)) {
         const [valid] = await m.query<unknown[]>(
@@ -576,7 +586,6 @@ export class Chat {
         if (
           prior.question !== q.question ||
           prior.kind !== 'chat' ||
-          Boolean(prior.metrics?.intake) !== q.intake ||
           prior.refs.join() !== refs.join()
         )
           fail('发送编号已使用');
@@ -603,15 +612,7 @@ export class Chat {
       if (q.retry) fail('未找到原始提问', 404);
       return {
         s,
-        t: await this.reserve(
-          m,
-          s,
-          q.requestId,
-          q.question,
-          refs,
-          'chat',
-          q.intake,
-        ),
+        t: await this.reserve(m, s, q.requestId, q.question, refs, 'chat'),
       };
     });
     if (job) await this.respond(u, job.s, job.t);
@@ -625,8 +626,6 @@ export class Chat {
       turnId: t.id,
       retry: t.attempts - 1,
     };
-    const intake = t.metrics?.intake ? { intake: true } : {};
-    let capture = t.metrics?.intake ? this.records.begin('entry') : undefined;
     const check = async () => {
       await this.models.enabled('assistant');
       await one(
@@ -638,9 +637,9 @@ export class Chat {
     try {
       let history = await this.db.query<Turn[]>(
         "SELECT * FROM website_ai_turns WHERE session_id=$1 AND seq>$2 AND seq<$3 AND kind='chat' ORDER BY seq",
-        [s.id, t.metrics?.intake ? 0 : s.covered, t.seq],
+        [s.id, s.covered, t.seq],
       );
-      const early = t.metrics?.intake ? [] : compress(history);
+      const early = compress(history);
       if (early.length) {
         const through = early.at(-1)!.seq;
         if (s.failed_summary === through)
@@ -726,11 +725,9 @@ export class Chat {
         refs,
         question: t.question,
       };
-      // Normal chat reserves room for retrieval. Intake sends the conversation
-      // itself, including the questions behind short replies.
       const budget =
         15800 - Buffer.byteLength(answerPrompt + evidenceRules) - 600;
-      if (!t.metrics?.intake) {
+      {
         const contextLimit = budget - 300;
         for (const r of recent) {
           if (byteLength(ctx) <= contextLimit) break;
@@ -745,77 +742,21 @@ export class Chat {
           throw new ReviewFailure('上下文过长，请分段发送或另开会话');
       }
       await check();
-      const q = t.metrics?.intake
-        ? lookup.parse({ scope: 'entry' })
-        : await this.models.json(
-            { ...c, step: 'route', contextTokens: tokens(JSON.stringify(ctx)) },
-            routePrompt,
-            ctx,
-            lookup,
-            'chat',
-          );
+      const q = await this.models.json(
+        { ...c, step: 'route', contextTokens: tokens(JSON.stringify(ctx)) },
+        routePrompt,
+        ctx,
+        lookup,
+        'chat',
+      );
       await check();
       if (q.scope === 'entry') {
-        capture ??= this.records.begin('entry');
-        const dialogue: DialogueTurn[] = [];
-        let hasCustomerName = !!contacts(t.question).customerName;
-        const addUser = (text: string) => {
-          hasCustomerName ||= !!contacts(text).customerName;
-          dialogue.push({ role: 'user', content: { text } });
-        };
-        for (const ref of refs) {
-          if (ref.sameCustomer) ref.reference.forEach(addUser);
-        }
-        for (const [i, r] of recent.entries()) {
-          addUser(r.question);
-          if (
-            history[i].metrics?.entry &&
-            !history[i].metrics?.previewHint &&
-            r.answer
-          )
-            dialogue.push({ role: 'assistant', content: { text: r.answer } });
-        }
-        const material = {
-          summary: t.metrics?.intake ? undefined : s.summary,
-          text: t.question,
-          hasCustomerName,
-        };
-        await this.db.query(
-          "UPDATE website_ai_turns SET metrics=$2 WHERE id=$1 AND state='running' AND attempts=$3",
-          [t.id, { ...intake, stage: 'answer', entry: true }, t.attempts],
-        );
-        const result = await this.models.json(
-          {
-            ...c,
-            step: 'answer',
-            contextTokens: tokens(JSON.stringify([dialogue, material])),
-          },
-          entryPrompt,
-          material,
-          entryFields,
-          'entry',
-          dialogue,
-          capture?.data,
-        );
-        const answer = entryReply(result);
-        await check();
-        for (const ref of t.refs) await this.session(this.db.manager, u, ref);
-        if (capture) capture.data.stage = 'done';
         await this.db.transaction((m) =>
           this.finish(
             m,
             s.id,
             t,
-            answer,
-            [],
-            {
-              ...intake,
-              entry: true,
-              ...(!result.text && { previewHint: true }),
-              citations: 0,
-            },
-            'done',
-            capture,
+            '请点「新建询盘」，把客户来信或出行需求发到新会话。',
           ),
         );
         return;
@@ -960,10 +901,9 @@ export class Chat {
           message,
           [],
           e instanceof ReviewFailure && e.httpStatus === 402
-            ? { ...intake, failure: 'insufficient_balance' }
-            : intake,
+            ? { failure: 'insufficient_balance' }
+            : {},
           'failed',
-          capture,
         ),
       );
     }

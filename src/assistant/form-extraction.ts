@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { expandDays } from './form-day-ranges';
-import { entryFields } from './form-entry';
 import {
   editedFields,
   fields,
@@ -11,17 +10,23 @@ import {
 import { maskedSource } from './shared';
 import type { DialogueTurn } from './models.service';
 
-export const prompt = `任务：根据所选对话填写询盘和每天的城市，把客户要求整理到需求摘要。以最新说明为准，有疑问直接问计调。
-输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼，inquiry 是所选询盘的服务日。最近的 assistant 含当前表单，note 是计调补充。更正时返回变更字段，按日序更新。
-输出：中文 JSON，字段如下，未知可省略。
-{
-  contactChannel:Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:获客来源,
-  letters:[{id:客户原话所在的 user 消息序号, first:原话开头短句, last:原话结尾短句含落款}],
+const businessFields = `  contactChannel:Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:获客来源,
   country:客源国家或地区, pax:同行人数, startDate:首日 YYYY-MM-DD, plannedDays:行程天数, serviceDates:不连续服务日期数组,
   requirements:需求摘要, destinations:目的地城市名数组,
   days:[{number:第几个服务日, through:同一城市持续到第几个服务日, city:同城时的城市,
     departCity:出发城市, via:途经城市数组, endCity:到达城市, overnight:住宿城市}],
+`;
+export const prompt = `任务：根据所选对话填写询盘和每天的城市，把客户要求整理到需求摘要。以最新说明为准，有疑问直接问计调。
+输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼，inquiry 是所选询盘的服务日。最近的 assistant 含当前表单，note 是计调补充。更正时返回变更字段，按日序更新。
+输出：中文 JSON，字段如下，未知可省略。
+{
+${businessFields}  letters:[{id:客户原话所在的 user 消息序号, first:原话开头短句, last:原话结尾短句含落款}],
   text:给计调的提问原文
+}`;
+export const intakePrompt = `从客户资料和计调补充中提取已确定的询盘事实及每日城市。仅提取信息，不编排行程，不提问。messages 是原始资料，note 是补充，today 是今天，saved 为工作台已填资料。最近的 assistant 含当前表单和上次的问题。更正时以最新说明为准，只返回变化的字段，按服务日序更新。需求摘要用中文保留客户偏好、服务要求及未能填入结构字段的细节。称呼、联系方式、客户原文由系统保留。
+输出 JSON，未知字段省略，清空途经城市用空数组。
+{
+${businessFields}  endDate:明确的连续服务末日 YYYY-MM-DD, multipleTrips:存在多次询价且尚未明确本次需求时为true，已明确为false
 }`;
 
 export type SelectedMessage = {
@@ -92,7 +97,9 @@ const response = z.object({
     .max(100)
     .optional(),
   days: z.array(modelDay).max(365).optional(),
-  text: entryFields.shape.text.optional(),
+  text: z.string().optional(),
+  endDate: z.iso.date().optional(),
+  multipleTrips: z.boolean().optional(),
 });
 
 // Blank model fields are omissions. Empty lists can clear a selection.
@@ -120,6 +127,8 @@ const fieldNames: Record<string, string> = {
   id: '消息序号',
   first: '开头',
   last: '结尾',
+  endDate: '服务末日',
+  multipleTrips: '多次询价',
   text: '助手提问',
   days: '行程',
   number: '日序',
@@ -343,7 +352,15 @@ export function readForm(
   draft?: Fields,
   inquiryDates?: Fields['serviceDates'],
 ) {
-  const { days, letters, text, formatIssues, ...facts } = result;
+  const {
+    days,
+    letters,
+    text,
+    formatIssues,
+    endDate,
+    multipleTrips,
+    ...facts
+  } = result;
   const expanded = expandDays(
     days?.map(({ departCity, endCity, ...day }) => ({
       ...day,
@@ -407,6 +424,8 @@ export function readForm(
     letter && draft?.originalMessage && letter !== draft.originalMessage;
   return {
     values,
+    endDate,
+    multipleTrips,
     originals,
     letter,
     letterOptions:

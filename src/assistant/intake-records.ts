@@ -10,6 +10,7 @@ import type { Fields } from './form-preview';
 import { fail, one, type User } from './shared';
 
 type Selection = {
+  guidedOriginal?: string;
   messages: { turnId: string; role: 'user' | 'assistant' }[];
   source?:
     | { channel: 'mail'; id: string; messageId: string }

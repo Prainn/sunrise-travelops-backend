@@ -74,6 +74,8 @@ type RecordDetail = IntakeData & {
   saved: { inquiry: WebsiteInquiry; plan: WebsiteItinerary } | null;
 };
 type Session = {
+  intake?: boolean;
+  intakeClosed?: boolean;
   intakeRecords: {
     turnId: string;
     kind: string;
@@ -1873,11 +1875,9 @@ async function main() {
     const formStub: {
       inputs: string[];
       output?: object;
-      entry?: object;
       raw?: string;
       noBalance?: boolean;
     } = { inputs: [] };
-    const entryInputs: string[] = [];
     let duringModel: (() => Promise<void>) | undefined;
     function whileWaiting(check: () => Promise<void>) {
       duringModel = async () => {
@@ -1894,7 +1894,6 @@ async function main() {
       const step = callContext.getStore()?.step;
       assert(typeof init?.body === 'string');
       if (step === 'form') formStub.inputs.push(init.body);
-      if (step === 'answer' && formStub.entry) entryInputs.push(init.body);
       if (formStub.noBalance) return new Response('mock', { status: 402 });
       assert(!init.body.includes('13800138000'));
       if (step === 'answer') assert(!init.body.includes(resultId));
@@ -1903,60 +1902,58 @@ async function main() {
       calls++;
       await duringModel?.();
       const answer =
-        step === 'answer' && formStub.entry
-          ? formStub.entry
-          : step === 'route'
-            ? general
-              ? { scope: general }
-              : { scope: 'knowledge', terms: ['避峰'] }
-            : step === 'form'
-              ? (formStub.output ?? {
-                  country: '马来西亚',
-                  plannedDays: 1,
-                  requirements: '测试城一日游',
-                  days: [{ number: 1, city: '测试城' }],
-                })
-              : step === 'extract'
-                ? {
-                    rows: [
-                      {
-                        i: 0,
-                        items: [
-                          {
-                            kind: 'whole',
-                            title: '避峰',
-                            category: '行程',
-                          },
-                        ],
-                      },
-                      { i: 1, items: [] },
-                      {
-                        i: 2,
-                        items: [
-                          {
-                            kind: 'conflict',
-                            title: '同日单程票价',
-                            claims: ['单程15元', '单程30元'],
-                            values: ['15', '30'],
-                          },
-                        ],
-                      },
-                      {
-                        i: 3,
-                        items: [
-                          {
-                            kind: 'conflict',
-                            title: '票价',
-                            claims: ['单程15元', '单程30元'],
-                            values: ['15', '30'],
-                          },
-                        ],
-                      },
-                    ],
-                  }
-                : general
-                  ? { answer: '普通交流' }
-                  : { answer: '测试完成', citations: [0] };
+        step === 'route'
+          ? general
+            ? { scope: general }
+            : { scope: 'knowledge', terms: ['避峰'] }
+          : step === 'form'
+            ? (formStub.output ?? {
+                country: '马来西亚',
+                plannedDays: 1,
+                requirements: '测试城一日游',
+                days: [{ number: 1, city: '测试城' }],
+              })
+            : step === 'extract'
+              ? {
+                  rows: [
+                    {
+                      i: 0,
+                      items: [
+                        {
+                          kind: 'whole',
+                          title: '避峰',
+                          category: '行程',
+                        },
+                      ],
+                    },
+                    { i: 1, items: [] },
+                    {
+                      i: 2,
+                      items: [
+                        {
+                          kind: 'conflict',
+                          title: '同日单程票价',
+                          claims: ['单程15元', '单程30元'],
+                          values: ['15', '30'],
+                        },
+                      ],
+                    },
+                    {
+                      i: 3,
+                      items: [
+                        {
+                          kind: 'conflict',
+                          title: '票价',
+                          claims: ['单程15元', '单程30元'],
+                          values: ['15', '30'],
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : general
+                ? { answer: '普通交流' }
+                : { answer: '测试完成', citations: [0] };
       return Promise.resolve(
         Response.json({
           usage: {
@@ -2615,6 +2612,133 @@ async function main() {
        SELECT account_id,id,$1 FROM contact RETURNING id`,
       [b.id],
     );
+    // An intake can only read one currently assigned conversation. Use real local records.
+    await h.db.query(
+      "UPDATE mail_threads SET customer_name='Leslie',pax=3,internal_remark='hidden-planner-note' WHERE id=$1",
+      [mail.id],
+    );
+    await h.db.query(
+      "UPDATE mail_messages SET body='raw quote',authored_body='First mail to Kunming' WHERE id=$1",
+      [mail.messageId],
+    );
+    await h.db.query(
+      `INSERT INTO whatsapp_messages(account_id,conversation_id,direction,source,kind,text,status,occurred_at)
+         SELECT account_id,id,'inbound','customer','text','First chat to Kunming','received',now()-interval '2 minutes' FROM whatsapp_conversations WHERE id=$1`,
+      [whatsapp.id],
+    );
+    await h.db.query(
+      `INSERT INTO whatsapp_messages(account_id,conversation_id,direction,source,kind,text,status,occurred_at)
+         SELECT account_id,id,'inbound','customer','text','Three days','received',now() FROM whatsapp_conversations WHERE id=$1`,
+      [whatsapp.id],
+    );
+    const sourceSession = await h.call<Session>(
+      b,
+      'POST',
+      base + '/sessions',
+      { intake: true },
+      201,
+    );
+    const managerInboxSession = await h.call<Session>(
+      manager,
+      'POST',
+      base + '/sessions',
+      { intake: true },
+      201,
+    );
+    for (const source of [
+      { ...mail, channel: 'mail', version: 1 },
+      { ...whatsapp, channel: 'whatsapp', version: 1 },
+    ]) {
+      const wrong = {
+        sessionId: managerInboxSession.id,
+        source,
+        requestId: randomUUID(),
+      };
+      await h.call(manager, 'POST', formsPath, wrong, 403, 'AUTH_FORBIDDEN');
+      const startInput = {
+        sessionId: sourceSession.id,
+        source,
+        requestId: randomUUID(),
+      };
+      await h.call(
+        b,
+        'POST',
+        formsPath,
+        { ...startInput, source: { ...source, version: 100 } },
+        409,
+        'CONFLICT',
+      );
+      formStub.output = {
+        country: '马来西亚',
+        plannedDays: 3,
+        pax: 2,
+        requirements: '昆明包车',
+      };
+      const pending = await h.call<Task>(b, 'POST', formsPath, startInput, 201);
+      const sent = formStub.inputs.at(-1)!;
+      assert(
+        !sent.includes('hidden-planner-note') &&
+          !sent.includes('client@example.test'),
+      );
+      if (source.channel === 'mail') {
+        assert(
+          sent.includes('First mail to Kunming') && !sent.includes('raw quote'),
+        );
+        assert.equal(pending.payload.fields.contactInfo, 'client@example.test');
+        assert.equal(pending.payload.fields.contactChannel, 'Email');
+        assert.equal(pending.payload.fields.pax, 3);
+      } else {
+        assert(
+          sent.includes('First chat to Kunming') &&
+            sent.includes('Three days') &&
+            !sent.includes('First mail to Kunming'),
+        );
+        assert.equal(pending.payload.fields.contactChannel, 'WhatsApp');
+        assert.equal(pending.payload.fields.pax, 2);
+      }
+      if (source.channel === 'mail') {
+        await h.db.query(
+          'UPDATE mail_threads SET version=version+1 WHERE id=$1',
+          [mail.id],
+        );
+        const obsolete = await h.call<Task>(
+          b,
+          'GET',
+          formsPath + '/' + pending.id,
+        );
+        assert.equal(obsolete.state, 'invalidated');
+        assert.equal(obsolete.payload, null);
+        await h.call(
+          b,
+          'GET',
+          recordPath(sourceSession.id, pending.id),
+          undefined,
+          404,
+          'NOT_FOUND',
+        );
+        await h.call(
+          b,
+          'POST',
+          formsPath + '/' + pending.id + '/confirm',
+          { version: pending.version, confirm: true },
+          409,
+          'CONFLICT',
+        );
+        await h.db.query('UPDATE mail_threads SET version=1 WHERE id=$1', [
+          mail.id,
+        ]);
+      } else {
+        assert.equal(
+          pending.payload.fields.originalMessage,
+          'First chat to Kunming\n\nThree days',
+        );
+      }
+      await h.call(b, 'PUT', formsPath + '/' + pending.id, {
+        action: 'cancel',
+        version: pending.version,
+      });
+    }
+    formStub.output = undefined;
     for (const actor of [a, manager, admin]) {
       const sessionId = (
         await h.call(actor, 'POST', base + '/sessions', {}, 201)
@@ -2827,45 +2951,71 @@ async function main() {
       }
     }
     {
-      const session = await h.call<Session>(
-        a,
-        'POST',
-        base + '/sessions',
-        {},
-        201,
-      );
-      const path = base + '/sessions/' + session.id + '/turns';
+      const guided = async (actor: Actor = a) =>
+        h.call<Session>(
+          actor,
+          'POST',
+          base + '/sessions',
+          { intake: true },
+          201,
+        );
+      const detail = (id: string) =>
+        h.call<Session>(a, 'GET', base + '/sessions/' + id);
+      const session = await guided();
+      assert.equal(session.intake, true);
+      const greeting = await detail(session.id);
+      assert.equal(greeting.intake, true);
+      assert.equal(greeting.rounds, 0);
+      assert.equal(greeting.turns.length, 1);
+      assert.match(greeting.turns[0].answer, /称呼/);
       const message = {
         requestId: randomUUID(),
         question:
-          "邮件：Hi, I'm Alice Walker. We need a car on June 4 and 5, 2027 in Kunming.",
-        intake: true,
+          "Hi, I'm Alice Walker. We need a car on June 4 and 5, 2027 in Kunming.",
       };
+      const input = { ...message, sessionId: session.id, asOriginal: true };
+      const path = base + '/sessions/' + session.id + '/turns';
+      await h.call(a, 'POST', path, message, 400, 'VALIDATION_ERROR');
+      await h.call(
+        a,
+        'POST',
+        formsPath,
+        { ...input, source: { channel: 'mail', ...mail, version: 1 } },
+        400,
+        'VALIDATION_ERROR',
+      );
       general = undefined;
-      const questions = ['这两天都要车吗？', '客人从哪里来？'];
-      formStub.entry = {
-        text: questions.join('\n'),
-        days: [{ number: 1, city: '测试城' }],
+      formStub.output = {
+        plannedDays: 2,
+        requirements: '昆明包车',
+        serviceDates: ['2027-06-04', '2027-06-05'],
+        days: [{ number: 1, through: 2, city: '测试城' }],
+        text: '还需要安排酒店吗？',
       };
       const count = Number(calls);
-      const response = await h.call<Session>(a, 'POST', path, message, 201);
-      const check = response.turns[0];
+      const draft = await h.call<Task>(a, 'POST', formsPath, input, 201);
+      const response = await detail(session.id);
+      const check = response.turns[1];
       assert.equal(check.state, 'done', check.answer);
       assert.equal(check.metrics.intake, true);
-      assert.equal(check.metrics.entry, true);
+      assert.equal(check.metrics.formId, draft.id);
+      assert.equal(check.metrics.resources, undefined);
+      assert.deepEqual(check.sources, []);
+      assert.match(check.answer, /请补充客源国家或地区/);
+      assert.doesNotMatch(check.answer, /酒店|称呼|测试城/);
       assert.equal(response.intakeRecords.length, 1);
       assert(!JSON.stringify(response.intakeRecords).includes('Alice'));
       const detailUrl = recordPath(session.id, message.requestId);
       const record = await h.call<RecordDetail>(a, 'GET', detailUrl);
       assert.equal(record.question, message.question);
-      assert.equal(record.rawReply, JSON.stringify(formStub.entry));
+      assert.equal(record.rawReply, JSON.stringify(formStub.output));
       assert.equal(record.answer, check.answer);
       assert(!JSON.stringify(record).includes('sk-synthetic'));
       assert(!JSON.stringify(record.request).includes('Alice'));
       assert.deepEqual(
         record.request,
         (
-          JSON.parse(entryInputs.at(-1)!) as { messages: unknown[] }
+          JSON.parse(formStub.inputs.at(-1)!) as { messages: unknown[] }
         ).messages.slice(1),
       );
       await h.call(b, 'GET', detailUrl, undefined, 404, 'NOT_FOUND');
@@ -2886,106 +3036,65 @@ async function main() {
         404,
         'NOT_FOUND',
       );
-      assert(!('missing' in check.metrics));
-      assert.equal(check.answer, questions.join('\n'));
-      assert(!entryInputs.at(-1)?.includes('Alice Walker'));
-      assert.equal(check.metrics.resources, undefined);
-      assert.deepEqual(check.sources, []);
-      assert.doesNotMatch(check.answer, /自拟日程|加拿大|测试城/);
-      await h.call(a, 'POST', path, message, 201);
+      await h.call(a, 'POST', formsPath, input, 201);
       await h.call(
         a,
         'POST',
-        path,
-        { ...message, intake: false },
+        formsPath,
+        { ...input, requestId: randomUUID() },
         409,
         'CONFLICT',
       );
       assert.equal(calls, count + 1);
-      const choose = (role: string) => ({
-        sessionId: session.id,
-        requestId: randomUUID(),
-        messages: [{ turnId: message.requestId, role }],
-      });
-      formStub.output = {
-        plannedDays: 2,
-        requirements: '昆明包车',
-        serviceDates: ['2027-06-04', '2027-06-05'],
-        days: [
-          {
-            number: 1,
-            through: 2,
-            city: '测试城',
-          },
-        ],
-        text: '客人从哪里来？',
-      };
-      const draft = await h.call<Task>(
-        a,
-        'POST',
-        formsPath,
-        choose('user'),
-        201,
-      );
       assert.equal(draft.state, 'incomplete');
       assert.equal(draft.payload.fields.country, undefined);
+      assert.equal(draft.payload.fields.customerName, 'Alice Walker');
+      assert.equal(draft.payload.fields.originalMessage, message.question);
       assert.equal(draft.payload.fields.days?.length, 2);
-      assert.deepEqual(draft.payload.preview.questions, ['客人从哪里来？']);
-      assert(!formStub.inputs.at(-1)?.includes(questions[0]));
+      assert.deepEqual(draft.payload.preview.questions, [check.answer]);
       assert.equal(draft.payload.fields.startDate, '2027-06-04');
       assert.equal(draft.payload.fields.serviceDates, null);
       assert.deepEqual(draft.payload.original, [message.question]);
-      formStub.entry = { text: '' };
-      const update = {
-        ...message,
-        requestId: randomUUID(),
-        question: '是的，马来西亚。',
-      };
-      const done = await h.call<Session>(a, 'POST', path, update, 201);
-      assert.equal(done.turns.at(-1)!.metrics.entry, true);
-      assert.equal(done.turns.at(-1)!.answer, '可以预览表单了。');
-      const chatMessages = dialogue(entryInputs.at(-1)!);
-      assert.deepEqual(
-        chatMessages.map((m) => m.role),
-        ['user', 'assistant', 'user'],
+      await h.call(
+        a,
+        'POST',
+        formsPath + '/' + draft.id + '/confirm',
+        { version: draft.version, confirm: true },
+        409,
+        'CONFLICT',
       );
-      assert.deepEqual(chatMessages[1].data, { text: check.answer });
-      assert.equal(chatMessages[2].data.text, update.question);
-      assert(!entryInputs.at(-1)?.includes('Alice Walker'));
-      // A long intake conversation must not be summarized into a list of user
-      // messages that drops the assistant's questions or their position.
-      for (const question of [
-        'x'.repeat(9100),
-        'y'.repeat(9100),
-        '最后再补一天',
-      ]) {
-        const more = await h.call<Session>(
-          a,
-          'POST',
-          path,
-          {
-            requestId: randomUUID(),
-            question,
-            intake: true,
-          },
-          201,
-        );
-        assert.equal(more.turns.at(-1)!.state, 'done');
-      }
-      const continued = dialogue(entryInputs.at(-1)!);
-      assert.equal(continued[1].data.text, check.answer);
-      assert.equal(continued.at(-1)!.data.text, '最后再补一天');
-      assert.equal(continued.length, 6);
-      assert.equal(done.turns.at(-1)!.metrics.previewHint, true);
-      assert(!entryInputs.at(-1)!.includes('可以预览表单了。'));
+
+      // Keep the independent, historical selection/edit/transfer path covered.
+      const ordinary = await h.call<Session>(
+        a,
+        'POST',
+        base + '/sessions',
+        {},
+        201,
+      );
+      const ordinaryPath = base + '/sessions/' + ordinary.id + '/turns';
+      general = 'chat';
+      const originalId = randomUUID();
+      await h.call(
+        a,
+        'POST',
+        ordinaryPath,
+        { ...message, requestId: originalId },
+        201,
+      );
       await h.call(
         a,
         'POST',
         formsPath,
-        {
-          ...choose('user'),
-          messages: [{ turnId: update.requestId, role: 'assistant' }],
-        },
+        { ...input, sessionId: ordinary.id, requestId: randomUUID() },
+        400,
+        'VALIDATION_ERROR',
+      );
+      await h.call(
+        a,
+        'POST',
+        ordinaryPath,
+        { ...message, requestId: randomUUID(), intake: true },
         400,
         'VALIDATION_ERROR',
       );
@@ -2993,20 +3102,15 @@ async function main() {
         ...formStub.output,
         country: '马来西亚',
         via: ['没有指定日期的城市'],
-        text: '还需要安排酒店吗？',
       };
-      const selection = choose('user');
       const preview = await h.call<Task>(
         a,
         'POST',
         formsPath,
         {
-          ...selection,
-          messages: [
-            ...selection.messages,
-            { turnId: message.requestId, role: 'assistant' },
-            { turnId: update.requestId, role: 'user' },
-          ],
+          sessionId: ordinary.id,
+          requestId: randomUUID(),
+          messages: [{ turnId: originalId, role: 'user' }],
         },
         201,
       );
@@ -3015,15 +3119,10 @@ async function main() {
         'ready',
         JSON.stringify(preview.payload.preview.issues),
       );
-      assert.deepEqual(preview.payload.original, [
-        message.question,
-        check.answer,
-        update.question,
-      ]);
+      assert.deepEqual(preview.payload.original, [message.question]);
       assert.deepEqual(preview.payload.preview.questions, [
         '还需要安排酒店吗？',
       ]);
-      assert(formStub.inputs.at(-1)?.includes(questions[0]));
       assert.equal(preview.payload.fields.days!.length, 2);
       assert(
         preview.payload.fields.days!.every(
@@ -3031,7 +3130,7 @@ async function main() {
         ),
       );
       const formUrl = formsPath + '/' + preview.id;
-      const extractUrl = recordPath(session.id, preview.id);
+      const extractUrl = recordPath(ordinary.id, preview.id);
       const extracted = await h.call<RecordDetail>(a, 'GET', extractUrl);
       assert.deepEqual(
         extracted.original.map((v) => v.text),
@@ -3051,7 +3150,6 @@ async function main() {
       assert.equal(extracted.saved, null);
       const initial = dialogue(formStub.inputs.at(-1)!);
       assert.equal(initial.length, 1);
-      assert(!formStub.inputs.at(-1)!.includes('最后再补一天'));
       const hotelReply = '自己订，第二晚住测试城。联系 test@example.test';
       const rideQuestion = '用车要调整吗？';
       const correction = {
@@ -3073,7 +3171,7 @@ async function main() {
       const changed = await h.call<RecordDetail>(
         a,
         'GET',
-        recordPath(session.id, correction.requestId),
+        recordPath(ordinary.id, correction.requestId),
       );
       assert.equal(changed.question, correction.note);
       assert.equal(changed.rawReply, JSON.stringify(formStub.output));
@@ -3110,7 +3208,7 @@ async function main() {
       const byHand = await h.call<RecordDetail>(
         a,
         'GET',
-        recordPath(session.id, manualId),
+        recordPath(ordinary.id, manualId),
       );
       assert.deepEqual(byHand.manual, { title: '手填标题' });
       assert.equal(byHand.rawReply, undefined);
@@ -3250,7 +3348,10 @@ async function main() {
         dialogue(formStub.inputs.at(-1)!).map((t) => t.role),
         ['user', 'assistant', 'user', 'assistant', 'user'],
       );
-      assert(!('text' in dialogue(formStub.inputs.at(-1)!)[3].data));
+      assert.equal(
+        dialogue(formStub.inputs.at(-1)!)[3].data.text,
+        check.answer,
+      );
       assert(!formStub.inputs.at(-1)!.includes(rideQuestion));
       const saved = await h.call<Task>(
         a,
@@ -3324,51 +3425,115 @@ async function main() {
       await h.call(a, 'GET', savedUrl, undefined, 404, 'INQUIRY_NOT_FOUND');
       await h.call(b, 'GET', savedUrl, undefined, 404, 'NOT_FOUND');
 
-      const retrySession = await h.call<Session>(
+      // Correct and save using only this inquiry's conversation.
+      formStub.output = {
+        country: '马来西亚',
+        pax: 2,
+        text: '要不要调整酒店？',
+      };
+      const updated = await h.call<Task>(a, 'PUT', formsPath + '/' + draft.id, {
+        action: 'correct',
+        version: resumed.version,
+        requestId: randomUUID(),
+        note: '来自马来西亚，两位。',
+      });
+      assert.equal(
+        updated.state,
+        'ready',
+        JSON.stringify(updated.payload.preview.issues),
+      );
+      assert.equal(updated.payload.fields.originalMessage, message.question);
+      assert.deepEqual(updated.payload.preview.questions, []);
+      assert.match((await detail(session.id)).turns.at(-1)!.answer, /确认创建/);
+      formStub.output = {
+        plannedDays: 3,
+        startDate: '2027-06-04',
+        endDate: '2027-06-05',
+      };
+      const conflict = await h.call<Task>(
+        a,
+        'PUT',
+        formsPath + '/' + draft.id,
+        {
+          action: 'correct',
+          version: updated.version,
+          requestId: randomUUID(),
+          note: '服务3天，6月4号到5号。',
+        },
+      );
+      assert.equal(conflict.state, 'incomplete');
+      assert.match(conflict.payload.preview.questions.join(''), /不符/);
+      formStub.output = { plannedDays: 2, endDate: '2027-06-05', pax: 3 };
+      const finalId = randomUUID();
+      const ready = await h.call<Task>(a, 'PUT', formsPath + '/' + draft.id, {
+        action: 'correct',
+        version: conflict.version,
+        requestId: finalId,
+        note: '3人，还是2天，服务到5号。',
+      });
+      assert.equal(
+        ready.state,
+        'ready',
+        JSON.stringify(ready.payload.preview.issues),
+      );
+      const confirmation = { version: ready.version, confirm: true };
+      const confirmPath = formsPath + '/' + draft.id + '/confirm';
+      const order = await h.call<Task>(
         a,
         'POST',
-        base + '/sessions',
-        {},
+        confirmPath,
+        confirmation,
         201,
       );
-      const retryPath = base + '/sessions/' + retrySession.id + '/turns';
-      const stop = { ...message, requestId: randomUUID() };
-      whileWaiting(async () => {
-        await h.call(
-          a,
-          'POST',
-          retryPath + '/' + stop.requestId + '/stop',
-          {},
-          201,
-        );
-      });
-      await h.call(a, 'POST', retryPath, stop, 201);
-      const stopped = await h.call<RecordDetail>(
+      const same = await h.call<Task>(
+        a,
+        'POST',
+        confirmPath,
+        confirmation,
+        201,
+      );
+      assert.deepEqual(order.result, same.result);
+      assert.equal((await detail(session.id)).intakeClosed, true);
+      const recorded = await h.call<RecordDetail>(
         a,
         'GET',
-        recordPath(retrySession.id, stop.requestId),
+        recordPath(session.id, finalId),
       );
-      assert.equal(stopped.stage, 'stopped');
-      assert.equal(stopped.rawReply, undefined);
-      const retry = { ...message, requestId: randomUUID() };
-      formStub.raw = '  {"text": "未完成" ';
-      await h.call(a, 'POST', retryPath, retry, 201);
-      formStub.entry = { text: '' };
-      const invalid = formStub.raw;
-      formStub.raw = undefined;
-      const retried = await h.call<Session>(
+      assert.equal(recorded.saved?.inquiry.pax, 3);
+      assert.equal(recorded.saved?.plan.days.length, 2);
+      assert.equal(recorded.saved?.inquiry.requirements, message.question);
+      await h.call(
         a,
         'POST',
-        retryPath,
-        { ...retry, retry: true },
-        201,
+        formsPath,
+        { ...input, requestId: randomUUID() },
+        409,
+        'CONFLICT',
       );
+      const remove = await detail(ordinary.id);
+      await h.call(a, 'DELETE', base + '/sessions/' + ordinary.id, {
+        version: remove.version,
+        confirm: true,
+        references: [],
+      });
       assert.deepEqual(
-        retried.intakeRecords
-          .filter((v) => v.turnId === retry.requestId)
-          .map((v) => v.attempt),
-        [2, 1],
+        await h.db.query(
+          'SELECT turn_id FROM website_ai_intake_records WHERE form_id=$1',
+          [preview.id],
+        ),
+        [],
       );
+
+      const retrySession = await guided();
+      const retry = {
+        ...input,
+        sessionId: retrySession.id,
+        requestId: randomUUID(),
+      };
+      formStub.raw = '  {"text":"未完成" ';
+      const invalid = formStub.raw;
+      const partial = await h.call<Task>(a, 'POST', formsPath, retry, 201);
+      formStub.raw = undefined;
       const bad = await h.call<RecordDetail>(
         a,
         'GET',
@@ -3376,13 +3541,11 @@ async function main() {
       );
       assert.equal(bad.rawReply, invalid);
       assert.equal(bad.stage, 'json');
-      const success = await h.call<RecordDetail>(
-        a,
-        'GET',
-        recordPath(retrySession.id, retry.requestId, 2),
-      );
-      assert.equal(success.rawReply, JSON.stringify(formStub.entry));
-      assert.notEqual(bad.answer, success.answer);
+      await h.call(a, 'PUT', formsPath + '/' + partial.id, {
+        version: partial.version,
+        action: 'cancel',
+      });
+      const retried = await detail(retrySession.id);
       await h.call(a, 'DELETE', base + '/sessions/' + retrySession.id, {
         version: retried.version,
         confirm: true,
@@ -3395,28 +3558,6 @@ async function main() {
         ),
         [],
       );
-      await h.call(a, 'PUT', formsPath + '/' + draft.id, {
-        version: resumed.version,
-        action: 'cancel',
-      });
-      const original = await h.call<Session>(
-        a,
-        'GET',
-        base + '/sessions/' + session.id,
-      );
-      await h.call(a, 'DELETE', base + '/sessions/' + session.id, {
-        version: original.version,
-        confirm: true,
-        references: [],
-      });
-      assert.deepEqual(
-        await h.db.query(
-          'SELECT turn_id FROM website_ai_intake_records WHERE form_id=$1',
-          [preview.id],
-        ),
-        [],
-      );
-      formStub.entry = undefined;
     }
     formStub.output = { requirements: '云南游' };
     await checkFormMessages(a, b, formStub);
