@@ -3341,6 +3341,7 @@ async function main() {
       assert.deepEqual(notBilled.payload.questionsBefore, {
         0: draft.payload.preview.questions,
       });
+      formStub.output = { country: '马来西亚' };
       const resumed = await h.call<Task>(a, 'PUT', formsPath + '/' + draft.id, {
         action: 'correct',
         version: notBilled.version,
@@ -3351,13 +3352,16 @@ async function main() {
         '两位同行。',
         '马来西亚。',
       ]);
-      assert.deepEqual(
-        dialogue(formStub.inputs.at(-1)!).map((t) => t.role),
-        ['user', 'assistant', 'user', 'assistant', 'user'],
-      );
+      const resumedInput = dialogue(formStub.inputs.at(-1)!);
+      assert.equal(resumedInput.length, 1);
+      assert.equal(resumedInput[0].data.本次补充, '马来西亚。');
       assert.equal(
-        dialogue(formStub.inputs.at(-1)!)[3].data.text,
-        check.answer,
+        resumedInput[0].data.上次提问,
+        notBilled.payload.preview.questions.join('\n'),
+      );
+      assert.deepEqual(
+        resumed.payload.questionsBefore?.[1],
+        notBilled.payload.preview.questions,
       );
       assert(!formStub.inputs.at(-1)!.includes(rideQuestion));
       const saved = await h.call<Task>(
@@ -3447,6 +3451,13 @@ async function main() {
       });
       assert.deepEqual(updated.payload.fields.days, []);
       assert.doesNotMatch(formStub.inputs.at(-1)!, /Alice|Walker/);
+      const delta = dialogue(formStub.inputs.at(-1)!);
+      assert.equal(delta.length, 1);
+      assert.equal(delta[0].role, 'user');
+      assert(!('上次提问' in delta[0].data));
+      assert.match(String(delta[0].data.本次补充), /来自马来西亚/);
+      assert(delta[0].data.已填资料);
+      assert.doesNotMatch(JSON.stringify(delta), /We need a car/);
       assert.equal(
         updated.state,
         'ready',
@@ -3462,8 +3473,15 @@ async function main() {
           requestId: randomUUID(),
           note,
         });
+      formStub.output = {
+        current: { days: [{ number: 2, overnight: '测试城' }] },
+      };
+      const echoed = await reviseIntake(updated, '第二天住测试城。');
+      assert.equal(echoed.state, 'incomplete');
+      assert.match(echoed.payload.preview.questions.join(''), /没能录入/);
+      assert.deepEqual(echoed.payload.fields.days, []);
       formStub.output = { days: [{ number: 2, overnight: '测试城' }] };
-      const skipped = await reviseIntake(updated, '第二天住测试城。');
+      const skipped = await reviseIntake(echoed, '第二天住测试城。');
       assert.equal(skipped.state, 'incomplete');
       assert.match(skipped.payload.preview.questions.join(''), /D2/);
       assert.deepEqual(skipped.payload.fields.days, []);

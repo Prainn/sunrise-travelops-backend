@@ -26,7 +26,7 @@ import {
   formHistory,
   intakeChanges,
   prompt,
-  intakePrompt,
+  intakeInstruction,
   modelDraft,
   type SelectedMessage,
 } from './form-extraction';
@@ -522,32 +522,37 @@ export class Forms {
                 .map((m) => m.text)
                 .join('\n'),
           );
-    const hide = q.guided
-      ? intakeMask(draft.customerName, personal.customerName)
-      : (value: string) => value;
-    const material = selected.map((item) => ({
-      ...item,
-      text: hide(item.text),
-    }));
-    const safeNote = note && hide(note);
-    const hasCustomerName = !!(
-      job.calendar ||
-      personal.customerName ||
-      draft.customerName
-    );
-    const context = {
-      hasCustomerName,
-      ...(job.calendar && { inquiry: job.calendar }),
-      ...(q.guided && {
-        today: today(),
-        ...((q.source || note) && {
-          current: modelDraft({
-            ...draft,
-            requirements: draft.requirements && hide(draft.requirements),
+    // Keep the complete conversation for the planner. In a normal correction
+    // the current draft and last question are enough. Replaying old material
+    // leads to the model restoring superseded days and totals.
+    const hide = intakeMask(draft.customerName, personal.customerName);
+    const current = q.guided ? hide(note ?? original[0]) : '';
+    const input = q.guided
+      ? {
+          today: today(),
+          ...((q.source || note) && {
+            已填资料: modelDraft({
+              ...draft,
+              requirements: draft.requirements && hide(draft.requirements),
+            }),
           }),
-        }),
-      }),
-    };
+          ...(job.payload.multipleTrips && {
+            待选询价: [...original, ...corrections.slice(0, -1)].map(hide),
+          }),
+          ...(previousQuestions.length && {
+            上次提问: previousQuestions.join('\n'),
+          }),
+          ...(note ? { 本次补充: current } : { 本次资料: current }),
+        }
+      : {
+          ...(note ? { note } : { messages: selected }),
+          hasCustomerName: !!(
+            job.calendar ||
+            personal.customerName ||
+            draft.customerName
+          ),
+          ...(job.calendar && { inquiry: job.calendar }),
+        };
     try {
       const result = await this.models.json(
         {
@@ -557,10 +562,8 @@ export class Forms {
           sessionId: q.sessionId,
           turnId: turn.id,
         },
-        q.guided ? intakePrompt : prompt,
-        safeNote
-          ? { ...context, note: safeNote }
-          : { messages: material, ...context },
+        q.guided ? intakeInstruction(!!note) : prompt,
+        input,
         record
           ? formDecoder((issues) => {
               record.invalidFields = issues.map(({ path, code }) => ({
@@ -570,19 +573,12 @@ export class Forms {
             })
           : modelFields,
         undefined,
-        note
-          ? formHistory(
-              material,
-              corrections.map(hide),
-              q.guided ? undefined : draft,
-              questionsBefore,
-            )
+        note && !q.guided
+          ? formHistory(selected, corrections, draft, questionsBefore)
           : [],
         record,
       );
-      const intake = q.guided
-        ? intakeChanges(result, safeNote ?? material[0].text)
-        : undefined;
+      const intake = q.guided ? intakeChanges(result, current) : undefined;
       if (intake?.reset) draft.days = [];
       const part = readForm(
         intake?.reply ?? result,
@@ -639,6 +635,16 @@ export class Forms {
       else if (letter && !draft.originalMessage) f.originalMessage = letter;
       return {
         fields: merge(f, personal),
+        unprocessed: !!(
+          intake &&
+          note &&
+          !Object.keys(personal).length &&
+          (intake.reply.text || intake.reply.formatIssues?.length) &&
+          isDeepStrictEqual(f, draft) &&
+          !intake.reset &&
+          part.multipleTrips === undefined &&
+          !part.endDate
+        ),
         letterOptions: part.letterOptions,
         changes: part.changes,
         questions: part.questions,
@@ -657,6 +663,7 @@ export class Forms {
       if (record) record.problem = issue;
       return {
         fields: merge(draft, personal),
+        unprocessed: !!(q.guided && note),
         changes: [issue],
         // Earlier questions are already paired with this note in the history.
         // A failed request did not produce another assistant reply.
@@ -690,6 +697,7 @@ export class Forms {
     try {
       const {
         fields: f,
+        unprocessed,
         letterOptions,
         changes,
         questions,
@@ -750,6 +758,10 @@ export class Forms {
           { changes, questions },
         );
         if (q.guided) {
+          if (unprocessed)
+            result.issues.push(
+              '这次补充没能录入。请再说明一次，或点「查看已填信息」手动修改。',
+            );
           if (
             patch &&
             ('plannedDays' in patch ||

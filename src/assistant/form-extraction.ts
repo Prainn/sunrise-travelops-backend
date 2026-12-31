@@ -23,13 +23,21 @@ export const prompt = `任务：根据所选对话填写询盘和每天的城市
 ${businessFields}  letters:[{id:客户原话所在的 user 消息序号, first:原话开头短句, last:原话结尾短句含落款}],
   text:给计调的提问原文
 }`;
-export const intakePrompt = `把询盘资料录入 JSON。首次从 messages 提取，补充时只提取本轮 note 对已填表单 current 的变更。今天是 today。只记录事实，不设计路线，不提问。未知字段省略，姓名、联系方式和原信由系统保留。
-先提取人数 pax，英文或中文写出的同行总人数也要转成整数。country 是明确给出的客源国家或地区，不能按语言或目的地猜测。acquisitionSource 是客人从哪里找到我们，contactChannel 是实际或指定的联系渠道 Email|WhatsApp|Website|WeChat|Referral。
-startDate 为首日 YYYY-MM-DD，plannedDays 为服务天数，endDate 为连续服务末日，仅不连续时用 serviceDates 列出服务日期。有多次询价且未指定本次需求时 multipleTrips 为 true，明确后为 false。
-目的地清单填 destinations，不按顺序拆分。只有明确指定了某日或时段在哪里才填 days。每一项必须先写 basis，逐字摘录本轮将时间与城市关联的原句，再填服务日序号 number、同城 city 或出发 departCity、途经数组 via、到达 endCity、住宿 overnight。同城多日可用 through 指定末日序号。没说住宿就不填。取消途经用 via:[]。撤回全部每日城市时 resetDays 填撤回原句。
-最后填 requirements，只用中文写服务和偏好，总人数只写到 pax。更正时核对旧摘要，如有冲突或偏好变化，返回完整的最新摘要。
-来信示例 “Two adults and one child. We'd like to visit Beijing and Xi'an with a guide.” → {"pax":3,"destinations":["北京","西安"],"requirements":"亲子出游，需要导游。"}
-更正示例 “D4 苏州到上海，住上海。” → {"days":[{"basis":"D4 苏州到上海，住上海。","number":4,"departCity":"苏州","endCity":"上海","overnight":"上海"}]}`;
+export function intakeInstruction(correction: boolean) {
+  const task = correction
+    ? '本次补充用于修改询盘。已填资料只作参考。只输出补充引起的变更，未改的字段和日期一律省略。上次提问可帮助理解简短答复。'
+    : '将本次来信或计调描述录入一张新询盘。按原文填写有依据的字段，未知省略。';
+  return `${task}
+返回扁平 JSON 对象，只允许以下字段。不得重复输入结构，不提问、不设计路线。
+pax 是明确的同行总人数，文字人数转整数，没有人数就省略（如只提到家庭）。country 客源国家或地区中文名，只能填一个。多个未指明主客源时省略，保留在摘要。不得按语言或目的地推断。
+contactChannel 实际或指定联系渠道 Email|WhatsApp|Website|WeChat|Referral，acquisitionSource 如何找到我们，中文。
+plannedDays 必须填已确定的服务天数，一周是7天，非确数或范围只记摘要。原文指定了具体哪一天，才能填连续日期 startDate 首日 YYYY-MM-DD、endDate 末日。只有明确分开的服务日才填 serviceDates 数组，起止日期绝不能填进数组。只说月份或季节则不填任何日期，把时间意向留在摘要，禁止猜月初。multipleTrips 多次询价且未明确本次需求才为 true，已指定为 false。
+destinations 是城市中文名数组，只说省份或景点时写入摘要。仅列目的地时绝不能填 days。
+days 仅收本次资料明确给出日序、日期或全程停留的城市，每条必填 basis（本次原句，逐字摘录、不翻译）和 number（服务日序号）。日期不等于日序，起点不明时不推算日序。同城用 city，可用 through 标末日序号。跨城用 departCity、via 数组、endCity。明确住宿才填 overnight。撤销途经用 via:[]。撤回全部逐日安排时用 resetDays 填本次原句。
+requirements 中文摘要，只写服务需求、偏好及未明确的时间意向，不重复人数、日期或城市字段。新增偏好时保留原有要求，修改人数时同步去掉摘要中过时的总人数。
+所有城市用中文。跨城输出示例 {"days":[{"basis":"次日苏州到上海，住上海","number":2,"departCity":"苏州","endCity":"上海","overnight":"上海"}]}。
+`.trim();
+}
 
 export type SelectedMessage = {
   id: number;
@@ -37,21 +45,21 @@ export type SelectedMessage = {
   text: string;
 };
 
-// In guided intake the current form belongs to the input, not an example of
-// prior model output. Only the selection flow sends a draft as an answer.
+// Only the selection flow sends a draft in chat history. Keep the older
+// questions paired with their replies and the current draft in one place.
 export function formHistory(
   messages: SelectedMessage[],
   corrections: string[],
-  draft?: Fields,
+  draft: Fields,
   questionsBefore: Record<number, string[]> = {},
 ) {
   const history: DialogueTurn[] = [{ role: 'user', content: { messages } }];
   for (const [i, note] of corrections.entries()) {
     const latest = i === corrections.length - 1;
     const questions = questionsBefore[i];
-    if ((latest && draft) || questions?.length) {
+    if (latest || questions?.length) {
       const reply = {
-        ...(latest && draft && modelDraft(draft)),
+        ...(latest && modelDraft(draft)),
         ...(questions?.length && { text: questions.join('\n') }),
       };
       history.push({ role: 'assistant', content: present(reply) });
