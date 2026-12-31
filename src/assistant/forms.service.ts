@@ -563,6 +563,8 @@ export class Forms {
           ...((q.source || note) && {
             已填资料: modelDraft({
               ...draft,
+              // The inbox fixes the channel. It is not a request for a reply.
+              contactChannel: q.source ? undefined : draft.contactChannel,
               requirements: draft.requirements && hide(draft.requirements),
             }),
           }),
@@ -631,6 +633,7 @@ export class Forms {
             part.values.requirements,
             before,
             f,
+            current,
           );
           if (summary) f.requirements = summary;
           else if (draft.requirements) f.requirements = draft.requirements;

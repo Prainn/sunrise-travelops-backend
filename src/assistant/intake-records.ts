@@ -156,6 +156,7 @@ export class IntakeRecords {
       contactChannel: target.contactChannel,
       contactInfo: target.contactInfo,
       acquisitionSource: target.acquisitionSource,
+      receivedAt: target.receivedAt,
       destinations: target.destinations,
       plannedDays: target.plannedDays,
       startDate: target.startDate,

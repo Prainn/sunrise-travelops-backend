@@ -1932,6 +1932,11 @@ async function checkIntakeSource(actor: Actor, stub: { output?: object }) {
     assert.equal(inquiry.acquisitionSource, locked ? '广告追踪' : reported);
     assert.equal(inquiry.contactChannel, email ? 'Email' : 'WhatsApp');
     assert.equal(inquiry.receivedAt, preview.inquiry.receivedAt);
+    const [snapshot] = await h.db.query<{ receivedAt: string }[]>(
+      `SELECT saved #>> '{inquiry,receivedAt}' AS "receivedAt" FROM website_ai_intake_records WHERE form_id=$1 AND saved IS NOT NULL`,
+      [first.id],
+    );
+    assert.equal(snapshot.receivedAt, inquiry.receivedAt);
     assert.equal(inquiry.internalRemark, '需要包车。');
     if (locked) assert.equal(corrected.payload.preview.plan.title, '自定名称');
   }

@@ -137,6 +137,40 @@ describe('询盘摘要只保留偏好', () => {
       '想去香格里拉；一人素食。',
     );
   });
+  it('不把渠道当成联系偏好，不保留住宿待定状态；仍保留有依据的回复及服务要求', () => {
+    const info = {
+      contactChannel: 'WhatsApp',
+      originalMessage: 'No overnight plan yet.',
+    };
+    const facts =
+      '私人包车；自行预订全部酒店；素食需求（9岁儿童）；希望提供英语导游';
+    expect(
+      preferenceSummary(
+        facts + '；尚未确定各晚住宿安排；联系偏好为WhatsApp',
+        info,
+        info,
+      ),
+    ).toBe(facts);
+    expect(
+      preferenceSummary('每晚住宿城市待定；时间待定；需要无障碍房', info, info),
+    ).toBe('时间待定；需要无障碍房');
+    expect(
+      preferenceSummary(
+        '请用WhatsApp回复',
+        info,
+        info,
+        'Please reply by WhatsApp.',
+      ),
+    ).toBe('请用WhatsApp回复');
+    expect(
+      preferenceSummary(
+        '通过电子邮件回复',
+        info,
+        info,
+        'Please reply by email.',
+      ),
+    ).toBe('通过电子邮件回复');
+  });
   it('删城仍有服务要求时须核对，后续无关补充不能绕过', () => {
     const fields = { ...after, requirements: '沙溪需要无障碍客房' };
     const pending = removedSummaryCities(before, fields);
