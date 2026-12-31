@@ -7,6 +7,7 @@ import {
   type Fields,
 } from './form-preview';
 import {
+  formDecoder,
   modelFields,
   prompt,
   readForm,
@@ -71,6 +72,20 @@ describe('从所选消息填写独立站询盘和行程', () => {
       last: 'Regards,\n[客户称呼已隐藏]\n[联系方式已隐藏]',
     };
     expect(originalLetter(messages, quote)).toBe(letter);
+    const wrapped = {
+      ...quote,
+      last: 'Regards, [客户称呼已隐藏] [联系方式已隐藏]',
+    };
+    expect(originalLetter(messages, wrapped)).toBe(letter);
+    expect(
+      originalLetter(
+        [{ ...messages[0], text: letter + '\n' + letter }],
+        wrapped,
+      ),
+    ).toBeUndefined();
+    expect(
+      originalLetter(messages, { ...wrapped, first: 'Hi,[客户称呼已隐藏].' }),
+    ).toBeUndefined();
     expect(originalLetter(messages, { ...quote, id: 2 })).toBeUndefined();
     expect(
       originalLetter(messages, { ...quote, last: 'See you!' }),
@@ -129,6 +144,35 @@ describe('从所选消息填写独立站询盘和行程', () => {
       '第 1 天 · 酒店第 1 项 · 是否含早格式不符，请核对。',
       '行程第 2 行 · 日序格式不符，请核对。',
     ]);
+  });
+  it('指出没有对应行程日的明细，保留原提问，不代填或改写逐日安排', () => {
+    const report = jest.fn();
+    const text = '到哪天？\n到哪天？';
+    const previous = fields.parse({
+      days: [{ number: 2, guide: '法语', visits: [{ name: '公园' }] }],
+    });
+    const result = readForm(
+      formDecoder(report).parse({
+        visits: [{ name: '景点一' }, { name: '景点二' }],
+        guide: '英语',
+        hotels: [],
+        text,
+        days: [{ number: 2, internal: '下午到站' }],
+      }),
+      [],
+      previous,
+    );
+    expect(report).toHaveBeenCalledWith([
+      { path: ['visits'], code: 'missing_day' },
+      { path: ['guide'], code: 'missing_day' },
+    ]);
+    expect(result.changes).toHaveLength(2);
+    expect(result.changes[0]).toContain('2 项景点');
+    expect(result.changes[1]).toContain('导游语言');
+    expect(result.values.days).toEqual([
+      { ...previous.days![0], internal: '下午到站' },
+    ]);
+    expect(result.questions).toEqual([text]);
   });
   it('同城、专车和导游适用三天，字段之外的字句不决定行程', () => {
     const questions = ['客人从哪里来？', '有几位？', '客人从哪里来？'];

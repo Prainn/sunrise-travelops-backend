@@ -2914,6 +2914,7 @@ async function main() {
       formStub.output = {
         ...formStub.output,
         country: '马来西亚',
+        visits: [{ name: '没有指定日期的景点' }],
         text: '还需要安排酒店吗？',
       };
       const selection = choose('user');
@@ -2959,6 +2960,15 @@ async function main() {
         preview.payload.original,
       );
       assert.deepEqual(extracted.fields, preview.payload.fields);
+      assert.deepEqual(extracted.invalidFields, [
+        { path: ['visits'], code: 'missing_day' },
+      ]);
+      assert(preview.payload.fields.days?.every((d) => d.visits.length === 0));
+      assert(
+        preview.payload.preview.changes.some((line) =>
+          line.includes('1 项景点'),
+        ),
+      );
       assert.equal(extracted.rawReply, JSON.stringify(formStub.output));
       assert.equal(extracted.saved, null);
       const initial = dialogue(formStub.inputs.at(-1)!);

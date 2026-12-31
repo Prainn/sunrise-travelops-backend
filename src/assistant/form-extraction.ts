@@ -9,15 +9,22 @@ export const prompt = `任务：和计调一起填写询盘和行程。根据对
 输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼。draft 是最新表单，note 是计调的补充。更正时返回变更字段，按日序更新，日内列表整项替换。
 输出：中文 JSON，字段如下，未知可省略。
 {
-contactChannel:Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:获客来源,
-letters:[{id:客户原话所在的 user 消息序号, first:原话开头短句, last:原话结尾短句含落款}],
-country:客源国家或地区, pax:同行人数, startDate:首日 YYYY-MM-DD, plannedDays:行程天数, serviceDates:不连续服务日期数组,
-requirements:需求摘要, destinations:目的地城市名数组, title:行程名, hotelStars:客户要求的酒店星数,
-days:[{number:第几天, through:相同安排持续到第几天, city:所在城市, departCity:出发城市, via:途经城市数组, endCity:结束城市, overnight:住宿城市, noStay:当晚不住店, guide:导游语言, internal:当天时刻及备注,
-transport:[{name:交通名称, mode:private_vehicle|hsr|flight|other, fromCity:出发城市, toCity:到达城市, pickup:接机, dropoff:送机, order, fee}],
-visits:[{name:景点名称, order, description, fee, show}], hotels:[{name:酒店名称, stars:星数, room:房型及间数, breakfast:是否含早}],
-meals:[{slot:breakfast|lunch|dinner, name, fee}], services:[{name, description, fee, show}]}],
-text:给计调的提问原文
+  contactChannel:Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:获客来源,
+  letters:[{id:客户原话所在的 user 消息序号, first:原话开头短句, last:原话结尾短句含落款}],
+  country:客源国家或地区, pax:同行人数, startDate:首日 YYYY-MM-DD, plannedDays:行程天数, serviceDates:不连续服务日期数组,
+  requirements:需求摘要, destinations:目的地城市名数组, title:行程名, hotelStars:客户要求的酒店星数,
+  days:[{
+    number:第几天, through:相同安排持续到第几天,
+    city:所在城市, departCity:出发城市, via:途经城市数组, endCity:结束城市,
+    overnight:住宿城市, noStay:当晚不住店, guide:导游语言,
+    transport:[{name:交通名称, mode:private_vehicle|hsr|flight|other, fromCity:出发城市, toCity:到达城市, pickup:接机, dropoff:送机, order, fee}],
+    visits:[{name:景点名称, order, description, fee, show}],
+    hotels:[{name:酒店名称, stars:星数, room:房型及间数, breakfast:是否含早}],
+    meals:[{slot:breakfast|lunch|dinner, name, fee}],
+    services:[{name, description, fee, show}],
+    internal:当天时刻及备注
+  }],
+  text:给计调的提问原文
 }
 order 是交通与游览共用的先后次序。fee 为费用状态 UNKNOWN、INCLUDED、EXCLUDED、OPTIONAL、SELF_PAY、RECOMMENDED。show 为是否对客展示。`;
 
@@ -200,16 +207,41 @@ function formatIssue(
 
 // Decode independently so one malformed field never discards valid details or
 // questions. A row without its required key is skipped, never given a guessed ID.
-export function formDecoder(report?: (issues: z.core.$ZodIssue[]) => void) {
+type FieldProblem = { path: PropertyKey[]; code: string };
+export function formDecoder(report?: (issues: FieldProblem[]) => void) {
   return z.record(z.string(), z.unknown()).transform((raw) => {
     const input = present(raw) as Record<string, unknown>;
     const parsed = response.safeParse(input);
-    if (parsed.success) return parsed.data;
-    report?.(parsed.error.issues);
-    const formatIssues = parsed.error.issues.map((issue) =>
-      formatIssue(issue, input),
-    );
-    for (const { path } of parsed.error.issues) {
+    // Day fields at the top level have no date. Tell the planner what was
+    // left out and retain the raw values in the record, without assigning them.
+    const unplaced = Object.keys(input).filter((key) => {
+      const value = input[key];
+      return (
+        Object.hasOwn(modelDay.shape, key) &&
+        (!Array.isArray(value) || value.length > 0)
+      );
+    });
+    if (parsed.success && !unplaced.length) return parsed.data;
+    const errors = parsed.error?.issues ?? [];
+    report?.([
+      ...errors,
+      ...unplaced.map((key) => ({ path: [key], code: 'missing_day' })),
+    ]);
+    const formatIssues = [
+      ...errors.map((issue) => formatIssue(issue, input)),
+      ...unplaced.map((key) => {
+        const value = input[key];
+        const field = fieldNames[key];
+        return Array.isArray(value)
+          ? value.length +
+              ' 项' +
+              field +
+              '还没填入行程。可在补充说明里写明各是哪一天。'
+          : '有一处「' + field + '」没有对应日期，请核对逐日安排。';
+      }),
+    ];
+    if (parsed.success) return { ...parsed.data, formatIssues };
+    for (const { path } of errors) {
       const parent = path
         .slice(0, -1)
         .reduce<unknown>(
@@ -287,6 +319,21 @@ export function modelDraft(f: Fields) {
   };
 }
 
+// Compare quoted spans across line wraps. Offsets refer to the unchanged
+// masked source, so the stored email keeps its original line breaks.
+function quoteIndex(value: string) {
+  const chars: string[] = [];
+  const offsets: number[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i].trim() ? value[i] : ' ';
+    if (char === ' ' && chars.at(-1) === ' ') continue;
+    offsets.push(i);
+    chars.push(char);
+  }
+  offsets.push(value.length);
+  return { text: chars.join(''), offsets };
+}
+
 // Locate a quote against the redacted message but take its bytes only from the
 // selected original. An ambiguous range goes back to the planner for review.
 export function originalLetter(
@@ -296,25 +343,28 @@ export function originalLetter(
   const source = messages.find((m) => m.role === 'user' && m.id === span.id);
   if (!source) return;
   const safe = mask(source.text);
-  const start = safe.indexOf(span.first),
-    end = safe.lastIndexOf(span.last);
+  const { text, offsets } = quoteIndex(safe);
+  const first = quoteIndex(span.first).text;
+  const last = quoteIndex(span.last).text;
+  const start = text.indexOf(first),
+    end = text.lastIndexOf(last);
   if (
     start < 0 ||
     end < start ||
-    safe.lastIndexOf(span.first) !== start ||
-    safe.indexOf(span.last, start) !== end
+    text.lastIndexOf(first) !== start ||
+    text.indexOf(last, start) !== end
   )
     return;
-  const prefix = safe.slice(0, start),
-    suffix = safe.slice(end + span.last.length);
+  const from = offsets[start],
+    to = offsets[end + last.length];
+  const prefix = safe.slice(0, from),
+    suffix = safe.slice(to);
   if (!source.text.startsWith(prefix) || !source.text.endsWith(suffix)) return;
   const raw = source.text.slice(
     prefix.length,
     source.text.length - suffix.length,
   );
-  return mask(raw) === safe.slice(start, end + span.last.length)
-    ? raw.trim()
-    : undefined;
+  return mask(raw) === safe.slice(from, to) ? raw.trim() : undefined;
 }
 
 type ModelDay = z.infer<typeof modelDay>;
@@ -374,7 +424,9 @@ export function readForm(
       if (quote) originals.add(quote);
       else
         expanded.changes.push(
-          '无法确定客户来信的起止位置，请从所选消息中摘录原文。',
+          draft?.originalMessage
+            ? '这次没找到完整的来信片段，已保留原来填写的客户原话。'
+            : '没找到完整的来信片段，可从所选消息中摘录原文。',
         );
     }
   }
