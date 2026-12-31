@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { z } from 'zod';
@@ -21,7 +22,6 @@ import {
   modelFields,
   formDecoder,
   readForm,
-  modelDraft,
   formHistory,
   prompt,
   type SelectedMessage,
@@ -393,11 +393,7 @@ export class Forms {
         },
         prompt,
         note
-          ? {
-              note,
-              hasCustomerName,
-              draft: modelDraft(draft),
-            }
+          ? { note, hasCustomerName }
           : { messages: selected, hasCustomerName },
         record
           ? formDecoder((issues) => {
@@ -408,7 +404,7 @@ export class Forms {
             })
           : modelFields,
         undefined,
-        note ? formHistory(selected, corrections, questionsBefore) : [],
+        note ? formHistory(selected, corrections, draft, questionsBefore) : [],
         record,
       );
       const part = readForm(result, selected, note ? draft : undefined);
@@ -509,10 +505,7 @@ export class Forms {
             )
           : f;
         if (!job.previous && !target.existing) normalizeServiceDates(extracted);
-        reconcile(extracted, payload.fields, {
-          patch: job.patch,
-          manualOnly: !!job.previous && !job.note,
-        });
+        reconcile(extracted, payload.fields, { patch });
         if (q.source) {
           extracted.contactChannel =
             q.source.channel === 'mail' ? 'Email' : 'WhatsApp';
@@ -529,6 +522,9 @@ export class Forms {
           catalog,
           { changes, tier, questions },
         );
+        const unchanged =
+          !!job.note && isDeepStrictEqual(extracted, payload.fields);
+        if (unchanged) result.changes.unshift('这次补充后，表单内容没有变化。');
         if (record) {
           const {
             inquiry,
@@ -567,7 +563,9 @@ export class Forms {
           turn,
           result.issues.length
             ? '还有 ' + result.issues.length + ' 项要核对，请在预览里修改。'
-            : '预览已更新。',
+            : unchanged
+              ? '表单内容没有变化。'
+              : '预览已更新。',
           [],
           {},
           'done',

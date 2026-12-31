@@ -109,12 +109,59 @@ describe('从所选消息填写独立站询盘和行程', () => {
     ];
     const notes = ['只改第三天', '法语', '只改送站路线'];
     const questions = ['第三天用什么语言？', '需要用车吗？'];
-    expect(formHistory(selected, notes, { 1: questions })).toEqual([
+    expect(
+      formHistory(
+        selected,
+        notes,
+        { pax: 2, originalMessage: '未脱敏原信', country: '西班牙' },
+        { 1: questions },
+      ),
+    ).toEqual([
       { role: 'user', content: { messages: selected } },
       { role: 'user', content: { note: notes[0] } },
       { role: 'assistant', content: { text: questions.join('\n') } },
       { role: 'user', content: { note: notes[1] } },
+      { role: 'assistant', content: { pax: 2, country: '西班牙' } },
     ]);
+  });
+
+  it('最后一条助手消息同时包含当前逐日字段和原话，无需把表单塞入计调的补充', () => {
+    const text = '这一段需要用车吗？\n还是只安排导游？';
+    const draft = fields.parse({
+      contactInfo: '仅在本地',
+      serviceDates: null,
+      days: [
+        {
+          number: 3,
+          depart: '成都',
+          end: '成都',
+          guide: '法语',
+          transport: [
+            { name: '接站', from: '成都', to: '成都', mode: 'private_vehicle' },
+          ],
+        },
+      ],
+    });
+    const history = formHistory([], ['只改第三天的时间'], draft, { 0: [text] });
+    const message = history.at(-1)!;
+    expect(message.role).toBe('assistant');
+    const sent = JSON.parse(JSON.stringify(message.content)) as unknown;
+    expect(sent).toMatchObject({
+      text,
+      days: [
+        {
+          number: 3,
+          guide: '法语',
+          departCity: '成都',
+          endCity: '成都',
+          transport: [{ fromCity: '成都', toCity: '成都' }],
+        },
+      ],
+    });
+    expect(sent).not.toHaveProperty('serviceDates');
+    expect(sent).not.toHaveProperty('contactInfo');
+    expect(sent).not.toHaveProperty('draft');
+    expect(modelFields.parse(sent)).toEqual(sent);
   });
 
   it('单个字段类型错误仍能保留可用字段、其他日程和原始问题', () => {
@@ -214,7 +261,14 @@ describe('从所选消息填写独立站询盘和行程', () => {
             through: 3,
             city: '成都',
             guide: '英语',
-            transport: [{ name: '市内专车', mode: 'private_vehicle' }],
+            transport: [
+              {
+                name: '市内专车',
+                mode: 'private_vehicle',
+                fromCity: '成都',
+                toCity: '成都',
+              },
+            ],
           },
         ],
         text: questions.join('\n'),
@@ -328,14 +382,14 @@ describe('从所选消息填写独立站询盘和行程', () => {
     expect(f.days!.map((d) => d.transport.length)).toEqual([1, 1, 1]);
     expect(f.days![0].transport[0]).toMatchObject({
       pickup: true,
-      from: '成都',
-      to: '成都',
+      from: '',
+      to: '',
       mode: 'private_vehicle',
     });
     expect(f.days![2].transport[0]).toMatchObject({
       dropoff: true,
-      from: '成都',
-      to: '成都',
+      from: '',
+      to: '',
     });
     const patch = structuredClone(f);
     patch.days![1].transport = [];
@@ -369,7 +423,17 @@ describe('从所选消息填写独立站询盘和行程', () => {
       first,
       extractionFields(first).parse({
         days: [
-          { number: 3, transport: [{ name: '专车', mode: 'private_vehicle' }] },
+          {
+            number: 3,
+            transport: [
+              {
+                name: '专车',
+                mode: 'private_vehicle',
+                fromCity: '乙',
+                toCity: '乙',
+              },
+            ],
+          },
         ],
       }),
     );
@@ -527,22 +591,83 @@ describe('从所选消息填写独立站询盘和行程', () => {
       '丙',
     );
   });
-  it('恢复住宿后取消不住宿标记，取消住宿时又能清空酒店和过夜城市', () => {
+  it('住宿城市和不住宿同时出现时保留双方，未提到的酒店与标记不自动重置', () => {
     const old = fields.parse({
-      days: [{ number: 2, noStay: true, guide: '英语' }],
+      days: [
+        {
+          number: 2,
+          overnight: '大理',
+          hotels: [{ name: '甲' }],
+          guide: '英语',
+        },
+      ],
     });
-    const result = extractionFields(old).parse({
-      days: [{ number: 2, overnight: '大理', hotels: [{ name: '乙' }] }],
-    });
-    expect(result.days![0].noStay).toBeUndefined();
-    const back = extractionFields(result).parse({
+    const conflict = extractionFields(old).parse({
       days: [{ number: 2, noStay: true }],
     });
-    expect(back.days![0]).toMatchObject({
-      overnight: '',
-      hotels: [],
+    expect(conflict.days![0]).toMatchObject({
+      overnight: '大理',
+      hotels: [{ name: '甲' }],
       noStay: true,
       guide: '英语',
+    });
+    const same = extractionFields(conflict).parse({
+      days: [{ number: 2, guide: '法语', overnight: '大理' }],
+    });
+    expect(same.days![0]).toMatchObject({
+      noStay: true,
+      hotels: [{ name: '甲' }],
+      guide: '法语',
+    });
+    const resolved = extractionFields(same).parse({
+      days: [{ number: 2, noStay: false, hotels: [] }],
+    });
+    expect(resolved.days![0]).toMatchObject({
+      overnight: '大理',
+      hotels: [],
+      noStay: false,
+      guide: '法语',
+    });
+  });
+  it('单城接送不替计调填写交通段缺失的城市，不从项目反填路线', () => {
+    const f = readForm(
+      modelFields.parse({
+        days: [
+          {
+            number: 1,
+            city: '昆明',
+            transport: [
+              {
+                name: '机场接机',
+                mode: 'private_vehicle',
+                pickup: true,
+                toCity: '昆明',
+              },
+            ],
+          },
+          {
+            number: 2,
+            transport: [
+              {
+                name: '送机',
+                mode: 'private_vehicle',
+                dropoff: true,
+                fromCity: '昆明',
+              },
+            ],
+          },
+        ],
+      }),
+      [],
+    ).values;
+    const original = structuredClone(f);
+    reconcile(f, {});
+    expect(f).toEqual(original);
+    expect(f.days![0].transport[0]).toMatchObject({ from: '', to: '昆明' });
+    expect(f.days![1]).toMatchObject({
+      depart: '',
+      end: '',
+      transport: [{ from: '昆明', to: '' }],
     });
   });
   it('按模型给出的先后顺序填写交通和景点。路线冲突只提示，不重排或另加车辆', () => {

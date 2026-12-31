@@ -1,72 +1,17 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { Fields } from './form-preview';
 
 type Day = NonNullable<Fields['days']>[number];
-
-// Complete endpoints only when the structured route identifies a single city.
-// A name or note never determines the mode or whether the client booked a car.
-function localTransfers(day: Day) {
-  const cities = new Set(
-    [
-      day.depart,
-      day.end,
-      day.overnight,
-      ...day.via,
-      ...day.transport.flatMap((t) => [t.from, t.to]),
-    ].filter(Boolean),
-  );
-  const [city] = cities;
-  if (
-    cities.size !== 1 ||
-    day.via.length ||
-    day.transport.some((t) => t.mode === 'hsr' || t.mode === 'flight')
-  )
-    return;
-  for (const leg of day.transport) {
-    if (leg.pickup || leg.dropoff) {
-      day.depart ||= city;
-      day.end ||= city;
-    }
-    if (
-      !day.depart ||
-      !day.end ||
-      !(leg.pickup || leg.dropoff || leg.mode === 'private_vehicle')
-    )
-      continue;
-    leg.from ||= city;
-    leg.to ||= city;
-  }
-}
 
 // Preserve the planner's resource selections when the same row survives an edit.
 // No text, summary or model question is used to infer business intent.
 export function reconcile(
   f: Fields,
   previous: Fields,
-  options: {
-    patch?: Fields;
-    manualOnly?: boolean;
-  } = {},
+  options: { patch?: Fields } = {},
 ) {
-  const { patch } = options;
   for (const day of f.days ?? []) {
     const before = previous.days?.find((d) => d.number === day.number);
-    const edited = patch?.days?.find((d) => d.number === day.number);
-    const routeEdited =
-      edited &&
-      (!before ||
-        !isDeepStrictEqual(edited.transport, before.transport) ||
-        !isDeepStrictEqual(edited.visits, before.visits) ||
-        edited.depart !== before.depart ||
-        edited.end !== before.end ||
-        !isDeepStrictEqual(edited.via, before.via));
-    if (
-      !options.manualOnly &&
-      !routeEdited &&
-      !isDeepStrictEqual(before, day)
-    ) {
-      localTransfers(day);
-    }
+    const edited = options.patch?.days?.find((d) => d.number === day.number);
     if (!before || edited) continue;
     for (const visit of day.visits) {
       const same = before.visits.filter((v) => v.name === visit.name);

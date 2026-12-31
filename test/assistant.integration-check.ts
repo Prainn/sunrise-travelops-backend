@@ -1162,7 +1162,14 @@ async function checkLaterDuration(
         through: 3,
         city: '昆明',
         guide: '英语',
-        transport: [{ name: '专车', mode: 'private_vehicle' }],
+        transport: [
+          {
+            name: '专车',
+            mode: 'private_vehicle',
+            fromCity: '昆明',
+            toCity: '昆明',
+          },
+        ],
       },
     ],
   };
@@ -1301,7 +1308,15 @@ async function checkTravelEntry(
         endCity: target.nameZh,
         noStay: true,
         internal: '19:45 起飞',
-        transport: [{ name: '送机', mode: 'private_vehicle', dropoff: true }],
+        transport: [
+          {
+            name: '送机',
+            mode: 'private_vehicle',
+            dropoff: true,
+            fromCity: target.nameZh,
+            toCity: target.nameZh,
+          },
+        ],
       },
     ],
   };
@@ -2837,7 +2852,14 @@ async function main() {
             number: 1,
             through: 2,
             city: '测试城',
-            transport: [{ name: '专车', mode: 'private_vehicle' }],
+            transport: [
+              {
+                name: '专车',
+                mode: 'private_vehicle',
+                fromCity: '测试城',
+                toCity: '测试城',
+              },
+            ],
           },
         ],
         text: '客人从哪里来？',
@@ -3069,6 +3091,21 @@ async function main() {
       });
       assert.deepEqual(second.payload.preview.questions, []);
       assert.equal(second.payload.fields.days![1].guide, '法语');
+      assert(
+        second.payload.preview.changes.includes(
+          '这次补充后，表单内容没有变化。',
+        ),
+      );
+      const prior = dialogue(formStub.inputs.at(-1)!).at(-2)!;
+      assert.equal(prior.role, 'assistant');
+      assert.equal(prior.data.text, rideQuestion);
+      assert.equal(prior.data.title, '手填标题');
+      assert.equal((prior.data as Fields).days![1].guide, '法语');
+      assert(!('customerName' in prior.data));
+      assert(!('contactInfo' in prior.data));
+      assert(!('originalMessage' in prior.data));
+      const replyOnly = '用车已补，费用需要确认吗？';
+      formStub.output = { text: replyOnly };
       const lastNote = '第一天上午出发。';
       const thirdId = randomUUID();
       const third = await h.call<Task>(a, 'PUT', formUrl, {
@@ -3085,7 +3122,7 @@ async function main() {
       const turns = dialogue(sent);
       assert.deepEqual(
         turns.map((t) => t.role),
-        ['user', 'assistant', 'user', 'assistant', 'user', 'user'],
+        ['user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user'],
       );
       assert.deepEqual(turns[0].data.messages, initial[0].data.messages);
       assert.deepEqual(turns[1].data, {
@@ -3096,9 +3133,20 @@ async function main() {
       });
       assert.deepEqual(turns[3].data, { text: rideQuestion });
       assert.deepEqual(turns[4].data, { note: '不变。' });
-      assert.equal(turns[5].data.note, lastNote);
-      assert.equal(turns.filter((t) => t.data.draft).length, 1);
-      const current = turns[5].data.draft as Fields;
+      assert.deepEqual(turns[6].data, {
+        note: lastNote,
+        hasCustomerName: true,
+      });
+      assert.equal(turns.filter((t) => t.data.draft).length, 0);
+      assert.equal(turns.filter((t) => t.data.days).length, 1);
+      assert.deepEqual(third.payload.preview.questions, [replyOnly]);
+      assert.deepEqual(third.payload.fields, second.payload.fields);
+      assert(
+        third.payload.preview.changes.includes(
+          '这次补充后，表单内容没有变化。',
+        ),
+      );
+      const current = turns[5].data as Fields;
       assert.equal(current.title, '手填标题');
       assert.equal(current.days![1].guide, '法语');
       assert.deepEqual(third.payload.corrections, [
@@ -3144,8 +3192,9 @@ async function main() {
       ]);
       assert.deepEqual(
         dialogue(formStub.inputs.at(-1)!).map((t) => t.role),
-        ['user', 'assistant', 'user', 'user'],
+        ['user', 'assistant', 'user', 'assistant', 'user'],
       );
+      assert(!('text' in dialogue(formStub.inputs.at(-1)!)[3].data));
       assert(!formStub.inputs.at(-1)!.includes(rideQuestion));
       const saved = await h.call<Task>(
         a,

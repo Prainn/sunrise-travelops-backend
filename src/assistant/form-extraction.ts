@@ -6,7 +6,7 @@ import { mask } from './shared';
 import type { DialogueTurn } from './models.service';
 
 export const prompt = `任务：和计调一起填写询盘和行程。根据对话整理客户需求摘要，提取已知字段，以最新说明为准。有疑问直接问计调。
-输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼。draft 是最新表单，note 是计调的补充。更正时返回变更字段，按日序更新，日内列表整项替换。
+输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼。最近的 assistant 含当前表单，note 是计调补充。更正时返回变更字段，按日序更新，日内列表整项替换。
 输出：中文 JSON，字段如下，未知可省略。
 {
   contactChannel:Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:获客来源,
@@ -36,22 +36,26 @@ export type SelectedMessage = {
 };
 
 // Selected messages keep their original numbering for letter extraction.
-// Replay only the conversation. The latest draft travels with the current note.
+// Keep one current form, in the same shape as the assistant's reply.
+// Older questions stay paired with the notes that answered them.
 export function formHistory(
   messages: SelectedMessage[],
   corrections: string[],
+  draft: Fields,
   questionsBefore: Record<number, string[]> = {},
 ) {
   const history: DialogueTurn[] = [{ role: 'user', content: { messages } }];
   for (const [i, note] of corrections.entries()) {
+    const latest = i === corrections.length - 1;
     const questions = questionsBefore[i];
-    if (questions?.length)
-      history.push({
-        role: 'assistant',
-        content: { text: questions.join('\n') },
-      });
-    if (i < corrections.length - 1)
-      history.push({ role: 'user', content: { note } });
+    if (latest || questions?.length) {
+      const reply = {
+        ...(latest && modelDraft(draft)),
+        ...(questions?.length && { text: questions.join('\n') }),
+      };
+      history.push({ role: 'assistant', content: present(reply) });
+    }
+    if (!latest) history.push({ role: 'user', content: { note } });
   }
   return history;
 }
@@ -433,12 +437,6 @@ function updateDay(delta: ReturnType<typeof mapDay>, old?: Day) {
     ...parts,
     hotels: hotels?.map((h) => hotelFields(h)) ?? old?.hotels,
   };
-  if (delta.noStay) {
-    next.overnight = delta.overnight ?? '';
-    if (!hotels) next.hotels = [];
-  } else if (hotels?.length || delta.overnight) {
-    delete next.noStay;
-  }
   if (old?.hotels.length === 1 && hotels?.length === 1) {
     const { name, tier, room, breakfast } = old.hotels[0];
     next.hotels = [{ name, tier, room, breakfast, ...hotelFields(hotels[0]) }];
