@@ -837,6 +837,15 @@ export class Forms {
           { changes, questions, receivedAt: payload.sourceChannel?.receivedAt },
         );
         if (q.guided) {
+          // A suggested list is not an accepted destination scope. The planner
+          // can adopt it, or explicitly clear the field and keep it empty.
+          if (
+            extracted.destinations === undefined &&
+            result.destinationNames.length
+          )
+            result.changes.push(
+              '询盘目的地还没填。可点「核对和修改」填入每日城市，也可留空。',
+            );
           if (unprocessed)
             result.issues.push(
               '这次补充没能录入。请再说明一次，或点「查看已填信息」手动修改。',

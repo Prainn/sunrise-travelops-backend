@@ -1810,7 +1810,7 @@ async function checkIntakeSource(
       INSERT INTO mail_threads(mailbox,subject,customer_email,last_at,has_inbound,owner_id)
       VALUES ('test@example.test','Trip','source@example.test',now(),true,$1) RETURNING id)
      INSERT INTO mail_messages(thread_id,direction,state,subject,sender,body,occurred_at)
-      SELECT id,'inbound','received','Trip','{"name":"Test","email":"source@example.test"}','Website','2026-12-30T19:05Z' FROM thread
+      SELECT id,'inbound','received','Trip','{"name":"Test","email":"source@example.test"}','Website. 两天都在测试城。','2026-12-30T19:05Z' FROM thread
       RETURNING thread_id AS id, id AS "messageId"`,
     [actor.id],
   );
@@ -1855,7 +1855,18 @@ async function checkIntakeSource(
     stub.output = {
       type: 'json_object',
       country: '马来西亚',
-      destinations: ['测试城'],
+      ...(email
+        ? {
+            days: [
+              {
+                number: 1,
+                through: 2,
+                city: '测试城',
+                basis: '两天都在测试城',
+              },
+            ],
+          }
+        : { destinations: ['测试城'] }),
       plannedDays: 2,
       pax: 2,
       serviceDates: ['2027-06-04', email ? '2027-06-06' : '2027-06-05'],
@@ -1879,6 +1890,11 @@ async function checkIntakeSource(
     );
     const { preview, fields } = first.payload;
     assert.equal(preview.inquiry.receivedAt, '2026-12-31 03:05');
+    assert.equal(
+      preview.changes.some((msg) => msg.includes('目的地还没填')),
+      email,
+    );
+    if (email) assert.equal(fields.destinations, undefined);
     assert.equal(fields.acquisitionSource, locked ? '广告追踪' : reported);
     assert.equal(
       fields.requirements,
@@ -1945,13 +1961,18 @@ async function checkIntakeSource(
       version: revision.version,
       requestId: randomUUID(),
       patch: {
-        ...(email && { requirements: '改为只租车' }),
+        ...(email && { requirements: '改为只租车', destinations: ['测试城'] }),
         acquisitionSource: reported,
         contactChannel: 'WeChat',
         ...(locked && { title: '自定名称' }),
       },
     });
     if (email) {
+      assert(
+        !corrected.payload.preview.changes.some((msg) =>
+          msg.includes('目的地还没填'),
+        ),
+      );
       const [row] = await h.db.query<{ grouped: boolean }[]>(
         "SELECT payload ? 'preferenceParts' AS grouped FROM website_ai_forms WHERE id=$1",
         [first.id],

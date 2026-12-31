@@ -39,7 +39,8 @@ export function intakeInstruction(correction: boolean, hasFreeText = false) {
 pax 是明确的同行总人数，文字人数转整数，没有人数就省略（如只提到家庭）。country 客源国家或地区中文名，只能填一个。没有客源地省略此键，不填“未提及”。多个未指明主客源时省略，保留在摘要。不得按语言或目的地推断。
 contactChannel 实际或指定联系渠道 Email|WhatsApp|Website|WeChat|Referral，acquisitionSource 是客户明确说明的获客途径（如朋友推荐、网站），用中文。不能从联系渠道推断获客来源。
 plannedDays 必须填已确定的服务天数，一周是7天，非确数或范围只记摘要。原文指定了具体哪一天，才能填连续日期 startDate 首日 YYYY-MM-DD、endDate 末日。只有明确分开的服务日才填 serviceDates 数组，起止日期绝不能填进数组。只说月份或季节则不填任何日期，把时间意向留在摘要，禁止猜月初。multipleTrips 多次询价且未明确本次需求才为 true，已指定为 false。
-destinations 是城市中文名数组，只说省份或景点时写入摘要。仅列目的地时绝不能填 days。
+destinations 是客户明确要去的服务城市中文名数组。只说省份或景点时写入摘要。仅列目的地时绝不能填 days。
+${correction ? '未改变目的地范围时省略 destinations。' : '首次录入必须单独提取来信中明确列出的服务城市，按首次出现顺序去重写入 destinations。即使客户用每日接送路线描述这些城市，也要同时输出 destinations 和 days。不得添加未提及的城市。'}
 days 仅收本次资料明确给出日序、日期或全程停留的城市，每条必填 basis（本次原句，逐字摘录、不翻译）和 number（服务日序号）。日期不等于日序，起点不明时不推算日序。同城用 city，可用 through 标末日序号。跨城用 departCity、via 数组、endCity。明确住宿才填 overnight。撤销途经用 via:[]。撤回全部逐日安排时用 resetDays 填本次原句。
 requirements 按类别摘录客户明确的偏好，只用这些键：${topicNames}。值用简短的中文词组，不加句号，未提及的键省略。每个键只写本类偏好。示例 {"requirements":{"司机":"日语司机","导游":"法语导游","酒店":"酒店自理","饮食":"一人忌海鲜","服务范围":"间隔日不服务"}}。示例仅说明格式。
 儿童年龄写入随行人员。保留饮食、无障碍、行李等细节。用车只写车辆要求，司机语言写入司机。服务范围只写服务限制，不填天数、日期和路线。酒店只写谁订、房型等。回复方式须有主动要求。时间意向只放未确定具体日期的月份、季节、天数范围。地点意向只放无法填入城市的省份或景点。
