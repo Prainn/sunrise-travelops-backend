@@ -205,42 +205,82 @@ function formatIssue(
   return parts.join(' · ') + '格式不符，请核对。';
 }
 
+type FieldProblem = { path: PropertyKey[]; code: string };
+
+// Compare keys literally. A model-provided key is never a path to write into
+// the draft. Only the dev record can show an unbound value.
+function extraFields(
+  source: unknown,
+  decoded: unknown,
+  issues: FieldProblem[],
+  path: PropertyKey[] = [],
+) {
+  if (
+    !source ||
+    !decoded ||
+    typeof source !== 'object' ||
+    typeof decoded !== 'object'
+  )
+    return;
+  for (const [key, value] of Object.entries(source)) {
+    const next = [...path, Array.isArray(source) ? Number(key) : key];
+    if (Object.hasOwn(decoded, key)) {
+      extraFields(
+        value,
+        (decoded as Record<string, unknown>)[key],
+        issues,
+        next,
+      );
+    } else if (!Array.isArray(value) || value.length) {
+      const misplaced = !path.length && Object.hasOwn(modelDay.shape, key);
+      issues.push({
+        path: next,
+        code: misplaced ? 'missing_day' : 'unmapped_field',
+      });
+    }
+  }
+}
+
+function explainExtra(issue: FieldProblem, input: Record<string, unknown>) {
+  const key = String(issue.path[0]);
+  if (issue.code === 'unmapped_field')
+    return (
+      '「' +
+      issue.path.join('.') +
+      '」没有对应的表单字段，未填入。请对照原话核对。'
+    );
+  const value = input[key];
+  const field = fieldNames[key];
+  return Array.isArray(value)
+    ? value.length +
+        ' 项' +
+        field +
+        '还没填入行程。可在补充说明里写明各是哪一天。'
+    : '有一处「' + field + '」没有对应日期，请核对逐日安排。';
+}
+
 // Decode independently so one malformed field never discards valid details or
 // questions. A row without its required key is skipped, never given a guessed ID.
-type FieldProblem = { path: PropertyKey[]; code: string };
 export function formDecoder(report?: (issues: FieldProblem[]) => void) {
   return z.record(z.string(), z.unknown()).transform((raw) => {
     const input = present(raw) as Record<string, unknown>;
     const parsed = response.safeParse(input);
-    // Day fields at the top level have no date. Tell the planner what was
-    // left out and retain the raw values in the record, without assigning them.
-    const unplaced = Object.keys(input).filter((key) => {
-      const value = input[key];
-      return (
-        Object.hasOwn(modelDay.shape, key) &&
-        (!Array.isArray(value) || value.length > 0)
-      );
-    });
-    if (parsed.success && !unplaced.length) return parsed.data;
     const errors = parsed.error?.issues ?? [];
-    report?.([
-      ...errors,
-      ...unplaced.map((key) => ({ path: [key], code: 'missing_day' })),
-    ]);
-    const formatIssues = [
-      ...errors.map((issue) => formatIssue(issue, input)),
-      ...unplaced.map((key) => {
-        const value = input[key];
-        const field = fieldNames[key];
-        return Array.isArray(value)
-          ? value.length +
-              ' 项' +
-              field +
-              '还没填入行程。可在补充说明里写明各是哪一天。'
-          : '有一处「' + field + '」没有对应日期，请核对逐日安排。';
-      }),
-    ];
-    if (parsed.success) return { ...parsed.data, formatIssues };
+    const formatIssues = errors.map((issue) => formatIssue(issue, input));
+    const finish = (data: z.infer<typeof response>) => {
+      const extras: FieldProblem[] = [];
+      extraFields(input, data, extras);
+      if (!errors.length && !extras.length) return data;
+      report?.([...errors, ...extras]);
+      return {
+        ...data,
+        formatIssues: [
+          ...formatIssues,
+          ...extras.map((issue) => explainExtra(issue, input)),
+        ],
+      };
+    };
+    if (parsed.success) return finish(parsed.data);
     for (const { path } of errors) {
       const parent = path
         .slice(0, -1)
@@ -256,7 +296,7 @@ export function formDecoder(report?: (issues: FieldProblem[]) => void) {
         delete (parent as Record<PropertyKey, unknown>)[field];
     }
     const cleaned = response.safeParse(input);
-    if (cleaned.success) return { ...cleaned.data, formatIssues };
+    if (cleaned.success) return finish(cleaned.data);
     for (const key of new Set(
       cleaned.error.issues.map((issue) => String(issue.path[0])),
     )) {
@@ -275,7 +315,7 @@ export function formDecoder(report?: (issues: FieldProblem[]) => void) {
       }
       delete input[key];
     }
-    return { ...response.parse(input), formatIssues };
+    return finish(response.parse(input));
   });
 }
 export const modelFields = formDecoder();

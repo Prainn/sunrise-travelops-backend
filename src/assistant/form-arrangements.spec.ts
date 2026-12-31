@@ -174,6 +174,34 @@ describe('从所选消息填写独立站询盘和行程', () => {
     ]);
     expect(result.questions).toEqual([text]);
   });
+  it('更正中的陌生键原样反馈，不把路径当作下标写入表单', () => {
+    const report = jest.fn();
+    const decode = formDecoder(report);
+    const key = 'days[2].guide';
+    const original = fields.parse({
+      days: [1, 2, 3].map((number) => ({ number, guide: '英语' })),
+    });
+    const correction = readForm(decode.parse({ [key]: '法语' }), [], original);
+    expect(merge(original, correction.values)).toEqual(original);
+    expect(report).toHaveBeenCalledWith([
+      { path: [key], code: 'unmapped_field' },
+    ]);
+    expect(correction.changes[0]).toContain(key);
+    const mixed = readForm(
+      decode.parse({
+        days: [{ number: 3, guide: '法语', extra: 'unknown' }],
+        text: '还有别的要求吗？',
+      }),
+      [],
+      original,
+    );
+    expect(mixed.values.days![0].guide).toBe('法语');
+    expect(mixed.questions).toEqual(['还有别的要求吗？']);
+    expect(report).toHaveBeenLastCalledWith([
+      { path: ['days', 0, 'extra'], code: 'unmapped_field' },
+    ]);
+    expect(mixed.changes).toHaveLength(1);
+  });
   it('同城、专车和导游适用三天，字段之外的字句不决定行程', () => {
     const questions = ['客人从哪里来？', '有几位？', '客人从哪里来？'];
     const result = readForm(

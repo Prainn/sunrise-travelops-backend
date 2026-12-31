@@ -2984,6 +2984,7 @@ async function main() {
       };
       formStub.output = {
         days: [{ number: 2, guide: '法语', internal: 77 }],
+        'days[1].city': '未指定的地点',
         text: rideQuestion,
       };
       const first = await h.call<Task>(a, 'PUT', formUrl, correction);
@@ -3000,13 +3001,17 @@ async function main() {
       assert.equal(changed.rawReply, JSON.stringify(formStub.output));
       assert.deepEqual(changed.invalidFields, [
         { code: 'invalid_type', path: ['days', 0, 'internal'] },
+        { code: 'unmapped_field', path: ['days[1].city'] },
       ]);
       assert.deepEqual(changed.before, preview.payload.fields);
       assert.deepEqual(changed.fields, first.payload.fields);
       assert.deepEqual(changed.decoded, {
         days: [{ number: 2, guide: '法语' }],
         text: rideQuestion,
-        formatIssues: ['第 2 天 · 内部备注格式不符，请核对。'],
+        formatIssues: [
+          '第 2 天 · 内部备注格式不符，请核对。',
+          '「days[1].city」没有对应的表单字段，未填入。请对照原话核对。',
+        ],
       });
       assert(
         first.payload.preview.changes.includes(
