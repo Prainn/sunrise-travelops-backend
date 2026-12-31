@@ -30,7 +30,12 @@ import {
   modelDraft,
   type SelectedMessage,
 } from './form-extraction';
-import { intakeMask, intakeReply, normalizeServiceDates } from './form-entry';
+import {
+  intakeContacts,
+  intakeMask,
+  intakeReply,
+  normalizeServiceDates,
+} from './form-entry';
 import { intakeSource } from './intake-source';
 import { today } from '../website/catalog.schema';
 import {
@@ -512,16 +517,32 @@ export class Forms {
       role: q.messages[i].role,
       text: value,
     }));
-    const personal =
-      q.guided && q.source && !note
-        ? {}
-        : contacts(
-            note ??
-              selected
-                .filter((m) => m.role === 'user')
-                .map((m) => m.text)
-                .join('\n'),
-          );
+    const prior = job.payload.preview;
+    const local =
+      q.guided && (!q.source || note)
+        ? intakeContacts(
+            note ?? original[0],
+            !draft.customerName &&
+              prior?.issues.length === 1 &&
+              prior.locations[0]?.field === 'customerName',
+          )
+        : undefined;
+    if (local?.nameOnly) {
+      return {
+        fields: merge(draft, local.personal),
+        changes: [],
+        questions: [],
+      };
+    }
+    const personal = q.guided
+      ? (local?.personal ?? {})
+      : contacts(
+          note ??
+            selected
+              .filter((m) => m.role === 'user')
+              .map((m) => m.text)
+              .join('\n'),
+        );
     // Keep the complete conversation for the planner. In a normal correction
     // the current draft and last question are enough. Replaying old material
     // leads to the model restoring superseded days and totals.

@@ -3584,6 +3584,37 @@ async function main() {
         [],
       );
 
+      const missingNameSession = await guided();
+      formStub.output = {
+        country: '马来西亚',
+        plannedDays: 3,
+        requirements: '三天包车',
+      };
+      const unnamed = await h.call<Task>(
+        a,
+        'POST',
+        formsPath,
+        {
+          requestId: randomUUID(),
+          sessionId: missingNameSession.id,
+          question: '马来西亚，包车三天。',
+        },
+        201,
+      );
+      assert.equal(unnamed.state, 'incomplete');
+      assert.match(
+        unnamed.payload.preview.questions.join(''),
+        /请补充客户称呼/,
+      );
+      const beforeName = formStub.inputs.length;
+      const named = await reviseIntake(unnamed, 'Tina Summers');
+      assert.equal(named.state, 'ready');
+      assert.equal(named.payload.fields.customerName, 'Tina Summers');
+      assert.equal(formStub.inputs.length, beforeName);
+      await h.call(a, 'PUT', formsPath + '/' + named.id, {
+        version: named.version,
+        action: 'cancel',
+      });
       const retrySession = await guided();
       const retry = {
         ...input,

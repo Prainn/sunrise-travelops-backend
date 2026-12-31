@@ -1,10 +1,39 @@
 import { isFullAdministrator } from '../auth/account-access';
 import { consecutiveServiceDays } from '../website/website-service-dates';
-import { fail, mask, requireAction, type User } from './shared';
+import { contacts, fail, mask, requireAction, type User } from './shared';
 import type { Fields } from './form-preview';
 
 export const intakeGreeting =
   '怎么称呼客人？客人来自哪个国家或地区，需要几天服务，想去哪里？可以直接粘贴来信。人数、日期和每天的城市已确定的话，也可以一起发给我。';
+
+// A short name is an answer only when the last question asked just for that
+// field. Otherwise an isolated place or country must not become a customer.
+export function intakeContacts(text: string, nameRequested: boolean) {
+  const personal = contacts(text);
+  const spoken = text.match(
+    /(?:客户|客人|我)(?:叫|名叫|的名字是)\s*([\p{L}\p{Mark}'’· -]{1,60}?)(?=来自|[，,。！!；;\n]|$)/u,
+  );
+  const greeting = text.match(
+    /\b(?:[Mm]y name is|(?:Hi|Hello)[,，]? I(?:['’]m| am))\s+(\p{Lu}[\p{Ll}'’-]+)(?=[.,!\n]| from\b|$)/u,
+  );
+  const answer = text.replace(/[。.]$/u, '').trim();
+  if (spoken) personal.customerName = spoken[1].trim();
+  else if (!personal.customerName && greeting)
+    personal.customerName = greeting[1];
+  else if (
+    nameRequested &&
+    !personal.customerName &&
+    /^(?:\p{Lu}[\p{Ll}\p{Mark}'’-]{1,29})(?: +\p{Lu}[\p{L}\p{Mark}'’-]{1,29}){0,3}$/u.test(
+      answer,
+    ) &&
+    !['Yes', 'No', 'Unknown', 'Confirm'].includes(answer)
+  )
+    personal.customerName = answer;
+  return {
+    personal,
+    nameOnly: nameRequested && answer === personal.customerName,
+  };
+}
 
 // Subsequent notes often mention just a given name or surname. Hide contact
 // details first so replacing a name cannot split an email into visible parts.
@@ -66,6 +95,12 @@ export function intakeReply(
     }
   }
   if (!preview.issues.length) return '信息已齐，确认创建询盘和行程草稿吗？';
+  if (
+    missing.length === 1 &&
+    missing[0] === labels.get('customerName') &&
+    !other.size
+  )
+    return '请补充客户称呼，例如“陈女士”或“客户称呼：李明”。';
   return [missing.length ? '请补充' + missing.join('、') + '。' : '', ...other]
     .filter(Boolean)
     .join('\n');

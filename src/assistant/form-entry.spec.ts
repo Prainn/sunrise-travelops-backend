@@ -1,8 +1,34 @@
-import { intakeMask, intakeReply, normalizeServiceDates } from './form-entry';
+import {
+  intakeContacts,
+  intakeMask,
+  intakeReply,
+  normalizeServiceDates,
+} from './form-entry';
 import { intakeChanges, modelFields, readForm } from './form-extraction';
 import { fields } from './form-preview';
 
 describe('和计调一起录入资料', () => {
+  it.each([
+    ['客户叫张先生，三人', '张先生'],
+    ['客人名叫 Tina Summers，想包车', 'Tina Summers'],
+    ['Hi, I am Tina. We want a private tour.', 'Tina'],
+    ['My name is Nina from Canada.', 'Nina'],
+  ])('口语介绍只保留称呼，遮盖再提交 %s', (text, name) => {
+    const { personal } = intakeContacts(text, false);
+    expect(personal.customerName).toBe(name);
+    expect(intakeMask(personal.customerName)(text)).not.toContain(name);
+  });
+  it('只在单独追问称呼时接收英文姓名，不把国家、人数或未定回复填作称呼', () => {
+    expect(intakeContacts('Tina Summers', true)).toEqual({
+      personal: { customerName: 'Tina Summers' },
+      nameOnly: true,
+    });
+    expect(intakeContacts('Tina', true).nameOnly).toBe(true);
+    for (const text of ['Canada', 'I am travelling', 'Tina Summers'])
+      expect(intakeContacts(text, false).personal.customerName).toBeUndefined();
+    for (const text of ['两位', '客户还没有说', 'Unknown', '4 days'])
+      expect(intakeContacts(text, true).personal.customerName).toBeUndefined();
+  });
   it('只接收本轮有原文对应的每日城市，保留没有逐日安排的目的地', () => {
     const message = 'Visit Kunming, Jianshui and Yuanyang. Day 3 in Yuanyang.';
     const result = modelFields.parse({
