@@ -82,6 +82,22 @@ async function main() {
     `${management}&keyword=mango`,
   ])
     assert.equal((await h.call<Page>(mango, 'GET', url)).total, 0);
+  await h.db.query(
+    `WITH renamed AS (UPDATE users SET username='murphy' WHERE id=$1 RETURNING id, username)
+     UPDATE user_identities i SET username=r.username FROM renamed r WHERE i.user_id=r.id`,
+    [sunrise.id],
+  );
+  const renamed = await h.call<Page<ListedUser>>(
+    mango,
+    'GET',
+    management + '&keyword=murphy',
+  );
+  assert.equal(renamed.total, 1);
+  assert.equal(renamed.list[0].readOnly, true);
+  assert.equal(
+    (await h.call<Page>(mango, 'GET', '/users?keyword=murphy')).total,
+    0,
+  );
   const manager = await h.actor('website', 'BUSINESS_MANAGER');
   assert.equal(
     (await h.call<Page>(manager, 'GET', `${management}&keyword=sunrise`)).total,
@@ -128,6 +144,8 @@ async function main() {
   );
   for (const key of blockedMenus) assert(!me.menuKeys.includes(key));
   for (const permission of [
+    'website:knowledge:list',
+    'website:knowledge:use',
     'inquiry:delete',
     'tour:rating:update',
     'ledger:direct:create',
@@ -213,7 +231,7 @@ async function main() {
       'POST',
       '/auth/login',
       {
-        username: 'sunrise',
+        username: 'murphy',
         password: 'isolation-fixture-password',
         scope: 'headquarters',
       },

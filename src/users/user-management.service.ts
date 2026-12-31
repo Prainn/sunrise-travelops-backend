@@ -1,4 +1,4 @@
-import { RESERVED_USERNAMES } from '../auth/account-access';
+import { BOSS_USERNAMES, RESERVED_USERNAMES } from '../auth/account-access';
 import {
   availableTourCode,
   linkError,
@@ -57,7 +57,7 @@ export class UserManagementService {
   private query(
     actor: AuthenticatedUser,
     manager = this.dataSource.manager,
-    includeSunrise = false,
+    includeBoss = false,
   ) {
     const qb = manager
       .createQueryBuilder(UserEntity, 'u')
@@ -66,8 +66,8 @@ export class UserManagementService {
       .leftJoinAndSelect('identity.businessGroup', 'businessGroup')
       .where(
         `((u.is_superuser = false AND u.username NOT IN (:...reservedUsernames))${
-          includeSunrise
-            ? ` OR (u.username = 'sunrise' AND EXISTS (
+          includeBoss
+            ? ` OR (u.username IN (:...bossUsernames) AND EXISTS (
                 SELECT 1 FROM user_identities x
                 JOIN identity_roles ir ON ir.identity_id=x.id
                 JOIN roles r ON r.id=ir.role_id
@@ -75,7 +75,10 @@ export class UserManagementService {
               ))`
             : ''
         })`,
-        { reservedUsernames: RESERVED_USERNAMES },
+        {
+          reservedUsernames: RESERVED_USERNAMES,
+          bossUsernames: BOSS_USERNAMES,
+        },
       );
     if (actor.scope !== 'headquarters')
       qb.andWhere(
@@ -144,7 +147,7 @@ export class UserManagementService {
     return {
       list: rows.map((user) => ({
         ...this.response(user),
-        ...(user.username === 'sunrise' ? { readOnly: true } : {}),
+        ...(BOSS_USERNAMES.includes(user.username) ? { readOnly: true } : {}),
       })),
       total,
       page: query.page,

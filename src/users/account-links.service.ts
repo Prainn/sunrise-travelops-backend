@@ -1,3 +1,4 @@
+import { RESERVED_USERNAMES } from '../auth/account-access';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -29,7 +30,7 @@ export class AccountLinksService {
     return (
       !user.deletedAt &&
       !user.isSuperuser &&
-      user.username !== 'sunrise' &&
+      !RESERVED_USERNAMES.includes(user.username) &&
       user.identities.length === 1 &&
       ['shengxu', 'linxi', 'website'].includes(identity.scope) &&
       (!requireEnabled ||
@@ -117,8 +118,8 @@ export class AccountLinksService {
       .createQueryBuilder('u')
       .leftJoinAndSelect('u.identities', 'i')
       .leftJoinAndSelect('i.roles', 'r')
-      .where('u.is_superuser=false AND u.username<>:reserved', {
-        reserved: 'sunrise',
+      .where('u.is_superuser=false AND u.username NOT IN (:...reserved)', {
+        reserved: RESERVED_USERNAMES,
       })
       .andWhere('(u.account_link_id IS NULL OR u.account_link_id=:group)', {
         group: query.groupId ?? null,
