@@ -78,8 +78,7 @@ export function identityDefaults(identity: UserIdentityEntity) {
         )
       )
         eligible.add(code);
-      else if (!isFullAdministrator({ scope, roles, username }))
-        eligible.delete(code);
+      else if (!permissions.includes(code)) eligible.delete(code);
     }
   eligible.delete(MANAGE_IDENTITY_ACCESS);
   return { roles, permissions, eligible };

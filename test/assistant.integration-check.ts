@@ -1048,6 +1048,31 @@ async function main() {
       live.list.find((row) => row.id === resultId)?.content.checkedOn,
       reviewDay,
     );
+    const boss = await h.actor(
+      'headquarters',
+      'BOSS',
+      null,
+      undefined,
+      'murphy',
+    );
+    await h.call(boss, 'GET', base + '/sessions');
+    await h.call(boss, 'GET', session, undefined, 404, 'NOT_FOUND');
+    const bossLive = await h.call<typeof live>(
+      boss,
+      'GET',
+      base + '/entries?view=live',
+    );
+    assert.deepEqual(bossLive.list, live.list);
+    for (const view of ['review', 'mine'])
+      await h.call(
+        boss,
+        'GET',
+        base + '/entries?view=' + view,
+        undefined,
+        403,
+        'AUTH_FORBIDDEN',
+      );
+    await h.call(boss, 'POST', base + '/entries', {}, 403, 'AUTH_FORBIDDEN');
     await h.call(manager, 'GET', base + '/entries?view=review');
     const history = await h.call<
       { action: string; created_at: string; content: Checked }[]

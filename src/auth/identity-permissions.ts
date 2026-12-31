@@ -2,6 +2,7 @@ import {
   isFullAdministrator,
   isHeadquartersBoss,
   BOSS_DENIED_PERMISSIONS,
+  BOSS_USERNAMES,
 } from './account-access';
 import {
   PERMISSION_DEFINITIONS,
@@ -296,9 +297,14 @@ export function effectiveAccountPermissions(
 ): string[] {
   if (isFullAdministrator({ scope, roles, username }))
     return Object.keys(PERMISSION_DEFINITIONS).sort();
+  const boss =
+    isHeadquartersBoss({ scope, roles }) && BOSS_USERNAMES.includes(username);
   return effectivePermissions(scope, roles, coordinatorDuty).filter(
     (p) =>
-      (!p.startsWith('website:knowledge:') || scope === 'website') &&
+      (!p.startsWith('website:knowledge:') ||
+        scope === 'website' ||
+        (boss &&
+          (p === 'website:knowledge:list' || p === 'website:knowledge:use'))) &&
       (!p.startsWith('website:customer:') || scope === 'website') &&
       (!p.startsWith('website:ai-review:') ||
         (scope === 'website' &&

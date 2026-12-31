@@ -1,6 +1,7 @@
 import type { AuthenticatedUser } from './auth.types';
 
-export const RESERVED_USERNAMES = ['sunrise', 'mango'];
+export const BOSS_USERNAMES = ['sunrise', 'murphy'];
+export const RESERVED_USERNAMES = [...BOSS_USERNAMES, 'mango'];
 
 /** Reserved account privileges require the enabled headquarters ROOT identity. */
 export function isFullAdministrator(

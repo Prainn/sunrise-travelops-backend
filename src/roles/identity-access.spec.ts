@@ -1,5 +1,9 @@
 import type { UserIdentityEntity } from '../users/user-identity.entity';
-import { resolveIdentityAccess, type AccessSettings } from './identity-access';
+import {
+  identityDefaults,
+  resolveIdentityAccess,
+  type AccessSettings,
+} from './identity-access';
 
 describe('headquarters inquiry page settings', () => {
   const boss = {
@@ -7,6 +11,31 @@ describe('headquarters inquiry page settings', () => {
     scope: 'headquarters',
     roles: [{ code: 'BOSS', isEnabled: true }],
   } as UserIdentityEntity;
+
+  it.each(['sunrise', 'murphy'])(
+    'limits %s to published knowledge and chat',
+    (username) => {
+      const identity = { ...boss, username };
+      const { permissions, eligible } = identityDefaults(identity);
+      const knowledge = (code: string) => code.startsWith('website:knowledge:');
+      const expected = ['website:knowledge:list', 'website:knowledge:use'];
+      expect(permissions.filter(knowledge).sort()).toEqual(expected);
+      expect([...eligible].filter(knowledge).sort()).toEqual(expected);
+      const access = resolveIdentityAccess(identity, [], {
+        'website:knowledge:use': false,
+        'website:knowledge:edit': true,
+        'website:knowledge:review': true,
+      });
+      expect(access.permissions.filter(knowledge)).toEqual([
+        'website:knowledge:list',
+      ]);
+      const ordinary = identityDefaults({ ...identity, username: 'other' });
+      expect(permissions.filter((p) => !knowledge(p))).toEqual(
+        ordinary.permissions,
+      );
+      expect([...ordinary.eligible].filter(knowledge)).toEqual([]);
+    },
+  );
 
   it.each<
     [{ settings: AccessSettings; roleMenus: string[] }, boolean, boolean]
