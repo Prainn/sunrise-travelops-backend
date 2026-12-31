@@ -484,3 +484,37 @@ describe('区分格式元数据和未录入的业务信息', () => {
     );
   });
 });
+
+describe('询盘需求摘要的模型输出', () => {
+  it('接收纯文字列表，保留原始回复，表单始终使用字符串', () => {
+    const input = {
+      requirements: ['包车服务', '自行预订酒店', '9岁儿童素食', '英语导游'],
+    };
+    const report = jest.fn();
+    const summary = formDecoder(report).parse(input);
+    expect(summary).toEqual({
+      requirements: '包车服务；自行预订酒店；9岁儿童素食；英语导游',
+    });
+    expect(report).not.toHaveBeenCalled();
+    expect(input.requirements).toHaveLength(4);
+    expect(manualPatch.safeParse(input).success).toBe(false);
+    expect(
+      modelFields.parse({
+        type: 'json_object',
+        requirements: ['司机提供中文服务。'],
+      }),
+    ).toEqual({ requirements: '司机提供中文服务。' });
+  });
+  it('拒绝混合类型、空项和拼接后超长的摘要，不影响有效字段', () => {
+    for (const requirements of [
+      ['用车', { guide: '导游' }],
+      ['文本', ' '],
+      ['a'.repeat(10000), 'b'.repeat(10000)],
+    ]) {
+      const answer = modelFields.parse({ pax: 4, requirements });
+      expect(answer.pax).toBe(4);
+      expect(answer.requirements).toBeUndefined();
+      expect(readForm(answer, []).changes.join('')).toContain('需求摘要');
+    }
+  });
+});
