@@ -45,6 +45,11 @@ type Task = {
       issues: string[];
       changes: string[];
       coveredDays: number[];
+      locations: { day?: number; field: string; index?: number }[];
+      plan: Pick<
+        WebsiteItinerary,
+        'days' | 'duration' | 'title' | 'serviceDates' | 'startDate'
+      >;
     };
   };
   result: {
@@ -696,6 +701,26 @@ function dialogue(body: string) {
   }));
 }
 
+function checkCityDays(days: WebsiteItinerary['days'], count: number) {
+  assert.deepEqual(
+    days.map((d) => d.dayNumber),
+    Array.from({ length: count }, (_, i) => i + 1),
+  );
+  for (const day of days) {
+    for (const entries of [
+      day.items,
+      day.legs,
+      day.hotels,
+      day.meals,
+      day.services,
+      day.eventOrder,
+    ])
+      assert.deepEqual(entries, []);
+    assert.equal(day.guideLanguage, '');
+    assert(!day.internalRemark);
+  }
+}
+
 async function checkFormMessages(
   a: Actor,
   b: Actor,
@@ -812,7 +837,7 @@ async function checkFormMessages(
           number: 6,
           depart: 'Lijiang',
           end: '丽江',
-          internal: '保留第六天手填内容',
+          overnight: '丽江',
         },
       ],
     },
@@ -878,7 +903,7 @@ async function checkFormMessages(
     action: 'correct',
     requestId: randomUUID(),
     patch: {
-      days: [{ ...ready.payload.fields.days![2], internal: '内部提示' }],
+      days: [{ ...ready.payload.fields.days![2], overnight: '大理' }],
     },
   });
   assert.equal(edited.version, 3);
@@ -970,12 +995,11 @@ async function checkFormMessages(
     plan.days.map((d) => d.endCityId),
     [0, 1, 1, 2, 2, 2, 2, 0].map((i) => cities[i].id),
   );
-  assert.equal(plan.days[0].items[0].attractionId, attraction.id);
-  assert.equal(plan.days[0].items[0].feeState, 'UNKNOWN');
-  assert.equal(plan.days[2].internalRemark, '内部提示');
+  checkCityDays(plan.days, 8);
+  assert.equal(plan.days[2].overnightCityId, cities[1].id);
   assert.equal(plan.days[3].departCityId, cities[1].id);
-  assert.equal(plan.days[5].internalRemark, '保留第六天手填内容');
-  assert.equal(plan.days[7].legs[0].isAirportDropoff, true);
+  assert.equal(plan.days[5].overnightCityId, cities[2].id);
+  assert.equal(plan.days[5].departCityId, cities[2].id);
   const oldPath = forms + '/' + onlyAI.id;
   const missing = await h.call<Task>(a, 'PUT', oldPath, {
     action: 'correct',
@@ -1047,7 +1071,11 @@ async function checkFormMessages(
   });
 }
 
-async function checkPartialSchedule(a: Actor, stub: { output?: object }) {
+async function checkPartialSchedule(
+  a: Actor,
+  stub: { output?: object },
+  withCity: boolean,
+) {
   const sessionId = (await h.call(a, 'POST', base + '/sessions', {}, 201)).id;
   const turnId = randomUUID();
   await h.db.query(
@@ -1055,18 +1083,24 @@ async function checkPartialSchedule(a: Actor, stub: { output?: object }) {
     [
       turnId,
       sessionId,
-      '客户称呼：测试样例，来自马来西亚，三天，第二天去大理，其余待定。',
+      withCity
+        ? '客户称呼：测试样例，来自马来西亚，三天，第二天去大理，其余待定。'
+        : '客户称呼：测试样例，来自马来西亚，三天，城市待定，需要专车和英语导游。',
     ],
   );
   await h.db.query('UPDATE website_ai_sessions SET rounds=1 WHERE id=$1', [
     sessionId,
   ]);
-  const questions = ['第一天和第三天怎么安排？'];
+  const questions = [
+    withCity ? '第一天和第三天怎么安排？' : '想去哪几座城市？',
+  ];
   stub.output = {
     plannedDays: 3,
     country: '马来西亚',
-    requirements: '三天，第二天在大理。',
-    days: [{ number: 2, city: '大理', visits: [{ name: '客人指定的小店' }] }],
+    requirements: withCity ? '三天，第二天在大理。' : '三天，专车和英语导游。',
+    ...(withCity && {
+      days: [{ number: 2, city: '大理', visits: [{ name: '客人指定的小店' }] }],
+    }),
     text: questions.join('\n'),
   };
   const task = await h.call<Task>(
@@ -1086,7 +1120,7 @@ async function checkPartialSchedule(a: Actor, stub: { output?: object }) {
     JSON.stringify(task.payload.preview.issues),
   );
   assert.deepEqual(task.payload.preview.questions, questions);
-  assert.deepEqual(task.payload.preview.coveredDays, [2]);
+  assert.deepEqual(task.payload.preview.coveredDays, withCity ? [2] : []);
   const saved = await h.call<Task>(
     a,
     'POST',
@@ -1100,14 +1134,14 @@ async function checkPartialSchedule(a: Actor, stub: { output?: object }) {
     '/website/itineraries/' + saved.result.itineraryId,
   );
   assert.equal(plan.duration, 3);
-  assert.deepEqual(
-    plan.days.map((d) => d.dayNumber),
-    [1, 2, 3],
-  );
-  assert(!plan.days[0].departCityId && !plan.days[2].endCityId);
-  assert(plan.days[1].departCityId && plan.days[1].endCityId);
-  assert.equal(plan.days[1].items[0].attractionId, null);
-  assert.equal(plan.days[1].items[0].nameZh, '客人指定的小店');
+  checkCityDays(plan.days, 3);
+  for (const row of plan.days) {
+    const hasCity = withCity && row.dayNumber === 2;
+    assert.equal(Boolean(row.departCityId), hasCity);
+    assert.equal(Boolean(row.endCityId), hasCity);
+    assert.deepEqual(row.viaCityIds, []);
+    assert(!row.overnightCityId);
+  }
   assert(!JSON.stringify(plan).includes(questions[0]));
 }
 
@@ -1168,10 +1202,12 @@ async function checkLaterDuration(
   });
   assert.equal(stub.inputs.length, calls);
   assert(!manual.payload.fields.days?.length);
+  checkCityDays(manual.payload.preview.plan.days, 3);
   assert.deepEqual(manual.payload.preview.questions, ['几天？']);
   assert.equal(manual.payload.letterOptions, undefined);
   assert.equal(manual.payload.fields.originalMessage, options[1]);
   stub.output = {
+    letters: [{ id: 1, first: '马来西亚客人', last: '英语导游。' }],
     days: [
       {
         number: 1,
@@ -1204,23 +1240,30 @@ async function checkLaterDuration(
   assert(stub.inputs.at(-1)?.includes('几天？'));
   assert(stub.inputs.at(-1)?.includes('全程都在昆明'));
   assert.equal(next.payload.fields.days!.length, 3);
+  assert.equal(next.payload.fields.originalMessage, options[1]);
+  assert.deepEqual(next.payload.letterOptions, [
+    first.payload.letterOptions![0],
+  ]);
   for (const day of next.payload.fields.days!) {
     assert.equal(day.depart, '昆明');
     assert.equal(day.end, '昆明');
-    assert.equal(day.guide, '英语');
-    assert.equal(day.transport[0].mode, 'private_vehicle');
+    assert.deepEqual(Object.keys(day).sort(), [
+      'depart',
+      'end',
+      'number',
+      'overnight',
+      'via',
+    ]);
   }
+  checkCityDays(next.payload.preview.plan.days, 3);
   const url = base + '/forms/' + first.id;
   const typed = structuredClone(next.payload.fields.days![0]);
-  typed.transport[0].pickup = true;
-  const question = '这段车费怎么记？\n这段车费怎么记？';
+  typed.overnight = '大理';
+  const question = '第二天在哪里过夜？\n第二天在哪里过夜？';
   stub.output = {
     days: [
-      {
-        number: 1,
-        transport: [{ name: '专车', fee: 'SELF_PAY', pickup: false }],
-      },
-      { number: 2, transport: [] },
+      { number: 1, endCity: '大理', overnight: '昆明' },
+      { number: 2, departCity: '大理' },
     ],
     text: question,
   };
@@ -1228,18 +1271,17 @@ async function checkLaterDuration(
     action: 'correct',
     requestId: randomUUID(),
     version: next.version,
-    note: '调整费用和用车',
+    note: '第一天到大理，第二天从大理出发',
     patch: { days: [typed] },
   });
   const reopened = await h.call<Task>(a, 'GET', url);
   assert.deepEqual(reopened.payload, corrected.payload);
   assert.deepEqual(reopened.payload.previousFields?.days?.[0], typed);
   assert.deepEqual(reopened.payload.preview.questions, [question]);
-  assert.deepEqual(reopened.payload.fields.days![0].transport, [
-    { ...typed.transport[0], fee: 'SELF_PAY' },
-  ]);
-  assert.deepEqual(reopened.payload.fields.days![1].transport, []);
-  assert.equal(reopened.payload.previousFields?.days?.[1].transport.length, 1);
+  assert.deepEqual(reopened.payload.fields.days![0], { ...typed, end: '大理' });
+  assert.equal(reopened.payload.fields.days![1].depart, '大理');
+  assert.equal(reopened.payload.previousFields?.days?.[1].depart, '昆明');
+  assert(!stub.inputs.at(-1)?.includes('private_vehicle'));
   assert.equal(stub.inputs.length, calls + 2);
   const restored = await h.call<Task>(a, 'PUT', url, {
     action: 'correct',
@@ -1254,9 +1296,21 @@ async function checkLaterDuration(
     next.payload.fields.days![1],
   );
   assert.deepEqual(restored.payload.preview.questions, [question]);
+  assert.deepEqual(restored.payload.letterOptions, next.payload.letterOptions);
+  const accepted = await h.call<Task>(a, 'PUT', url, {
+    action: 'correct',
+    requestId: randomUUID(),
+    version: restored.version,
+    patch: { originalMessage: options[0] },
+  });
+  assert.equal(accepted.payload.fields.originalMessage, options[0]);
+  assert.equal(accepted.payload.letterOptions, undefined);
+  assert.deepEqual(accepted.payload.fields.days, restored.payload.fields.days);
+  assert.deepEqual(accepted.payload.preview.questions, [question]);
+  assert.equal(stub.inputs.length, calls + 2);
   await h.call(a, 'PUT', url, {
     action: 'cancel',
-    version: restored.version,
+    version: accepted.version,
   });
 }
 
@@ -1267,28 +1321,6 @@ async function checkTravelEntry(
 ) {
   const config = await h.get(WebsiteService).config(h.db.manager, 'website');
   const [origin, target] = config.cities;
-  const place = { ...config.attractions[0], descriptionZh: '公园里散步。' };
-  const second = {
-    ...place,
-    id: randomUUID(),
-    cityId: target.id,
-    nameZh: '古城',
-    nameEn: 'Old town',
-  };
-  const hotel = {
-    id: randomUUID(),
-    cityId: target.id,
-    nameZh: '洱海酒店',
-    nameEn: 'Lake',
-    status: 'enabled',
-    resourceId: null,
-    price: '0.00',
-  };
-  await h.db.query(
-    `UPDATE website_config_versions SET config=jsonb_set(jsonb_set(config,'{attractions}',$1),'{hotels}',$2)
-    WHERE version=$3 AND business_unit='website'`,
-    [JSON.stringify([place, second]), JSON.stringify([hotel]), config.version],
-  );
   const sessionId = (
     await h.call(
       a,
@@ -1326,7 +1358,6 @@ async function checkTravelEntry(
     ],
     contactChannel: 'Email',
     acquisitionSource: '独立站',
-    hotelStars: 4,
     plannedDays: 2,
     startDate: '2027-04-20',
     pax: 2,
@@ -1336,48 +1367,8 @@ async function checkTravelEntry(
         departCity: origin.nameZh,
         endCity: target.nameZh,
         overnight: target.nameZh,
-        guide: '英语',
-        internal: '上午翠湖',
-        visits: [
-          { name: place.nameZh, order: 2, description: '上午游览' },
-          { name: second.nameZh, order: 4, show: true },
-        ],
-        transport: [
-          {
-            name: '高铁二等座',
-            mode: 'hsr',
-            fromCity: origin.nameZh,
-            toCity: target.nameZh,
-            order: 1,
-          },
-          {
-            name: '专车接站',
-            mode: 'private_vehicle',
-            fromCity: target.nameZh,
-            toCity: target.nameZh,
-            order: 3,
-          },
-        ],
-        hotels: [
-          { name: hotel.nameZh, room: '双床房', stars: 4, breakfast: true },
-        ],
       },
-      {
-        number: 2,
-        departCity: target.nameZh,
-        endCity: target.nameZh,
-        noStay: true,
-        internal: '19:45 起飞',
-        transport: [
-          {
-            name: '送机',
-            mode: 'private_vehicle',
-            dropoff: true,
-            fromCity: target.nameZh,
-            toCity: target.nameZh,
-          },
-        ],
-      },
+      { number: 2, city: target.nameZh },
     ],
   };
   const task = await h.call<Task>(
@@ -1409,58 +1400,72 @@ async function checkTravelEntry(
   assert.equal(f.customerName, 'Lina Carter');
   assert.equal(f.country, '马来西亚');
   assert.equal(f.contactInfo, 'lc@example.test');
-  assert.equal(f.days![0].hotels[0].tier, 'B');
-  assert.equal(f.days![0].internal, '上午翠湖');
   const before = stub.inputs.length;
   const day = structuredClone(f.days![0]);
-  assert.equal(day.transport.length, 2);
-  const train = day.transport.find((t) => t.mode === 'hsr')!;
-  const first = day.visits[0];
-  assert.equal(train.order, 1);
-  assert.equal(first.order, 2);
-  assert.match(task.payload.preview.changes.join(' '), /路线不一致/);
-  const unchanged = await h.call<Task>(a, 'PUT', path, {
+  assert.deepEqual(day, {
+    number: 1,
+    depart: origin.nameZh,
+    via: [],
+    end: target.nameZh,
+    overnight: target.nameZh,
+  });
+  assert.equal(
+    task.payload.preview.plan.title,
+    origin.nameZh + '、' + target.nameZh + ' 2 日游',
+  );
+  checkCityDays(task.payload.preview.plan.days, 2);
+  const wrongScope = await h.call<Task>(a, 'PUT', path, {
     action: 'correct',
     requestId: randomUUID(),
     version: task.version,
+    patch: { destinations: [origin.nameZh] },
+  });
+  assert.equal(wrongScope.state, 'incomplete');
+  assert.equal(wrongScope.payload.preview.locations[0].field, 'destinations');
+  const unchanged = await h.call<Task>(a, 'PUT', path, {
+    action: 'correct',
+    requestId: randomUUID(),
+    version: wrongScope.version,
     patch: { destinations: [origin.nameZh, target.nameZh] },
   });
   assert.equal(unchanged.state, 'ready');
   assert.deepEqual(unchanged.payload.fields.days![0], day);
-  [first.order, train.order] = [train.order, first.order];
+  await h.call(
+    a,
+    'PUT',
+    path,
+    {
+      action: 'correct',
+      requestId: randomUUID(),
+      version: unchanged.version,
+      patch: { days: [{ ...day, guide: '英语' }] },
+    },
+    400,
+    'VALIDATION_ERROR',
+  );
   const fixed = await h.call<Task>(a, 'PUT', path, {
     action: 'correct',
     requestId: randomUUID(),
     version: unchanged.version,
-    patch: { days: [day] },
+    patch: { days: [{ ...day, overnight: '' }] },
   });
-  assert.doesNotMatch(fixed.payload.preview.changes.join(' '), /路线不一致/);
-  assert.equal(
-    fixed.state,
-    'ready',
-    JSON.stringify(fixed.payload.preview.issues),
-  );
+  assert.equal(fixed.state, 'ready');
   assert.equal(stub.inputs.length, before);
-  stub.output = {
-    days: [
-      { number: 1, transport: [{ name: '高铁二等座', fee: 'SELF_PAY' }] },
-      { number: 2, transport: [{ name: '送机', fee: 'OPTIONAL' }] },
-    ],
-  };
-  const priced = await h.call<Task>(a, 'PUT', path, {
+  stub.output = { days: [{ number: 1, overnight: target.nameZh }] };
+  const revised = await h.call<Task>(a, 'PUT', path, {
     action: 'correct',
     requestId: randomUUID(),
     version: fixed.version,
-    note: '只调整两段交通的费用',
+    note: '第一晚住在大理',
   });
-  assert.equal(priced.state, 'ready');
-  assert.deepEqual(priced.payload.previousFields, fixed.payload.fields);
-  assert.equal(priced.payload.fields.days![0].transport.length, 2);
+  assert.equal(revised.payload.fields.days![0].overnight, target.nameZh);
+  assert.equal(revised.payload.fields.days![0].depart, origin.nameZh);
+  assert.equal(revised.payload.fields.originalMessage, f.originalMessage);
   const saved = await h.call<Task>(
     a,
     'POST',
     path + '/confirm',
-    { confirm: true, version: priced.version },
+    { confirm: true, version: revised.version },
     201,
   );
   const inquiry = await h.call<WebsiteInquiry>(
@@ -1478,25 +1483,11 @@ async function checkTravelEntry(
     'GET',
     '/website/itineraries/' + saved.result.itineraryId,
   );
-  const [d, last] = days;
-  assert.equal(d.internalRemark, '上午翠湖');
-  assert.equal(d.legs.length, 2);
-  assert.deepEqual(d.eventOrder?.slice(1), [
-    d.items[0].id,
-    d.legs.find((l) => l.mode === 'hsr')!.id,
-    d.legs.find((l) => l.fromCityId === target.id)!.id,
-    d.items[1].id,
-    d.hotels[0].id,
-  ]);
-  assert.equal(d.items[0].descriptionZh, place.descriptionZh);
-  assert.equal(d.items[1].appears, false);
-  assert.equal(d.hotels[0].tier, 'B');
-  assert.equal(d.hotels[0].breakfastIncluded, true);
-  assert.equal(last.overnightCityId, null);
-  assert.equal(last.legs[0].isAirportDropoff, true);
-  assert.equal(last.legs[0].feeState, 'OPTIONAL');
-  assert.equal(last.legs[0].mode, 'private_vehicle');
-  assert.equal(d.legs.find((l) => l.mode === 'hsr')?.feeState, 'SELF_PAY');
+  checkCityDays(days, 2);
+  assert.equal(days[0].departCityId, origin.id);
+  assert.equal(days[0].endCityId, target.id);
+  assert.equal(days[0].overnightCityId, target.id);
+  assert.equal(days[1].overnightCityId, null);
   const page = await h.call<{ list: { id: string; searchSnippet: string }[] }>(
     a,
     'GET',
@@ -1521,37 +1512,20 @@ async function checkTravelEntry(
       startDate: '2027-04-20',
       serviceDates: null,
       status: 'draft',
-      hotelNights: 1,
+      hotelNights: 0,
     },
   ]);
 
-  // A planner can leave an optional question open and change a single night later.
-  const stay = {
-    depart: target.nameZh,
-    end: target.nameZh,
-    overnight: target.nameZh,
-    hotels: [
-      { name: hotel.nameZh, room: '双床房', tier: 'B', breakfast: true },
-    ],
-  };
-  const skip = { depart: target.nameZh, end: target.nameZh, noStay: true };
-  const modelStay = {
-    city: target.nameZh,
-    overnight: target.nameZh,
-    hotels: [{ name: hotel.nameZh, room: '双床房', stars: 4, breakfast: true }],
-  };
-  const optional = '第二晚还要安排酒店吗？';
+  const optional = '第三天在哪座城市？';
   stub.output = {
-    plannedDays: 3,
-    startDate: '2027-04-20',
     country: 'Malaysia',
-    requirements: '4月21日不住宿。',
-    text: optional,
+    plannedDays: 3,
+    requirements: '昆明、大理、丽江。',
     days: [
-      { ...modelStay, number: 1 },
-      { city: target.nameZh, noStay: true, number: 2 },
-      { city: target.nameZh, noStay: true, number: 3 },
+      { number: 1, city: origin.nameZh },
+      { number: 3, city: target.nameZh },
     ],
+    text: optional,
   };
   const pending = await h.call<Task>(
     a,
@@ -1571,7 +1545,7 @@ async function checkTravelEntry(
     JSON.stringify(pending.payload.preview.issues),
   );
   assert.deepEqual(pending.payload.preview.questions, [optional]);
-  assert.equal(pending.payload.fields.days![0].hotels[0].name, hotel.nameZh);
+  checkCityDays(pending.payload.preview.plan.days, 3);
   const update = (task: Task, body: object) =>
     h.call<Task>(a, 'PUT', next, {
       action: 'correct',
@@ -1579,127 +1553,45 @@ async function checkTravelEntry(
       version: task.version,
       ...body,
     });
-  const stale = await update(pending, {
-    patch: { days: [{ ...stay, number: 2 }] },
-  });
-  assert.equal(stale.state, 'ready');
-  assert.equal(stale.payload.fields.requirements, '4月21日不住宿。');
-  assert.deepEqual(stale.payload.preview.questions, [optional]);
+  const shortened = await update(pending, { patch: { plannedDays: 2 } });
+  assert.equal(shortened.state, 'ready');
+  assert.deepEqual(shortened.payload.preview.questions, [optional]);
+  checkCityDays(shortened.payload.preview.plan.days, 2);
+  assert.equal(shortened.payload.preview.plan.days[1].departCityId, '');
+  assert(
+    shortened.payload.preview.changes.some(
+      (line) => line.includes('第 3 天') && line.includes(target.nameZh),
+    ),
+  );
   stub.output = {
-    type: 'json_object',
-    requirements: '4月21日晚住洱海酒店，4月22日不住宿。',
-    days: [{ ...modelStay, number: 2 }],
-    text: '',
+    plannedDays: 3,
+    days: [
+      {
+        number: 2,
+        departCity: origin.nameZh,
+        via: ['丽江'],
+        endCity: target.nameZh,
+      },
+    ],
   };
-  const revised = await update(stale, {
-    note: '是的，跟第一晚一样。',
+  const included = await update(shortened, {
+    note: '还是三天，第二天经丽江去大理。',
   });
   assert(stub.inputs.at(-1)?.includes(optional));
-  assert.deepEqual(revised.payload.preview.questions, []);
-  assert.equal(
-    revised.state,
-    'ready',
-    JSON.stringify(revised.payload.preview.issues),
-  );
-  assert(!('type' in revised.payload.fields));
-  assert.equal(
-    revised.payload.fields.days?.flatMap((day) => day.hotels).length,
-    2,
-  );
-  const gap = await update(revised, {
-    patch: {
-      days: [{ ...skip, number: 2 }],
-      serviceDates: ['2027-04-20', '2027-04-21', '2027-04-23'],
-      requirements: '4月21日之后有服务空档。',
-    },
-  });
-  assert.equal(gap.state, 'ready', JSON.stringify(gap.payload.preview.issues));
-  const noHotels = await update(gap, {
-    patch: {
-      days: [{ ...skip, number: 1 }],
-      serviceDates: null,
-      requirements: '全程自订住宿。',
-    },
-  });
-  assert.equal(
-    noHotels.state,
-    'ready',
-    JSON.stringify(noHotels.payload.preview.issues),
-  );
-  const undecidedNight = {
-    ...stay,
-    hotels: [{ name: hotel.nameZh, tier: 'B', room: '双床房' }],
-  };
-  const awaiting = await update(noHotels, {
-    patch: {
-      requirements: '两晚住洱海酒店，早餐未定。',
-      days: [
-        {
-          ...undecidedNight,
-          number: 1,
-          transport: [
-            {
-              name: '专车去古城',
-              mode: 'private_vehicle',
-              from: target.nameZh,
-              to: target.nameZh,
-            },
-          ],
-        },
-        { ...undecidedNight, number: 2 },
-      ],
-    },
-  });
-  assert.equal(awaiting.state, 'incomplete');
-  assert.match(
-    awaiting.payload.preview.issues.join(' '),
-    /D1 .*含早.*D2 .*含早/,
-  );
-  assert.equal(
-    awaiting.payload.fields.days![0].transport[0].name,
-    '专车去古城',
-  );
-  assert.equal(awaiting.payload.fields.days![0].visits.length, 0);
-  stub.output = {
-    requirements: '两晚住洱海酒店，含早餐。',
-    days: [{ number: 1, hotels: [{ name: hotel.nameZh }] }],
-  };
-  const included = await update(awaiting, {
-    note: '第一晚也用洱海酒店，其他保持原样。',
-    patch: {
-      days: [
-        {
-          ...awaiting.payload.fields.days![0],
-          hotels: stay.hotels,
-          visits: [{ name: second.nameZh }],
-        },
-        { ...stay, number: 2 },
-      ],
-    },
-  });
+  assert.deepEqual(included.payload.preview.questions, []);
   assert.equal(
     included.state,
     'ready',
     JSON.stringify(included.payload.preview.issues),
   );
-  assert.equal(
-    included.payload.fields.requirements,
-    '两晚住洱海酒店，含早餐。',
-  );
-  assert.deepEqual(
-    included.payload.fields.days![0].transport,
-    awaiting.payload.fields.days![0].transport,
-  );
-  assert.equal(included.payload.fields.days![0].hotels[0].breakfast, true);
-  assert.equal(included.payload.fields.days![0].visits[0].name, second.nameZh);
-  assert.equal(included.payload.fields.days![0].overnight, target.nameZh);
-  assert.doesNotMatch(
-    included.payload.preview.changes.join(' '),
-    /只写在用车安排/,
-  );
+  checkCityDays(included.payload.preview.plan.days, 3);
+  assert.deepEqual(included.payload.preview.plan.days[1].viaCityIds, [
+    config.cities[2].id,
+  ]);
+  assert.equal(included.payload.preview.plan.days[2].endCityId, target.id);
   stub.noBalance = true;
   const failed = await update(included, {
-    note: '更正导游语言',
+    note: '更正第二天的城市',
     patch: { title: '手填标题' },
   });
   assert.equal(failed.state, 'ready');
@@ -1721,7 +1613,7 @@ async function checkTravelEntry(
   const used = stub.inputs.length;
   const repaired = await update(failed, {
     patch: {
-      days: [{ ...failed.payload.fields.days![0], guide: '英语' }],
+      days: [{ ...failed.payload.fields.days![0], overnight: origin.nameZh }],
     },
   });
   assert.equal(
@@ -1729,7 +1621,7 @@ async function checkTravelEntry(
     'ready',
     JSON.stringify(repaired.payload.preview.issues),
   );
-  assert.equal(repaired.payload.fields.days![0].guide, '英语');
+  assert.equal(repaired.payload.fields.days![0].overnight, origin.nameZh);
   assert.equal(stub.inputs.length, used);
   stub.noBalance = false;
   await h.call(a, 'PUT', next, { version: repaired.version, action: 'cancel' });
@@ -1779,12 +1671,10 @@ async function checkTravelEntry(
       pax: 2,
       requirements: '仅两天导游，交通和住宿自理。',
       title: '两日英语导游',
-      days: [1, 2].map((number) => ({
-        ...skip,
-        number,
-        guide: '英语',
-        visits: [{ name: second.nameZh }],
-      })),
+      days: [
+        { number: 1, depart: origin.nameZh, end: origin.nameZh },
+        { number: 2, depart: target.nameZh, end: target.nameZh },
+      ],
     },
   });
   assert.equal(
@@ -1799,6 +1689,17 @@ async function checkTravelEntry(
     { version: prepared.version, confirm: true },
     201,
   );
+  const gap = await h.call<WebsiteItinerary>(
+    a,
+    'GET',
+    '/website/itineraries/' + made.result.itineraryId,
+  );
+  assert.deepEqual(gap.serviceDates, dates);
+  checkCityDays(gap.days, 2);
+  assert.deepEqual(
+    gap.days.map((d) => d.departCityId),
+    [origin.id, target.id],
+  );
   assert.deepEqual((await receipt()).results, [
     {
       ...made.result,
@@ -1810,6 +1711,91 @@ async function checkTravelEntry(
     },
   ]);
   stub.noBalance = false;
+
+  // Append to the saved inquiry using its calendar, never its private text.
+  const existing = await h.call<WebsiteInquiry>(
+    a,
+    'GET',
+    '/website/inquiries/' + made.result.inquiryId,
+  );
+  stub.output = {
+    plannedDays: 5,
+    requirements: '不修改原询盘',
+    days: [
+      { number: 2, city: target.nameZh },
+      { number: 1, city: origin.nameZh },
+    ],
+  };
+  const append = await h.call<Task>(
+    a,
+    'POST',
+    base + '/forms',
+    {
+      requestId: randomUUID(),
+      sessionId,
+      inquiryId: existing.id,
+      messages: [{ turnId: blockedTurn.id, role: 'user' }],
+    },
+    201,
+  );
+  const originalInput = dialogue(stub.inputs.at(-1)!)[0].data;
+  assert.deepEqual(originalInput.inquiry, {
+    plannedDays: 2,
+    startDate: dates[0],
+    serviceDates: dates,
+  });
+  assert(!stub.inputs.at(-1)?.includes(existing.requirements));
+  assert(!stub.inputs.at(-1)?.includes(existing.customerName));
+  assert.equal(append.state, 'incomplete');
+  assert.equal(append.payload.preview.locations[0].field, 'inquiryCalendar');
+  checkCityDays(append.payload.preview.plan.days, 2);
+  const callsAtConflict = stub.inputs.length;
+  const appendPath = base + '/forms/' + append.id;
+  const checked = await h.call<Task>(a, 'PUT', appendPath, {
+    action: 'correct',
+    requestId: randomUUID(),
+    version: append.version,
+    patch: { plannedDays: 2, startDate: dates[0], serviceDates: dates },
+  });
+  assert.equal(
+    checked.state,
+    'ready',
+    JSON.stringify(checked.payload.preview.issues),
+  );
+  assert.equal(stub.inputs.length, callsAtConflict);
+  const accepted = await h.call<Task>(
+    a,
+    'POST',
+    appendPath + '/confirm',
+    { version: checked.version, confirm: true },
+    201,
+  );
+  assert.equal(accepted.result.inquiryId, existing.id);
+  assert.notEqual(accepted.result.itineraryId, gap.id);
+  const nextPlan = await h.call<WebsiteItinerary>(
+    a,
+    'GET',
+    '/website/itineraries/' + accepted.result.itineraryId,
+  );
+  checkCityDays(nextPlan.days, 2);
+  assert.deepEqual(nextPlan.serviceDates, dates);
+  assert.deepEqual(
+    nextPlan.days.map((d) => d.endCityId),
+    [origin.id, target.id],
+  );
+  const afterAppend = await h.call<WebsiteInquiry>(
+    a,
+    'GET',
+    '/website/inquiries/' + existing.id,
+  );
+  assert.equal(afterAppend.requirements, existing.requirements);
+  assert.deepEqual(afterAppend.serviceDates, dates);
+  const originalPlan = await h.call<WebsiteItinerary>(
+    a,
+    'GET',
+    '/website/itineraries/' + gap.id,
+  );
+  assert.deepEqual(originalPlan.days, gap.days);
 }
 
 async function main() {
@@ -2930,14 +2916,6 @@ async function main() {
             number: 1,
             through: 2,
             city: '测试城',
-            transport: [
-              {
-                name: '专车',
-                mode: 'private_vehicle',
-                fromCity: '测试城',
-                toCity: '测试城',
-              },
-            ],
           },
         ],
         text: '客人从哪里来？',
@@ -3014,7 +2992,7 @@ async function main() {
       formStub.output = {
         ...formStub.output,
         country: '马来西亚',
-        visits: [{ name: '没有指定日期的景点' }],
+        via: ['没有指定日期的城市'],
         text: '还需要安排酒店吗？',
       };
       const selection = choose('user');
@@ -3049,7 +3027,7 @@ async function main() {
       assert.equal(preview.payload.fields.days!.length, 2);
       assert(
         preview.payload.fields.days!.every(
-          (day) => day.transport[0].mode === 'private_vehicle',
+          (day) => day.depart === '测试城' && day.end === '测试城',
         ),
       );
       const formUrl = formsPath + '/' + preview.id;
@@ -3061,12 +3039,12 @@ async function main() {
       );
       assert.deepEqual(extracted.fields, preview.payload.fields);
       assert.deepEqual(extracted.invalidFields, [
-        { path: ['visits'], code: 'missing_day' },
+        { path: ['via'], code: 'missing_day' },
       ]);
-      assert(preview.payload.fields.days?.every((d) => d.visits.length === 0));
+      assert(preview.payload.fields.days?.every((d) => d.via.length === 0));
       assert(
         preview.payload.preview.changes.some((line) =>
-          line.includes('1 项景点'),
+          line.includes('1 项途经城市'),
         ),
       );
       assert.equal(extracted.rawReply, JSON.stringify(formStub.output));
@@ -3074,7 +3052,7 @@ async function main() {
       const initial = dialogue(formStub.inputs.at(-1)!);
       assert.equal(initial.length, 1);
       assert(!formStub.inputs.at(-1)!.includes('最后再补一天'));
-      const hotelReply = '自己订，第二天改成法语。联系 test@example.test';
+      const hotelReply = '自己订，第二晚住测试城。联系 test@example.test';
       const rideQuestion = '用车要调整吗？';
       const correction = {
         action: 'correct',
@@ -3083,7 +3061,7 @@ async function main() {
         note: hotelReply,
       };
       formStub.output = {
-        days: [{ number: 2, guide: '法语', internal: 77 }],
+        days: [{ number: 2, overnight: '测试城', via: 77 }],
         'days[1].city': '未指定的地点',
         text: rideQuestion,
       };
@@ -3091,7 +3069,7 @@ async function main() {
       assert.deepEqual(first.payload.questionsBefore, {
         0: preview.payload.preview.questions,
       });
-      assert.equal(first.payload.fields.days![1].guide, '法语');
+      assert.equal(first.payload.fields.days![1].overnight, '测试城');
       const changed = await h.call<RecordDetail>(
         a,
         'GET',
@@ -3100,22 +3078,22 @@ async function main() {
       assert.equal(changed.question, correction.note);
       assert.equal(changed.rawReply, JSON.stringify(formStub.output));
       assert.deepEqual(changed.invalidFields, [
-        { code: 'invalid_type', path: ['days', 0, 'internal'] },
+        { code: 'invalid_type', path: ['days', 0, 'via'] },
         { code: 'unmapped_field', path: ['days[1].city'] },
       ]);
       assert.deepEqual(changed.before, preview.payload.fields);
       assert.deepEqual(changed.fields, first.payload.fields);
       assert.deepEqual(changed.decoded, {
-        days: [{ number: 2, guide: '法语' }],
+        days: [{ number: 2, overnight: '测试城' }],
         text: rideQuestion,
         formatIssues: [
-          '第 2 天 · 内部备注格式不符，请核对。',
-          '「days[1].city」没有对应的表单字段，未填入。请对照原话核对。',
+          '第 2 天 · 途经城市格式不符，请核对。',
+          '部分内容没有对应的填写位置，请对照所选消息核对。',
         ],
       });
       assert(
         first.payload.preview.changes.includes(
-          '第 2 天 · 内部备注格式不符，请核对。',
+          '第 2 天 · 途经城市格式不符，请核对。',
         ),
       );
       assert.deepEqual(first.payload.preview.questions, [rideQuestion]);
@@ -3168,7 +3146,7 @@ async function main() {
         1: [rideQuestion],
       });
       assert.deepEqual(second.payload.preview.questions, []);
-      assert.equal(second.payload.fields.days![1].guide, '法语');
+      assert.equal(second.payload.fields.days![1].overnight, '测试城');
       assert(
         second.payload.preview.changes.includes(
           '这次补充后，表单内容没有变化。',
@@ -3177,8 +3155,8 @@ async function main() {
       const prior = dialogue(formStub.inputs.at(-1)!).at(-2)!;
       assert.equal(prior.role, 'assistant');
       assert.equal(prior.data.text, rideQuestion);
-      assert.equal(prior.data.title, '手填标题');
-      assert.equal((prior.data as Fields).days![1].guide, '法语');
+      assert(!('title' in prior.data));
+      assert.equal((prior.data as Fields).days![1].overnight, '测试城');
       assert(!('customerName' in prior.data));
       assert(!('contactInfo' in prior.data));
       assert(!('originalMessage' in prior.data));
@@ -3207,7 +3185,7 @@ async function main() {
         text: preview.payload.preview.questions[0],
       });
       assert.deepEqual(turns[2].data, {
-        note: '自己订，第二天改成法语。联系 [联系方式已隐藏]',
+        note: '自己订，第二晚住测试城。联系 [联系方式已隐藏]',
       });
       assert.deepEqual(turns[3].data, { text: rideQuestion });
       assert.deepEqual(turns[4].data, { note: '不变。' });
@@ -3225,8 +3203,8 @@ async function main() {
         ),
       );
       const current = turns[5].data as Fields;
-      assert.equal(current.title, '手填标题');
-      assert.equal(current.days![1].guide, '法语');
+      assert(!('title' in current));
+      assert.equal(current.days![1].overnight, '测试城');
       assert.deepEqual(third.payload.corrections, [
         hotelReply,
         '不变。',
@@ -3287,7 +3265,8 @@ async function main() {
         '/website/itineraries/' + saved.result.itineraryId,
       );
       assert.equal(created.duration, 2);
-      assert(created.days.every((day) => day.legs.length === 1));
+      checkCityDays(created.days, 2);
+      assert.equal(created.title, '手填标题');
       const savedUrl = recordPath(destination.id, thirdId);
       const final = await h.call<RecordDetail>(a, 'GET', savedUrl);
       assert.deepEqual(final.saved?.plan.days, created.days);
@@ -3441,7 +3420,8 @@ async function main() {
     }
     formStub.output = { requirements: '云南游' };
     await checkFormMessages(a, b, formStub);
-    await checkPartialSchedule(a, formStub);
+    await checkPartialSchedule(a, formStub, true);
+    await checkPartialSchedule(a, formStub, false);
     await checkLaterDuration(a, formStub);
     await checkTravelEntry(a, b, formStub);
     await checkBilling(admin, manager, settings);

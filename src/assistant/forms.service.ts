@@ -11,13 +11,14 @@ import { Models } from './models.service';
 import { ReviewFailure } from '../ai-review/deepseek';
 import { Chat, initialTitle, writable } from './chat.service';
 import {
-  fields,
+  manualPatch,
+  editedFields,
+  cityDay,
   mergeManualDays,
   merge,
   preview,
   type Fields,
 } from './form-preview';
-import { reconcile } from './form-arrangements';
 import {
   modelFields,
   formDecoder,
@@ -97,7 +98,14 @@ type Job = {
   note?: string;
   patch?: Fields;
   previous?: Task;
+  calendar?: Pick<Fields, 'plannedDays' | 'startDate' | 'serviceDates'>;
 };
+
+function inquiryCalendar(existing?: Job['calendar']) {
+  if (!existing) return;
+  const { plannedDays, startDate, serviceDates } = existing;
+  return { plannedDays, startDate, serviceDates };
+}
 
 function managesWebsite(u: User) {
   return (
@@ -296,7 +304,7 @@ export class Forms {
       );
       if (existing) return this.get(u, existing.id, m);
       writable(s);
-      await this.access(m, u, q);
+      const target = await this.access(m, u, q);
       const turns = await this.chat.formTurns(
         m,
         u,
@@ -343,7 +351,13 @@ export class Forms {
         "INSERT INTO website_ai_forms(id,session_id,owner_id,identity_id,state,payload) VALUES ($1,$2,$3,$4,'processing',$5)",
         [q.requestId, s.id, u.id, u.identityId, payload],
       );
-      return { id: q.requestId, version: 1, payload, turn };
+      return {
+        id: q.requestId,
+        version: 1,
+        payload,
+        turn,
+        calendar: inquiryCalendar(target.existing),
+      };
     });
     return 'turn' in job ? this.fill(u, job) : job;
   }
@@ -361,13 +375,11 @@ export class Forms {
       },
     } = job;
     const previousQuestions = job.payload.preview?.questions ?? [];
-    const tier = job.payload.preview?.requestedTier ?? undefined;
     const draft = structuredClone(patch ? merge(before, patch) : before);
     if (job.previous && !note)
       return {
         fields: draft,
         changes: [],
-        tier,
         questions: previousQuestions,
       };
 
@@ -383,7 +395,15 @@ export class Forms {
           .map((m) => m.text)
           .join('\n'),
     );
-    const hasCustomerName = !!(personal.customerName || draft.customerName);
+    const hasCustomerName = !!(
+      job.calendar ||
+      personal.customerName ||
+      draft.customerName
+    );
+    const context = {
+      hasCustomerName,
+      ...(job.calendar && { inquiry: job.calendar }),
+    };
     try {
       const result = await this.models.json(
         {
@@ -394,9 +414,7 @@ export class Forms {
           turnId: turn.id,
         },
         prompt,
-        note
-          ? { note, hasCustomerName }
-          : { messages: selected, hasCustomerName },
+        note ? { note, ...context } : { messages: selected, ...context },
         record
           ? formDecoder((issues) => {
               record.invalidFields = issues.map(({ path, code }) => ({
@@ -409,25 +427,28 @@ export class Forms {
         note ? formHistory(selected, corrections, draft, questionsBefore) : [],
         record,
       );
-      const part = readForm(result, selected, note ? draft : undefined);
+      const part = readForm(
+        result,
+        selected,
+        note ? draft : undefined,
+        job.calendar?.serviceDates,
+      );
       if (record) {
         record.mapped = structuredClone({
           fields: part.values,
-          tier: part.tier,
           originals: [...part.originals],
           questions: part.questions,
         });
         record.stage = 'merge';
       }
       const f = merge(draft, part.values);
-      const letter = [...part.originals].join('\n\n');
+      const { letter } = part;
       if (letter.length > 20000)
         part.changes.push('客户来信超过 20,000 字，可从所选消息中摘录原文。');
       else if (letter && !draft.originalMessage) f.originalMessage = letter;
       return {
         fields: merge(f, personal),
         letterOptions: part.letterOptions,
-        tier: part.tier ?? tier,
         changes: part.changes,
         questions: part.questions,
       };
@@ -443,7 +464,6 @@ export class Forms {
       if (record) record.problem = issue;
       return {
         fields: merge(draft, personal),
-        tier,
         changes: [issue],
         // Earlier questions are already paired with this note in the history.
         // A failed request did not produce another assistant reply.
@@ -477,7 +497,6 @@ export class Forms {
       const {
         fields: f,
         letterOptions,
-        tier,
         changes,
         questions,
       } = await this.extract(u, job, record);
@@ -509,7 +528,6 @@ export class Forms {
             )
           : f;
         if (!job.previous && !target.existing) normalizeServiceDates(extracted);
-        reconcile(extracted, payload.fields, { patch });
         if (q.source) {
           extracted.contactChannel =
             q.source.channel === 'mail' ? 'Email' : 'WhatsApp';
@@ -524,7 +542,7 @@ export class Forms {
           config,
           target,
           catalog,
-          { changes, tier, questions },
+          { changes, questions },
         );
         const unchanged =
           !!job.note && isDeepStrictEqual(extracted, payload.fields);
@@ -561,7 +579,9 @@ export class Forms {
             : undefined,
           letterOptions:
             letterOptions ??
-            (extracted.originalMessage ? undefined : payload.letterOptions),
+            (extracted.originalMessage === payload.fields.originalMessage
+              ? payload.letterOptions
+              : undefined),
           preview: result,
         };
         await m.query(
@@ -629,7 +649,7 @@ export class Forms {
             action: z.literal('correct'),
             requestId: uuid,
             note: text.optional(),
-            patch: fields.optional(),
+            patch: manualPatch.optional(),
           })
           .refine(
             (v) => v.note || (v.patch && Object.keys(v.patch).length),
@@ -659,7 +679,7 @@ export class Forms {
       }
       if (t.state === 'processing') fail('正在生成预览，请稍候');
       await this.models.enabled('assistant');
-      await this.access(m, u, p.start);
+      const target = await this.access(m, u, p.start);
       await this.checkAnswers(m, u, p);
       if (q.action === 'move') {
         if (q.sessionId === t.session_id) fail('请选择另一会话', 400);
@@ -702,8 +722,9 @@ export class Forms {
         turn,
         payload,
         note: q.note,
-        patch: q.patch,
+        patch: q.patch && editedFields(p.fields, q.patch),
         previous: t,
+        calendar: inquiryCalendar(target.existing),
       };
     });
     return 'turn' in job ? this.fill(u, job) : job;
@@ -751,7 +772,12 @@ export class Forms {
       )
         fail('询盘归属已变化', 403);
       checkVersion(target.version, plan.inquiryVersion);
-      const draft = await this.site.createItinerary(target.id, plan, u, m);
+      const draft = await this.site.createItinerary(
+        target.id,
+        { ...plan, days: plan.days.map(cityDay) },
+        u,
+        m,
+      );
       const result = {
         inquiryId: target.id,
         code: target.code,

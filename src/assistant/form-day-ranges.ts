@@ -9,8 +9,8 @@ type Interval = {
 };
 
 // Expand the model's inclusive service-day intervals, without parsing prose.
-// A shared boundary joins two adjacent stays. Other duplicates remain visible
-// to the form validator rather than silently replacing a day.
+// An explicit shared boundary joins two stays. A different city on the next
+// day alone does not specify a transfer or an earlier departure city.
 export function expandDays<T extends Interval>(
   rows: T[],
   dates?: string[] | null,
@@ -56,15 +56,11 @@ export function expandDays<T extends Interval>(
             '填写，请核对。',
         );
       }
-      const connected =
-        prior?.number === number - 1 && consecutiveServiceDays(dates, number);
       days.push({
         ...row,
         number,
         ...(row.city && {
-          depart: shared
-            ? previousCity
-            : row.depart || (connected && previousCity) || row.city,
+          depart: shared ? previousCity : row.depart || row.city,
           end: city,
         }),
       });

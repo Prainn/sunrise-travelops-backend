@@ -447,7 +447,7 @@ export class AssistantController {
     'website:inquiry:list',
   )
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '核对选中的计调消息和助手回复' })
+  @ApiOperation({ summary: '从所选消息核对询盘和每天的城市' })
   @ApiBody({
     schema: {
       type: 'object',
@@ -525,7 +525,30 @@ export class AssistantController {
         },
         patch: {
           type: 'object',
-          description: '手填字段和完整的修改日，优先于同次补充的提取值',
+          description: '修改询盘、标题或每日城市。同轮手改的字段优先。',
+          properties: {
+            days: {
+              type: 'array',
+              maxItems: 365,
+              description: '按服务日序号提交城市，省略的城市保持原值。',
+              items: {
+                type: 'object',
+                required: ['number'],
+                additionalProperties: false,
+                properties: {
+                  number: { type: 'integer', minimum: 1, maximum: 365 },
+                  depart: { type: 'string', maxLength: 150 },
+                  via: {
+                    type: 'array',
+                    maxItems: 365,
+                    items: { type: 'string', maxLength: 150 },
+                  },
+                  end: { type: 'string', maxLength: 150 },
+                  overnight: { type: 'string', maxLength: 150 },
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -544,7 +567,7 @@ export class AssistantController {
     'website:inquiry:list',
   )
   @Header('Cache-Control', 'private, no-store')
-  @ApiOperation({ summary: '确认创建行程' })
+  @ApiOperation({ summary: '确认询盘并按服务日和城市创建行程草稿' })
   @ApiBody({ schema: { type: 'object' } })
   confirm(
     @CurrentUser() u: User,

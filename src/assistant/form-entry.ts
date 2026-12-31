@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { consecutiveServiceDays } from '../website/website-service-dates';
 import type { Fields } from './form-preview';
 
-export const entryPrompt = `任务：和计调一起填写询盘和行程。根据现有资料，向计调询问填表还缺的必要信息。
-输入：user 是计调，assistant 是助手，text 是发言原文。summary 是历史摘要。hasCustomerName 表示本地已有称呼。询盘需要客户称呼、客源国家或地区、服务日期或天数、客户需求。行程草稿可按已有安排填写。
+export const entryPrompt = `任务：和计调一起填写询盘和每天的城市，向计调询问缺少的必要信息。
+输入：user 是计调，assistant 是助手，text 是发言原文。summary 是历史摘要。hasCustomerName 表示本地已有称呼。询盘需要客户称呼、客源国家或地区、服务日期或天数、客户需求。行程按服务日记录城市。
 输出：JSON {text:给计调的提问原文，没有问题时为空字符串}。`;
 
 export const entryFields = z.object({ text: z.string() });
