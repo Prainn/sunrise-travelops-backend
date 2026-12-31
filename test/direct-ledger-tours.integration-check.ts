@@ -218,6 +218,7 @@ async function main() {
           directLedgerId: string;
           directLedgerOrderNo: string;
           canEdit: boolean;
+          canAssignGuide: boolean;
           canCancel: boolean;
         }
       >(operator, 'GET', `/tours/${created.tours[0].id}`);
@@ -226,6 +227,7 @@ async function main() {
       assert.equal(createdTour.collectCoordinatorId, collector.id);
       assert.equal(createdTour.operatorId, operator.id);
       assert.equal(createdTour.canEdit, true);
+      assert.equal(createdTour.canAssignGuide, true);
       assert.equal(createdTour.canCancel, false);
       await h.call(
         operator,
@@ -236,6 +238,66 @@ async function main() {
         'AUTH_FORBIDDEN',
       );
       pass(`${unit} 已成团新增原子生成团，继承台账人员，计调不能撤销`);
+      const path = `/tours/${createdTour.id}`;
+      const [guide] = await h.db.query<{ id: string }[]>(
+        "INSERT INTO resource_guide_people(code,name,language) VALUES($1,'Test Guide','English') RETURNING id",
+        [randomUUID()],
+      );
+      const segment = {
+        guideId: guide.id,
+        language: 'English',
+        serviceStartDate: tour.startDate,
+        serviceEndDate: tour.startDate,
+        remark: '接团',
+      };
+      const patch = {
+        version: 1,
+        operatorId: operator.id,
+        adults: 2,
+        children: 0,
+        leaders: 0,
+        shopping: false,
+        scheduleMode: 'manual',
+        pickupAt: tour.pickupAt,
+        dropAt: tour.dropAt,
+        guideServices: [segment],
+      };
+      await h.call(collector, 'PUT', path, patch, 403, 'AUTH_FORBIDDEN');
+      await h.call(operator, 'PUT', path, patch);
+      const visible = await h.call<{
+        canEdit: boolean;
+        canAssignGuide: boolean;
+        guideServices: Array<{
+          id: string;
+          guideId: string;
+          updatedAt: string;
+        }>;
+        version: number;
+      }>(collector, 'GET', path);
+      assert.equal(visible.canEdit, true);
+      assert.equal(visible.canAssignGuide, false);
+      assert.equal(visible.guideServices[0].guideId, guide.id);
+      const edit = {
+        ...patch,
+        version: visible.version,
+        guideServices: [{ ...segment, id: visible.guideServices[0].id }],
+      };
+      await h.call(
+        collector,
+        'PUT',
+        path,
+        { ...edit, guideServices: [] },
+        403,
+        'AUTH_FORBIDDEN',
+      );
+      const updatedTour = await h.call<typeof visible>(collector, 'PUT', path, {
+        ...edit,
+        adults: 3,
+      });
+      assert.deepEqual(updatedTour.guideServices, visible.guideServices);
+      pass(
+        `${unit} 操作计调安排导游，收客计调可查看及编辑人数，不能新增或移除导游`,
+      );
       for (const actor of [unrelated, root, admin, resource])
         await h.call(
           actor,
@@ -490,7 +552,7 @@ async function main() {
         manager,
         'POST',
         `/tours/${createdTour.id}/cancel`,
-        { version: 1, reason: '   ' },
+        { version: updatedTour.version, reason: '   ' },
         400,
         'VALIDATION_ERROR',
       );

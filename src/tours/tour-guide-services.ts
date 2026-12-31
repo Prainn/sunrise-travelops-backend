@@ -111,13 +111,14 @@ export async function lockServiceGuides(
   );
 }
 
-/** Caller holds the tour row for updates. All old/new guides are locked before checking anything. */
+/** The caller locks the tour. A read-only round trip must not rewrite or reconfirm services. */
 export async function prepareGuideServices(
   manager: EntityManager,
   tourId: string | null,
   inputs: TourGuideServiceInputDto[],
+  canAssign: boolean,
   onChange?: GuideServiceChangeHandler,
-): Promise<PreparedService[]> {
+): Promise<PreparedService[] | null> {
   const stored = tourId
     ? await manager.query<StoredService[]>(
         `SELECT id,guide_id,guide_name,guide_code,language,remark,conflict_confirmation,
@@ -128,6 +129,30 @@ export async function prepareGuideServices(
       )
     : [];
   const byId = new Map(stored.map((s) => [s.id, s]));
+  if (!canAssign) {
+    const unchanged =
+      inputs.length === stored.length &&
+      inputs.every((input) => {
+        const old = input.id && byId.get(input.id);
+        if (!old) return false;
+        byId.delete(old.id);
+        return (
+          old.guide_id === input.guideId &&
+          old.language === input.language &&
+          old.service_start_at.slice(0, 10) === input.serviceStartDate &&
+          old.service_end_at.slice(0, 10) === input.serviceEndDate &&
+          old.remark === input.remark &&
+          !input.scheduleConflictToken
+        );
+      });
+    if (!unchanged)
+      throw new BusinessException({
+        code: ErrorCode.AUTH_FORBIDDEN,
+        status: HttpStatus.FORBIDDEN,
+        message: '当前账号只能查看本团的导游安排',
+      });
+    return null;
+  }
   const seen = new Set<string>();
   const guides = await lockServiceGuides(manager, [
     ...stored.map((s) => s.guide_id),

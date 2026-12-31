@@ -1571,6 +1571,21 @@ async function main() {
       assert.partialDeepStrictEqual(edited.list[0], {
         searchSnippet: 'edited across pages',
       });
+      const searchDetail = async (keyword: string) =>
+        (
+          await call<{ searchMatches?: { id: string; seq: string }[] }>(
+            manager,
+            'GET',
+            '/whatsapp/conversations/' +
+              current.id +
+              '?keyword=' +
+              encodeURIComponent(keyword),
+          )
+        ).searchMatches;
+      assert.deepEqual(await searchDetail('EDITED across'), [original]);
+      assert.equal((await searchDetail('unrelated'))?.length, 120);
+      assert.equal(await searchDetail('  '), undefined);
+      assert.deepEqual(await searchDetail('Superseded itinerary'), []);
       await h.page(manager, search('Superseded itinerary'), []);
       await h.page(manager, search('wamid.page-original'), []);
       await h.page(manager, search('unrelated'), [current.id], 1);
@@ -1603,8 +1618,14 @@ async function main() {
         searchSnippet: '选择接机',
       });
       await h.page(manager, search('opaque-key'), []);
-      await insert('text', null, null, 'Hello, if this works for you');
-      await insert('text', null, null, 'HELLO, IF you prefer');
+      const earlier = await insert(
+        'text',
+        null,
+        null,
+        'Hello, if this works for you',
+      );
+      const latest = await insert('text', null, null, 'HELLO, IF you prefer');
+      assert.deepEqual(await searchDetail(' hello, if '), [latest, earlier]);
       const greetings = await h.page(manager, search(' hello, if '), [
         current.id,
       ]);

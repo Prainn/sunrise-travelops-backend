@@ -109,7 +109,11 @@ export class TourInputDto extends TourScheduleDto {
   @IsInt() @Min(0) @Max(10000) leaders: number;
   @Transform(trim) @IsString() @MaxLength(100) language = '';
   @IsBoolean() shopping: boolean;
-  @ApiProperty({ type: [TourGuideServiceInputDto] })
+  @ApiProperty({
+    type: [TourGuideServiceInputDto],
+    description:
+      '完整导游服务列表。只有本团操作计调及有管理权限的账号可调整，其他人新增时传空数组，编辑时原样回传。',
+  })
   @IsDefined()
   @IsArray()
   @ValidateNested({ each: true })

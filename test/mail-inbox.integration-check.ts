@@ -340,7 +340,7 @@ async function main() {
         }
       >(actor, 'GET', path);
     const initialDetail = await detail();
-    assert.ok(!('firstMatch' in initialDetail));
+    assert.ok(!('searchMatches' in initialDetail));
     const original = initialDetail.messages;
     assert.equal(original.length, 2);
     const source = original.find((msg) => msg.body === 'Body second')!;
@@ -351,23 +351,30 @@ async function main() {
     assert.equal(JSON.stringify(original).includes('On 5 Nov 2026'), false);
     const searchDetail = (keyword: string, actor = mgr) =>
       h.call<{
-        firstMatch?: { sourceMessageId: string; quotePosition?: number } | null;
+        searchMatches?: { sourceMessageId: string; quotePosition?: number }[];
         messages: ReturnType<typeof mailDetailMessages>;
       }>(actor, 'GET', path + '?keyword=' + encodeURIComponent(keyword));
     const firstHit = { sourceMessageId: firstMessage.id };
-    assert.deepEqual((await searchDetail(' body ')).firstMatch, firstHit);
+    assert.deepEqual((await searchDetail(' body ')).searchMatches, [
+      firstHit,
+      { sourceMessageId: source.id },
+    ]);
     const longHit = await searchDetail('FINAL STOP');
-    assert.deepEqual(longHit.firstMatch, firstHit);
+    assert.deepEqual(longHit.searchMatches, [firstHit]);
     assert.deepEqual(longHit.messages, original);
-    assert.deepEqual((await searchDetail('earlier TURN')).firstMatch, {
-      ...firstHit,
-      quotePosition: 1,
-    });
-    assert.deepEqual((await searchDetail('Body second')).firstMatch, {
-      sourceMessageId: source.id,
-    });
-    assert.equal((await searchDetail('Fina_ stop')).firstMatch, null);
-    assert.equal((await searchDetail('  ')).firstMatch, undefined);
+    assert.deepEqual((await searchDetail('earlier TURN')).searchMatches, [
+      {
+        ...firstHit,
+        quotePosition: 1,
+      },
+    ]);
+    assert.deepEqual((await searchDetail('Body second')).searchMatches, [
+      {
+        sourceMessageId: source.id,
+      },
+    ]);
+    assert.deepEqual((await searchDetail('Fina_ stop')).searchMatches, []);
+    assert.equal((await searchDetail('  ')).searchMatches, undefined);
     await h.call(
       mgr,
       'GET',
@@ -892,10 +899,12 @@ async function main() {
       searchSnippet: draftInput.body.slice(0, 75) + '…',
     });
     await h.page(mgr, search('Quote ready'), []);
-    assert.deepEqual((await searchDetail('Quote ready', alice)).firstMatch, {
-      sourceMessageId: draft.id,
-    });
-    assert.equal((await searchDetail('Quote ready')).firstMatch, null);
+    assert.deepEqual((await searchDetail('Quote ready', alice)).searchMatches, [
+      {
+        sourceMessageId: draft.id,
+      },
+    ]);
+    assert.deepEqual((await searchDetail('Quote ready')).searchMatches, []);
     assert.deepEqual((await open()).replyContent, replyContent);
     const png = await sharp({
       create: { width: 2, height: 2, channels: 3, background: 'red' },
