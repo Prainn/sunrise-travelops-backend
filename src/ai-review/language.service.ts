@@ -4,7 +4,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
-import { isFullAdministrator } from '../auth/account-access';
+import { isFullAdministrator, isReservedBoss } from '../auth/account-access';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { signatureCard } from '../mail/mail-signature';
 import { chatFail } from '../whatsapp/whatsapp.policy';
@@ -79,6 +79,7 @@ export class LanguageService {
       !user.permissions.includes('website:ai-review:submit') ||
       !(
         isFullAdministrator(user) ||
+        isReservedBoss(user) ||
         (user.scope === 'website' &&
           user.roles.some(
             (role) => role === 'COORDINATOR' || role === 'BUSINESS_MANAGER',

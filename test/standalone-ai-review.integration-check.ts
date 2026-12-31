@@ -218,6 +218,35 @@ async function main() {
   );
   assert.equal(recent.list[0].id, ids.at(-1));
   assert.equal(inputs.length, 4);
+  const boss = await h.actor('headquarters', 'BOSS', null, undefined, 'murphy');
+  await h.call(boss, 'GET', '/website/language-tools');
+  await h.call(
+    boss,
+    'GET',
+    '/website/language-records',
+    undefined,
+    403,
+    'AUTH_FORBIDDEN',
+  );
+  await h.call(
+    boss,
+    'GET',
+    '/website/ai-reviews/settings',
+    undefined,
+    403,
+    'AUTH_FORBIDDEN',
+  );
+  await h.call(
+    boss,
+    'GET',
+    endpoint + '/' + first.id,
+    undefined,
+    404,
+    'NOT_FOUND',
+  );
+  const own = await h.call(boss, 'POST', endpoint, form('检查行程'), 202);
+  assert.equal(await stream(own.id, boss.token, 'standalone'), 1000);
+  await h.page(boss, endpoint, [own.id]);
   console.log(
     'Standalone reviews passed migration, upload, replay, ownership, pagination, socket and report checks',
   );

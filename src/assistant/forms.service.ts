@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { z } from 'zod';
-import { isFullAdministrator } from '../auth/account-access';
+import { isFullAdministrator, isReservedBoss } from '../auth/account-access';
 import { WebsiteService } from '../website/website.service';
 import { MailService } from '../mail/mail.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
@@ -86,6 +86,7 @@ function contacts(s: string) {
 function managesWebsite(u: User) {
   return (
     isFullAdministrator(u) ||
+    isReservedBoss(u) ||
     (u.scope === 'website' && u.roles.includes('BUSINESS_MANAGER'))
   );
 }
