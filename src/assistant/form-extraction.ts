@@ -23,11 +23,18 @@ export const prompt = `任务：根据所选对话填写询盘和每天的城市
 ${businessFields}  letters:[{id:客户原话所在的 user 消息序号, first:原话开头短句, last:原话结尾短句含落款}],
   text:给计调的提问原文
 }`;
-export const intakePrompt = `从客户资料和计调补充中提取已确定的询盘事实及每日城市。仅提取信息，不编排行程，不提问。messages 是原始资料，note 是补充，today 是今天，saved 为工作台已填资料。最近的 assistant 含当前表单和上次的问题。更正时以最新说明为准，只返回变化的字段，按服务日序更新。需求摘要用中文保留客户偏好、服务要求及未能填入结构字段的细节。称呼、联系方式、客户原文由系统保留。
-输出 JSON，未知字段省略，清空途经城市用空数组。
+export const intakePrompt = `只录入已说明的询盘事实，不设计路线，不提问。首次读取 messages 和工作台 saved，之后以本轮 note 更正最近 assistant 所示表单。today 是今天。仅输出 JSON，只给出新增或变更的字段，未知省略。称呼、联系方式和客户原文由系统保留。
 {
-${businessFields}  endDate:明确的连续服务末日 YYYY-MM-DD, multipleTrips:存在多次询价且尚未明确本次需求时为true，已明确为false
-}`;
+  country:客源国家或地区, pax:同行总人数,
+  contactChannel:实际或指定联系渠道 Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:客人从哪里找到我们,
+  startDate:首日 YYYY-MM-DD, plannedDays:服务天数, endDate:连续服务末日 YYYY-MM-DD, serviceDates:仅不连续时列出全部服务日期,
+  destinations:提到的目的地城市名数组, requirements:中文需求摘要, multipleTrips:有多次询价且尚未指定本次需求时为true，已明确为false,
+  days:[{number:服务日序号, basis:本轮原文中将时间与城市关联的原句, through:同城持续到第几个服务日, city:同城, departCity:出发, via:途经城市数组, endCity:到达, overnight:当晚住宿城市}],
+  resetDays:明确撤回全部每日城市的原句
+}
+目的地清单只填 destinations。仅在本轮明确指出某日、某段时间或全程在哪里时填写 days，basis 逐字摘录，不翻译。日期范围和目的地先后顺序不代表逐日城市。住宿须明说。取消途经用 via:[]。
+获客来源与联系渠道分开判断。客源地不能靠语言或目的地猜测。
+requirements 只保留服务需求、偏好和其他细节，避免重复总人数、日期、城市清单等表单字段。偏好有变化时返回完整的新摘要，保留未撤回的要求。`;
 
 export type SelectedMessage = {
   id: number;
@@ -62,6 +69,7 @@ export function formHistory(
 
 const modelDay = z.object({
   number: formDay.shape.number,
+  basis: z.string().trim().max(500).optional(),
   through: formDay.shape.number.optional(),
   city: label.optional(),
   departCity: label.optional(),
@@ -97,6 +105,7 @@ const response = z.object({
     .max(100)
     .optional(),
   days: z.array(modelDay).max(365).optional(),
+  resetDays: z.string().trim().max(500).optional(),
   text: z.string().optional(),
   endDate: z.iso.date().optional(),
   multipleTrips: z.boolean().optional(),
@@ -131,6 +140,8 @@ const fieldNames: Record<string, string> = {
   multipleTrips: '多次询价',
   text: '助手提问',
   days: '行程',
+  basis: '每日城市依据',
+  resetDays: '撤回每日城市的说明',
   number: '日序',
   through: '结束日',
   city: '所在城市',
@@ -346,6 +357,25 @@ export function originalLetter(...args: Parameters<typeof locateLetter>) {
   return locateLetter(...args)?.value;
 }
 
+// A destination list is not a day plan. A correction may cite only the new
+// note, never an older draft, an assistant question or a previous message.
+export function intakeChanges(result: Response, current: string) {
+  const source = quoteIndex(current).text;
+  const quoted = (basis?: string) =>
+    !!basis && source.includes(quoteIndex(basis).text);
+  const days = result.days?.filter((row) => quoted(row.basis));
+  const reset = quoted(result.resetDays);
+  const issues = [...(result.formatIssues ?? [])];
+  if (days?.length !== result.days?.length)
+    issues.push('部分每日城市找不到对应原句，未自动填写。');
+  if (result.resetDays && !reset)
+    issues.push('未找到撤回每日城市的原句，已保留原安排。');
+  return {
+    reset,
+    reply: { ...result, letters: undefined, days, formatIssues: issues },
+  };
+}
+
 export function readForm(
   result: Response,
   messages: SelectedMessage[],
@@ -361,12 +391,19 @@ export function readForm(
     multipleTrips,
     ...facts
   } = result;
+  delete facts.resetDays;
   const expanded = expandDays(
-    days?.map(({ departCity, endCity, ...day }) => ({
-      ...day,
-      ...(departCity && { depart: departCity }),
-      ...(endCity && { end: endCity }),
-    })) ?? [],
+    days?.map(
+      ({ departCity, endCity, number, through, city, via, overnight }) => ({
+        number,
+        ...(through && { through }),
+        ...(city && { city }),
+        ...(via && { via }),
+        ...(overnight && { overnight }),
+        ...(departCity && { depart: departCity }),
+        ...(endCity && { end: endCity }),
+      }),
+    ) ?? [],
     inquiryDates !== undefined
       ? inquiryDates
       : (facts.serviceDates ?? draft?.serviceDates)?.slice().sort(),

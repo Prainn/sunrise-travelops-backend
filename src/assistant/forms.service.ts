@@ -24,12 +24,13 @@ import {
   formDecoder,
   readForm,
   formHistory,
+  intakeChanges,
   prompt,
   intakePrompt,
   modelDraft,
   type SelectedMessage,
 } from './form-extraction';
-import { intakeReply, normalizeServiceDates } from './form-entry';
+import { intakeMask, intakeReply, normalizeServiceDates } from './form-entry';
 import { intakeSource } from './intake-source';
 import { today } from '../website/catalog.schema';
 import {
@@ -510,13 +511,6 @@ export class Forms {
       role: q.messages[i].role,
       text: value,
     }));
-    const material =
-      q.guided && q.source && draft.customerName
-        ? selected.map((item) => ({
-            ...item,
-            text: item.text.replaceAll(draft.customerName!, '[客户称呼已隐藏]'),
-          }))
-        : selected;
     const personal =
       q.guided && q.source && !note
         ? {}
@@ -527,6 +521,14 @@ export class Forms {
                 .map((m) => m.text)
                 .join('\n'),
           );
+    const hide = q.guided
+      ? intakeMask(draft.customerName, personal.customerName)
+      : (value: string) => value;
+    const material = selected.map((item) => ({
+      ...item,
+      text: hide(item.text),
+    }));
+    const safeNote = note && hide(note);
     const hasCustomerName = !!(
       job.calendar ||
       personal.customerName ||
@@ -550,7 +552,9 @@ export class Forms {
           turnId: turn.id,
         },
         q.guided ? intakePrompt : prompt,
-        note ? { note, ...context } : { messages: material, ...context },
+        safeNote
+          ? { note: safeNote, ...context }
+          : { messages: material, ...context },
         record
           ? formDecoder((issues) => {
               record.invalidFields = issues.map(({ path, code }) => ({
@@ -560,11 +564,17 @@ export class Forms {
             })
           : modelFields,
         undefined,
-        note ? formHistory(material, corrections, draft, questionsBefore) : [],
+        note
+          ? formHistory(material, corrections.map(hide), draft, questionsBefore)
+          : [],
         record,
       );
+      const intake = q.guided
+        ? intakeChanges(result, safeNote ?? material[0].text)
+        : undefined;
+      if (intake?.reset) draft.days = [];
       const part = readForm(
-        q.guided ? { ...result, letters: undefined } : result,
+        intake?.reply ?? result,
         selected,
         note || q.guided ? draft : undefined,
         job.calendar?.serviceDates,

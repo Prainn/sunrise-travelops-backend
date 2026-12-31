@@ -1,7 +1,54 @@
-import { intakeReply, normalizeServiceDates } from './form-entry';
+import { intakeMask, intakeReply, normalizeServiceDates } from './form-entry';
+import { intakeChanges, modelFields, readForm } from './form-extraction';
 import { fields } from './form-preview';
 
 describe('和计调一起录入资料', () => {
+  it('只接收本轮有原文对应的每日城市，保留没有逐日安排的目的地', () => {
+    const message = 'Visit Kunming, Jianshui and Yuanyang. Day 3 in Yuanyang.';
+    const result = modelFields.parse({
+      destinations: ['昆明', '建水', '元阳'],
+      plannedDays: 6,
+      days: [
+        { number: 1, endCity: '昆明' },
+        {
+          number: 2,
+          departCity: '昆明',
+          endCity: '建水',
+          basis: 'Day 2 in Jianshui',
+        },
+        { number: 3, city: '元阳', basis: 'Day 3 in Yuanyang' },
+      ],
+    });
+    const selected = [{ id: 1, role: 'user' as const, text: message }];
+    const { reply } = intakeChanges(result, message);
+    const part = readForm(reply, selected);
+    expect(part.values).toEqual({
+      destinations: ['昆明', '建水', '元阳'],
+      plannedDays: 6,
+      days: [
+        { number: 3, depart: '元阳', end: '元阳', via: [], overnight: '' },
+      ],
+    });
+    expect(part.changes.join('')).toContain('原句');
+    expect(intakeChanges(result, '改成四人').reply.days).toEqual([]);
+  });
+
+  it('只有能在最新说明中找到的撤回原句才清空已填日程', () => {
+    const result = modelFields.parse({ resetDays: '每天在哪个城市还没有定' });
+    expect(intakeChanges(result, '改成四人。').reset).toBe(false);
+    expect(intakeChanges(result, '每天在哪个城市还没有定。').reset).toBe(true);
+  });
+
+  it('后续提及名字或姓氏也会脱敏，保留相似单词和服务日期', () => {
+    const hide = intakeMask('Alice Walker', '陈女士');
+    const text = hide(
+      "I'm Alice Walker. alice@example.test 2027-03-18。Alice的姐姐，WALKER's sister，陈女士。Walkers。",
+    );
+    expect(text).not.toMatch(/alice|陈女士|example|walker\b/i);
+    expect(text).toContain('Walkers');
+    expect(text).toContain('2027-03-18');
+  });
+
   it('跟随表单校验，不补问可选信息', () => {
     expect(intakeReply({}, { issues: [], locations: [] })).toContain(
       '确认创建',

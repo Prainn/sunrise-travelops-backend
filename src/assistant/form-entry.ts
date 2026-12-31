@@ -1,10 +1,31 @@
 import { isFullAdministrator } from '../auth/account-access';
 import { consecutiveServiceDays } from '../website/website-service-dates';
-import { fail, requireAction, type User } from './shared';
+import { fail, mask, requireAction, type User } from './shared';
 import type { Fields } from './form-preview';
 
 export const intakeGreeting =
   '怎么称呼客人？客人来自哪个国家或地区，需要几天服务，想去哪里？可以直接粘贴来信。人数、日期和每天的城市已确定的话，也可以一起发给我。';
+
+// Subsequent notes often mention just a given name or surname. Hide contact
+// details first so replacing a name cannot split an email into visible parts.
+export function intakeMask(...names: (string | undefined)[]) {
+  const parts = new Set<string>();
+  const word = /[\p{Script=Latin}\p{Mark}]+/gu;
+  for (const name of names) {
+    for (const part of name?.match(word) ?? [])
+      if (part.length > 1) parts.add(part.toLowerCase());
+  }
+  return (text: string) => {
+    let hidden = mask(text);
+    for (const name of names) {
+      if (name && !/\p{Script=Latin}/u.test(name))
+        hidden = hidden.replaceAll(name, '[客户称呼已隐藏]');
+    }
+    return hidden.replace(word, (part) =>
+      parts.has(part.toLowerCase()) ? '[客户称呼已隐藏]' : part,
+    );
+  };
+}
 
 export function requireIntake(u: User) {
   requireAction(u, 'website:inquiry:list');

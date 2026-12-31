@@ -2989,7 +2989,14 @@ async function main() {
         plannedDays: 2,
         requirements: '昆明包车',
         serviceDates: ['2027-06-04', '2027-06-05'],
-        days: [{ number: 1, through: 2, city: '测试城' }],
+        days: [
+          {
+            number: 1,
+            through: 2,
+            city: '测试城',
+            basis: 'June 4 and 5, 2027 in Kunming',
+          },
+        ],
         text: '还需要安排酒店吗？',
       };
       const count = Number(calls);
@@ -3429,14 +3436,17 @@ async function main() {
       formStub.output = {
         country: '马来西亚',
         pax: 2,
+        resetDays: '每天在哪里还没定',
         text: '要不要调整酒店？',
       };
       const updated = await h.call<Task>(a, 'PUT', formsPath + '/' + draft.id, {
         action: 'correct',
         version: resumed.version,
         requestId: randomUUID(),
-        note: '来自马来西亚，两位。',
+        note: 'Alice 来自马来西亚，两位，每天在哪里还没定。',
       });
+      assert.deepEqual(updated.payload.fields.days, []);
+      assert.doesNotMatch(formStub.inputs.at(-1)!, /Alice|Walker/);
       assert.equal(
         updated.state,
         'ready',
@@ -3462,6 +3472,7 @@ async function main() {
         },
       );
       assert.equal(conflict.state, 'incomplete');
+      assert.doesNotMatch(formStub.inputs.at(-1)!, /Alice|Walker/);
       assert.match(conflict.payload.preview.questions.join(''), /不符/);
       formStub.output = { plannedDays: 2, endDate: '2027-06-05', pax: 3 };
       const finalId = randomUUID();
