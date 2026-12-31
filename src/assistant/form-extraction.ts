@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import { expandDays } from './form-day-ranges';
+import { updateDetails } from './form-details';
 import { entryFields } from './form-entry';
 import { activity, fields, formDay, label, type Fields } from './form-preview';
-import { mask } from './shared';
+import { maskedSource } from './shared';
 import type { DialogueTurn } from './models.service';
 
 export const prompt = `任务：和计调一起填写询盘和行程。根据对话整理客户需求摘要，提取已知字段，以最新说明为准。有疑问直接问计调。
-输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼。最近的 assistant 含当前表单，note 是计调补充。更正时返回变更字段，按日序更新，日内列表整项替换。
+输入：messages 是按时间排列的所选聊天，user 为计调提供的资料，assistant 为助手的提问或草稿。姓名和联系方式由本地填写，hasCustomerName 表示已有称呼。最近的 assistant 含当前表单，note 是计调补充。更正时返回变更字段，按日序更新。
 输出：中文 JSON，字段如下，未知可省略。
 {
   contactChannel:Email|WhatsApp|Website|WeChat|Referral, acquisitionSource:获客来源,
@@ -66,9 +67,26 @@ const room = z.object({
   room: label.optional(),
   breakfast: z.boolean().optional(),
 });
-const modelActivity = z.object(activity.omit({ manual: true }).shape);
+// Defaults belong to newly created rows, not to the model's update.
+const modelActivity = z.object({
+  name: activity.shape.name.optional(),
+  order: activity.shape.order,
+  fee: activity.shape.fee.removeDefault().optional(),
+  description: activity.shape.description.removeDefault().optional(),
+  show: activity.shape.show.removeDefault().optional(),
+});
+const meal = formDay.shape.meals.removeDefault().element;
+const modelMeal = z.object({
+  slot: meal.shape.slot.optional(),
+  name: label.optional(),
+  fee: meal.shape.fee.removeDefault().optional(),
+});
 const transport = formDay.shape.transport.removeDefault().element;
-const leg = z.object(transport.omit({ from: true, to: true }).shape).extend({
+const leg = z.object({
+  order: transport.shape.order,
+  fee: transport.shape.fee.removeDefault().optional(),
+  pickup: transport.shape.pickup.removeDefault().optional(),
+  dropoff: transport.shape.dropoff.removeDefault().optional(),
   name: label.optional(),
   mode: transport.shape.mode.optional(),
   fromCity: label.optional(),
@@ -85,9 +103,7 @@ const modelDay = z.object({
   noStay: formDay.shape.noStay,
   guide: label.optional(),
   internal: formDay.shape.internal.removeDefault().optional(),
-  meals: z
-    .array(z.object(formDay.shape.meals.removeDefault().element.shape))
-    .optional(),
+  meals: z.array(modelMeal).optional(),
   transport: z.array(leg).optional(),
   visits: z.array(modelActivity).optional(),
   services: z.array(modelActivity).optional(),
@@ -380,13 +396,13 @@ function quoteIndex(value: string) {
 
 // Locate a quote against the redacted message but take its bytes only from the
 // selected original. An ambiguous range goes back to the planner for review.
-export function originalLetter(
+function locateLetter(
   messages: SelectedMessage[],
   span: NonNullable<Response['letters']>[number],
 ) {
   const source = messages.find((m) => m.role === 'user' && m.id === span.id);
   if (!source) return;
-  const safe = mask(source.text);
+  const { text: safe, originalOffset } = maskedSource(source.text);
   const { text, offsets } = quoteIndex(safe);
   const first = quoteIndex(span.first).text;
   const last = quoteIndex(span.last).text;
@@ -399,16 +415,19 @@ export function originalLetter(
     text.indexOf(last, start) !== end
   )
     return;
-  const from = offsets[start],
-    to = offsets[end + last.length];
-  const prefix = safe.slice(0, from),
-    suffix = safe.slice(to);
-  if (!source.text.startsWith(prefix) || !source.text.endsWith(suffix)) return;
-  const raw = source.text.slice(
-    prefix.length,
-    source.text.length - suffix.length,
-  );
-  return mask(raw) === safe.slice(from, to) ? raw.trim() : undefined;
+  const from = originalOffset(offsets[start]);
+  const to = originalOffset(offsets[end + last.length]);
+  if (from === undefined || to === undefined || from >= to) return;
+  return {
+    id: span.id,
+    start: from,
+    end: to,
+    value: source.text.slice(from, to).trim(),
+  };
+}
+
+export function originalLetter(...args: Parameters<typeof locateLetter>) {
+  return locateLetter(...args)?.value;
 }
 
 type ModelDay = z.infer<typeof modelDay>;
@@ -418,30 +437,89 @@ function mapDay({ departCity, endCity, transport, ...day }: ModelDay) {
     ...(departCity && { depart: departCity }),
     ...(endCity && { end: endCity }),
     ...(transport && {
-      transport: transport.map(({ fromCity, toCity, name, mode, ...leg }) => ({
+      transport: transport.map(({ fromCity, toCity, ...leg }) => ({
         ...leg,
-        name: name || (leg.pickup ? '接机' : leg.dropoff ? '送机' : ''),
-        mode: mode ?? ('other' as const),
-        from: fromCity ?? '',
-        to: toCity ?? '',
+        ...(fromCity && { from: fromCity }),
+        ...(toCity && { to: toCity }),
       })),
     }),
   };
 }
-function updateDay(delta: ReturnType<typeof mapDay>, old?: Day) {
-  const { hotels, ...parts } = delta;
+
+function updateDay(
+  delta: ReturnType<typeof mapDay>,
+  old: Day | undefined,
+  changes: string[],
+) {
+  const { hotels, transport, visits, meals, services, ...parts } = delta;
   delete parts.city;
   delete parts.through;
-  const next = {
+  const unresolved = (group: string) => (index: number) => {
+    changes.push(
+      'D' +
+        parts.number +
+        ' ' +
+        fieldNames[group] +
+        '第 ' +
+        (index + 1) +
+        ' 项无法确定对应的明细，请在表单里核对。',
+    );
+  };
+  function named(group: 'visits' | 'services', rows: typeof visits) {
+    return updateDetails(
+      group,
+      old?.[group] ?? [],
+      rows,
+      unresolved(group),
+    ).filter((row, index) => {
+      if (row.name) return true;
+      unresolved(group)(index);
+      return false;
+    });
+  }
+  return {
     ...old,
     ...parts,
-    hotels: hotels?.map((h) => hotelFields(h)) ?? old?.hotels,
+    transport: updateDetails(
+      'transport',
+      old?.transport ?? [],
+      transport,
+      unresolved('transport'),
+    ).map((leg) => ({
+      ...leg,
+      name: leg.name ?? (leg.pickup ? '接机' : leg.dropoff ? '送机' : ''),
+      mode: leg.mode ?? 'other',
+    })),
+    visits: named('visits', visits),
+    services: named('services', services),
+    meals: updateDetails(
+      'meals',
+      old?.meals ?? [],
+      meals,
+      unresolved('meals'),
+    ).flatMap((meal, index) => {
+      if (meal.slot) return [{ ...meal, name: meal.name ?? '' }];
+      unresolved('meals')(index);
+      return [];
+    }),
+    hotels: updateDetails(
+      'hotels',
+      old?.hotels ?? [],
+      hotels?.map(hotelFields),
+      unresolved('hotels'),
+    ).map((h) => {
+      if (
+        h.refId &&
+        !old?.hotels.some(
+          (r) => r.refId === h.refId && r.name === h.name && r.tier === h.tier,
+        )
+      ) {
+        const { name, room, tier, breakfast } = h;
+        return { name, room, tier, breakfast };
+      }
+      return h;
+    }),
   };
-  if (old?.hotels.length === 1 && hotels?.length === 1) {
-    const { name, tier, room, breakfast } = old.hotels[0];
-    next.hotels = [{ name, tier, room, breakfast, ...hotelFields(hotels[0]) }];
-  }
-  return next;
 }
 
 export function readForm(
@@ -456,11 +534,23 @@ export function readForm(
   );
   if (formatIssues) expanded.changes.push(...formatIssues);
   const originals = new Set<string>();
+  const spans: NonNullable<ReturnType<typeof locateLetter>>[] = [];
+  let overlap = false;
   if (letters) {
     for (const span of letters) {
-      const quote = originalLetter(messages, span);
-      if (quote) originals.add(quote);
-      else
+      const quote = locateLetter(messages, span);
+      if (quote) {
+        if (originals.has(quote.value)) continue;
+        if (
+          spans.some(
+            (s) =>
+              s.id === quote.id && s.start < quote.end && quote.start < s.end,
+          )
+        )
+          overlap = true;
+        originals.add(quote.value);
+        spans.push(quote);
+      } else
         expanded.changes.push(
           draft?.originalMessage
             ? '这次没找到完整的来信片段，已保留原来填写的客户原话。'
@@ -468,24 +558,34 @@ export function readForm(
         );
     }
   }
+  if (overlap) {
+    originals.clear();
+    expanded.changes.push('引用的来信片段有重叠，未自动拼接。请核对客户原话。');
+  }
   if (!messages.some((m) => m.role === 'user')) {
     delete facts.acquisitionSource;
     delete facts.contactChannel;
   }
+  const updated = new Map<number, Day>();
+  for (const delta of expanded.days) {
+    const previous =
+      updated.get(delta.number) ??
+      draft?.days?.find((d) => d.number === delta.number);
+    updated.set(
+      delta.number,
+      formDay.parse(updateDay(delta, previous, expanded.changes)),
+    );
+  }
   const values = fields.parse({
     ...facts,
-    ...(days && {
-      days: expanded.days.map((d) =>
-        updateDay(
-          d,
-          draft?.days?.find((old) => old.number === d.number),
-        ),
-      ),
-    }),
+    ...(days && { days: [...updated.values()] }),
   });
   return {
     values,
     originals,
+    letterOptions: overlap
+      ? spans.map(({ id, start, end }) => ({ id, start, end }))
+      : undefined,
     tier: hotelStars ? starTiers[hotelStars - 1] : undefined,
     questions: text ? [text] : [],
     changes: expanded.changes,

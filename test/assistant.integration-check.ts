@@ -38,6 +38,8 @@ type Task = {
     corrections: string[];
     questionsBefore?: Record<number, string[]>;
     fields: Fields;
+    previousFields?: Fields;
+    letterOptions?: { id: number; start: number; end: number }[];
     preview: {
       questions: string[];
       issues: string[];
@@ -1129,6 +1131,10 @@ async function checkLaterDuration(
   stub.output = {
     country: 'Malaysia',
     requirements: '昆明全程用车和英语导游',
+    letters: [
+      { id: 1, first: '马来西亚客人', last: '英语导游。' },
+      { id: 1, first: '全程都在昆明', last: '英语导游。' },
+    ],
     text: '几天？',
   };
   const first = await h.call<Task>(
@@ -1145,16 +1151,26 @@ async function checkLaterDuration(
   assert.equal(first.state, 'incomplete');
   assert(!first.payload.fields.days?.length);
   assert.deepEqual(first.payload.preview.questions, ['几天？']);
+  assert.equal(first.payload.fields.originalMessage, undefined);
+  const options = first.payload.letterOptions?.map(({ id, start, end }) =>
+    first.payload.original[id - 1].slice(start, end),
+  );
+  assert.deepEqual(options, [
+    '马来西亚客人，全程都在昆明，需要专车和英语导游。',
+    '全程都在昆明，需要专车和英语导游。',
+  ]);
   const calls = stub.inputs.length;
   const manual = await h.call<Task>(a, 'PUT', base + '/forms/' + first.id, {
     action: 'correct',
     requestId: randomUUID(),
     version: first.version,
-    patch: { plannedDays: 3 },
+    patch: { plannedDays: 3, originalMessage: options[1] },
   });
   assert.equal(stub.inputs.length, calls);
   assert(!manual.payload.fields.days?.length);
   assert.deepEqual(manual.payload.preview.questions, ['几天？']);
+  assert.equal(manual.payload.letterOptions, undefined);
+  assert.equal(manual.payload.fields.originalMessage, options[1]);
   stub.output = {
     days: [
       {
@@ -1194,9 +1210,53 @@ async function checkLaterDuration(
     assert.equal(day.guide, '英语');
     assert.equal(day.transport[0].mode, 'private_vehicle');
   }
-  await h.call(a, 'PUT', base + '/forms/' + first.id, {
-    action: 'cancel',
+  const url = base + '/forms/' + first.id;
+  const typed = structuredClone(next.payload.fields.days![0]);
+  typed.transport[0].pickup = true;
+  const question = '这段车费怎么记？\n这段车费怎么记？';
+  stub.output = {
+    days: [
+      {
+        number: 1,
+        transport: [{ name: '专车', fee: 'SELF_PAY', pickup: false }],
+      },
+      { number: 2, transport: [] },
+    ],
+    text: question,
+  };
+  const corrected = await h.call<Task>(a, 'PUT', url, {
+    action: 'correct',
+    requestId: randomUUID(),
     version: next.version,
+    note: '调整费用和用车',
+    patch: { days: [typed] },
+  });
+  const reopened = await h.call<Task>(a, 'GET', url);
+  assert.deepEqual(reopened.payload, corrected.payload);
+  assert.deepEqual(reopened.payload.previousFields?.days?.[0], typed);
+  assert.deepEqual(reopened.payload.preview.questions, [question]);
+  assert.deepEqual(reopened.payload.fields.days![0].transport, [
+    { ...typed.transport[0], fee: 'SELF_PAY' },
+  ]);
+  assert.deepEqual(reopened.payload.fields.days![1].transport, []);
+  assert.equal(reopened.payload.previousFields?.days?.[1].transport.length, 1);
+  assert.equal(stub.inputs.length, calls + 2);
+  const restored = await h.call<Task>(a, 'PUT', url, {
+    action: 'correct',
+    requestId: randomUUID(),
+    version: corrected.version,
+    patch: { days: [next.payload.fields.days![1]] },
+  });
+  assert.equal(stub.inputs.length, calls + 2);
+  assert.equal(restored.payload.previousFields, undefined);
+  assert.deepEqual(
+    restored.payload.fields.days![1],
+    next.payload.fields.days![1],
+  );
+  assert.deepEqual(restored.payload.preview.questions, [question]);
+  await h.call(a, 'PUT', url, {
+    action: 'cancel',
+    version: restored.version,
   });
 }
 
@@ -1381,11 +1441,26 @@ async function checkTravelEntry(
     JSON.stringify(fixed.payload.preview.issues),
   );
   assert.equal(stub.inputs.length, before);
+  stub.output = {
+    days: [
+      { number: 1, transport: [{ name: '高铁二等座', fee: 'SELF_PAY' }] },
+      { number: 2, transport: [{ name: '送机', fee: 'OPTIONAL' }] },
+    ],
+  };
+  const priced = await h.call<Task>(a, 'PUT', path, {
+    action: 'correct',
+    requestId: randomUUID(),
+    version: fixed.version,
+    note: '只调整两段交通的费用',
+  });
+  assert.equal(priced.state, 'ready');
+  assert.deepEqual(priced.payload.previousFields, fixed.payload.fields);
+  assert.equal(priced.payload.fields.days![0].transport.length, 2);
   const saved = await h.call<Task>(
     a,
     'POST',
     path + '/confirm',
-    { confirm: true, version: fixed.version },
+    { confirm: true, version: priced.version },
     201,
   );
   const inquiry = await h.call<WebsiteInquiry>(
@@ -1419,6 +1494,9 @@ async function checkTravelEntry(
   assert.equal(d.hotels[0].breakfastIncluded, true);
   assert.equal(last.overnightCityId, null);
   assert.equal(last.legs[0].isAirportDropoff, true);
+  assert.equal(last.legs[0].feeState, 'OPTIONAL');
+  assert.equal(last.legs[0].mode, 'private_vehicle');
+  assert.equal(d.legs.find((l) => l.mode === 'hsr')?.feeState, 'SELF_PAY');
   const page = await h.call<{ list: { id: string; searchSnippet: string }[] }>(
     a,
     'GET',

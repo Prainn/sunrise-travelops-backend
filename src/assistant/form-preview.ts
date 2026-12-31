@@ -112,6 +112,18 @@ function applyManualEdits<T extends object>(original: T, typed: T, result: T) {
   return combined;
 }
 
+// The extraction starts from the typed day. Existing rows keep their place
+// and new rows are appended. Preserve manual list edits on structural conflicts.
+function manualRows<T extends object>(before: T[], typed: T[], proposed: T[]) {
+  if (isDeepStrictEqual(before, typed)) return proposed;
+  if (typed.length !== before.length || proposed.length < typed.length)
+    return typed;
+  return proposed.map((row, index) => {
+    if (index >= typed.length) return row;
+    return applyManualEdits(before[index], typed[index], row);
+  });
+}
+
 // The UI sends complete edited days. When it sends a note in the same request,
 // prefer the actual manual edits, not the stale values of unrelated fields.
 export function mergeManualDays(
@@ -124,16 +136,15 @@ export function mergeManualDays(
     const next = proposed.days?.find((d) => d.number === manual.number);
     if (!old || !next) return manual;
     const merged = applyManualEdits(old, manual, next);
-    if (
-      old.hotels.length === 1 &&
-      manual.hotels.length === 1 &&
-      next.hotels.length === 1
-    ) {
-      const hotel = manual.hotels[0];
-      const previous = old.hotels[0];
-      if (hotel.name === previous.name && hotel.refId === previous.refId)
-        merged.hotels = [applyManualEdits(previous, hotel, next.hotels[0])];
-    }
+    merged.transport = manualRows(
+      old.transport,
+      manual.transport,
+      next.transport,
+    );
+    merged.visits = manualRows(old.visits, manual.visits, next.visits);
+    merged.services = manualRows(old.services, manual.services, next.services);
+    merged.meals = manualRows(old.meals, manual.meals, next.meals);
+    merged.hotels = manualRows(old.hotels, manual.hotels, next.hotels);
     return merged;
   });
   return { ...patch, ...(days && { days }) };

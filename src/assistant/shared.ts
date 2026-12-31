@@ -111,24 +111,78 @@ export function contacts(text: string) {
   };
 }
 
-export function mask(s: string) {
+type Replacement = { start: number; length: number; original: number };
+
+// Track only lengths, in the coordinates of each masking pass. Neither the
+// offsets nor the original substrings are part of a model request.
+function redact(s: string, replacements?: Replacement[]) {
   const names = new Set<string>();
+  function pass() {
+    let shift = 0;
+    return (value: string, offset: number, marker: string) => {
+      replacements?.push({
+        start: offset + shift,
+        length: marker.length,
+        original: value.length,
+      });
+      shift += marker.length - value.length;
+      return marker;
+    };
+  }
+  const contact = pass(),
+    introduction = pass(),
+    label = pass();
   const hidden = s
-    .replace(contactPattern, (v) => (calendarDate.test(v) ? v : hiddenContact))
-    .replace(introductionPattern, (_whole, name: string) => {
-      names.add(name);
-      return hiddenName;
-    })
-    .replace(namePattern, (whole: string, name?: string) => {
-      names.add((name ?? whole).trim());
-      return hiddenName;
-    });
+    .replace(contactPattern, (v: string, _document, offset: number) =>
+      calendarDate.test(v) ? v : contact(v, offset, hiddenContact),
+    )
+    .replace(
+      introductionPattern,
+      (whole: string, name: string, offset: number) => {
+        names.add(name);
+        return introduction(whole, offset, hiddenName);
+      },
+    )
+    .replace(
+      namePattern,
+      (whole: string, name: string | undefined, offset: number) => {
+        names.add((name ?? whole).trim());
+        return label(whole, offset, hiddenName);
+      },
+    );
   // A signature can repeat a name that was already masked in the body.
   if (!names.size) return hidden;
+  const signature = pass();
+  let start = 0;
   return hidden
     .split('\n')
-    .map((line) => (names.has(line.trim()) ? hiddenName : line))
+    .map((line) => {
+      const result = names.has(line.trim())
+        ? signature(line, start, hiddenName)
+        : line;
+      start += line.length + 1;
+      return result;
+    })
     .join('\n');
+}
+
+export function mask(s: string) {
+  return redact(s);
+}
+
+export function maskedSource(s: string) {
+  const replacements: Replacement[] = [];
+  const text = redact(s, replacements);
+  replacements.reverse();
+  function originalOffset(index: number) {
+    for (const part of replacements) {
+      if (index <= part.start) continue;
+      if (index < part.start + part.length) return;
+      index += part.original - part.length;
+    }
+    return index;
+  }
+  return { text, originalOffset };
 }
 export async function audit(
   m: EntityManager,

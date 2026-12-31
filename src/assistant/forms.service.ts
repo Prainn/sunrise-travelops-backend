@@ -74,6 +74,8 @@ type Payload = {
   start: z.infer<typeof start>;
   original: string[];
   fields: Fields;
+  previousFields?: Fields;
+  letterOptions?: { id: number; start: number; end: number }[];
   preview?: Awaited<ReturnType<typeof preview>>;
   corrections: string[];
   questionsBefore?: Record<number, string[]>;
@@ -421,9 +423,10 @@ export class Forms {
       const letter = [...part.originals].join('\n\n');
       if (letter.length > 20000)
         part.changes.push('客户来信超过 20,000 字，可从所选消息中摘录原文。');
-      else if (letter && !before.originalMessage) f.originalMessage = letter;
+      else if (letter && !draft.originalMessage) f.originalMessage = letter;
       return {
         fields: merge(f, personal),
+        letterOptions: part.letterOptions,
         tier: part.tier ?? tier,
         changes: part.changes,
         questions: part.questions,
@@ -473,6 +476,7 @@ export class Forms {
     try {
       const {
         fields: f,
+        letterOptions,
         tier,
         changes,
         questions,
@@ -550,6 +554,14 @@ export class Forms {
         const next = {
           ...payload,
           fields: extracted,
+          previousFields: job.note
+            ? patch
+              ? merge(payload.fields, patch)
+              : payload.fields
+            : undefined,
+          letterOptions:
+            letterOptions ??
+            (extracted.originalMessage ? undefined : payload.letterOptions),
           preview: result,
         };
         await m.query(
